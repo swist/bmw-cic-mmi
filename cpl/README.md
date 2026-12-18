@@ -217,6 +217,14 @@ Known limitations (Android Auto itself does not check for CarPlay):
   (normally from the boot itself, see above; `plugin.log`: `voice key: HmiMain's handler remembered`). If it is not,
   the voice key starts BMW voice control during CarPlay in that boot. The skip keys do not need this.
 
+## Radio with CarPlay (`CPLSET/keeppic.on`)
+
+Off by default. Picking another audio source on the CIC (RADIO, ...) while CarPlay plays normally ends CarPlay's
+picture and sound. With an empty file named `keeppic.on` inside `CPLSET/` on the USB stick (then reinstall), CarPlay
+keeps running under the other source: the phone's media pauses, the CarPlay page still shows CarPlay's picture (the
+map, say) over the other source's sound, navigation prompts still play (the other source is muted for each one), and
+MEDIA on the CarPlay page brings CarPlay's audio back. A stick without the file removes it.
+
 ## Troubleshooting
 
 - **No call or Siri audio (voice connection refused):** open an issue with `CPLINSTALL.TXT` from the stick.
