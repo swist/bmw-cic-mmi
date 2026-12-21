@@ -99,6 +99,19 @@ The scroll wheel as the iDrive knob: `mfl_wheel=knob`, `mfl_wheel_press=select`,
 
 If `CHmiApplicationManager` cannot be resolved at runtime, `menu` and any `cic_home` binding stay stock CIC so you cannot be stranded without a CIC Main Menu button.
 
+## Experiments: lossless music over Wi-Fi
+
+Over Wi-Fi the iPhone picks AAC-LC for music although LPCM is offered too. Two switches change the offer to find out what
+else it takes. They are off by default, untested in a car, and do nothing over the cable, where music is LPCM anyway.
+Create the empty file in `CPLSET/` on the stick (with `logs.on`) and install; remove it and install again to undo it.
+
+- `wifi_pcm.on`: AAC-LC is not offered for music, only LPCM. Voice keeps Opus. There may be no sound at all. LPCM is not
+  put back in order or held like AAC-LC is, so if it does play it may stutter.
+- `wifi_alac.on`: ALAC is offered for music as well. There is no ALAC decoder yet: if the iPhone picks it, there is no music.
+
+The answer is in the log, `CPLOGS/` on the stick after the next install: `audio stream type=102 ... codec=LPCM` (or `AAC_LC`),
+`the phone picked ALAC`, or no `type=102` line at all (the iPhone set up no music stream).
+
 ## Languages
 
 The CarPlay page follows the language set on the CIC: the button labels, the settings line under them and the status

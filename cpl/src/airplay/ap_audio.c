@@ -432,7 +432,8 @@ static void lower(char *dst, size_t dst_len, const char *src)
 
 static const char *codec_name(enum airplay_audio_codec codec)
 {
-    return codec == AIRPLAY_AUDIO_AAC_LC ? "AAC_LC" : codec == AIRPLAY_AUDIO_OPUS ? "OPUS" : "LPCM";
+    return codec == AIRPLAY_AUDIO_AAC_LC ? "AAC_LC" : codec == AIRPLAY_AUDIO_OPUS ? "OPUS" :
+           codec == AIRPLAY_AUDIO_ALAC ? "ALAC" : "LPCM";
 }
 
 static bool audio_type_allows_mic(const char *audio_type)
@@ -500,6 +501,14 @@ struct ap_audio *ap_audio_open(struct ap_session *s, int type, const struct ap_p
     ap_audio_format_from_bits(bits, &a->fmt);
     a->fmt.audio_type = a->audio_type;
     a->fmt.latency_ms = (int)latency;
+    if (a->fmt.codec == AIRPLAY_AUDIO_ALAC) {
+        LOGW(TAG, "audio stream type=%d audioType=%s: the phone picked ALAC, rate=%d formatBits=0x%llx latencyMs=%d "
+                  "(offered: %d); no decoder, declined",
+             type, a->audio_type, a->fmt.sample_rate, (unsigned long long)bits, a->fmt.latency_ms,
+             server->cfg.main_high_alac_probe);
+        free(a);
+        return NULL;
+    }
     if ((a->fmt.codec == AIRPLAY_AUDIO_OPUS &&
          (!server->cfg.voice_opus || type == AIRPLAY_STREAM_MAIN_HIGH_AUDIO ||
           strcmp(a->audio_type, "media") == 0 || strcmp(a->audio_type, "compatibility") == 0)) ||

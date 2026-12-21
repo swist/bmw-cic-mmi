@@ -214,6 +214,8 @@ static struct ap_pl *audio_format(int type, const char *audio_type, uint64_t out
  * Format bits (one bit per format, decoded by ap_audio_format_from_bits):
  * 16-bit PCM 0x4 / 0x8 8 kHz mono / stereo, 0x10 / 0x20 16 kHz, 0x40 / 0x80
  * 24 kHz, 0x100 / 0x200 32 kHz, 0x400 / 0x800 44.1 kHz, 0x4000 / 0x8000 48 kHz;
+ * 0x40000 / 0x80000 are ALAC 44.1 kHz stereo 16 / 24 bit, 0x100000 / 0x200000
+ * the same at 48 kHz (only the 16-bit ones are offered, by main_high_alac_probe),
  * 0x400000 / 0x800000 are AAC-LC 44.1 / 48 kHz stereo and
  * 0x10000000 / 0x20000000 / 0x40000000 are Opus 16 / 24 / 48 kHz mono. The
  * masks are DiPlay's, with its Opus bits only when voice_opus is set (wireless
@@ -232,7 +234,7 @@ static struct ap_pl *audio_format(int type, const char *audio_type, uint64_t out
  * to 4 kHz of bandwidth sounds thin on the CIC's 16 kHz navigation output.
  */
 static struct ap_pl *audio_formats(int entertainment_rate, bool microphone, bool main_buffered,
-                                   bool main_high_aac, bool voice_opus)
+                                   bool main_high_aac, bool main_high_alac, bool voice_opus)
 {
     bool hi = entertainment_rate == 48000;
     uint64_t pcm_stereo_mono = hi ? 49152 : 3072;  /* 48k or 44.1k, mono + stereo */
@@ -241,6 +243,7 @@ static struct ap_pl *audio_formats(int entertainment_rate, bool microphone, bool
     uint64_t pcm_mono = hi ? 16384 : 1024;
     uint64_t mic_pcm = pcm_mono | 340;             /* mono 8/16/24/32 kHz and the above */
     uint64_t aac = hi ? 8388608 : 4194304;
+    uint64_t alac = hi ? 0x100000 : 0x40000;       /* 16-bit stereo */
     uint64_t in_compat = microphone ? mic_pcm : 0;
     uint64_t opus_voice = voice_opus ? 0x10000000 : 0;  /* 16 kHz mono */
     uint64_t opus_alert = voice_opus ? 0x40000000 : 0;  /* 48 kHz mono */
@@ -260,7 +263,8 @@ static struct ap_pl *audio_formats(int entertainment_rate, bool microphone, bool
     /* MainHigh (102) media: LPCM stereo at the entertainment rate, plus AAC-LC
      * only when main_high_aac is set (over Wi-Fi, where the phone wants it). */
     ap_pl_append(list,
-                 audio_format(102, "media", (hi ? 32768 : 2048) | (main_high_aac ? aac : 0), 0));
+                 audio_format(102, "media", (hi ? 32768 : 2048) | (main_high_aac ? aac : 0) |
+                                                (main_high_alac ? alac : 0), 0));
     /* DiPlay's mainBuffered entry, last: media as AAC-LC over TCP (ap_buffered.c). */
     if (main_buffered)
         ap_pl_append(list, audio_format(103, "media", aac, 0));
@@ -291,6 +295,13 @@ void ap_audio_format_from_bits(uint64_t bits, struct airplay_audio_format *fmt)
         fmt->sample_rate = (bits & 8388608ull) ? 48000 : 44100;
         fmt->channels = 2;
         fmt->samples_per_frame = 1024;
+        return;
+    }
+    if (bits & 0x3c0000) {
+        fmt->codec = AIRPLAY_AUDIO_ALAC;
+        fmt->sample_rate = (bits & 0x300000) ? 48000 : 44100;
+        fmt->channels = 2;
+        fmt->samples_per_frame = 352;
         return;
     }
     fmt->codec = AIRPLAY_AUDIO_LPCM;
@@ -439,7 +450,7 @@ struct ap_pl *ap_info_build(const struct airplay_server *server)
     ap_pl_set(info, "audioLatencies", audio_latencies(cfg->media_output_latency_us));
     ap_pl_set(info, "audioFormats",
               audio_formats(cfg->entertainment_sample_rate, cfg->microphone, cfg->main_buffered,
-                            cfg->main_high_aac, cfg->voice_opus));
+                            cfg->main_high_aac, cfg->main_high_alac_probe, cfg->voice_opus));
     struct ap_pl *extended = ap_pl_array();
     ap_pl_append(extended, ap_pl_str("vocoderInfo"));
     ap_pl_append(extended, ap_pl_str("enhancedRequestCarUI"));
