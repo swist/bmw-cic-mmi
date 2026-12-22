@@ -373,6 +373,9 @@ def build_libcicplay(t, b, mbedtls):
                  '-I' + rel(faad / 'include'),
                  '-I' + rel(opus / 'include')] + lwip_inc + common
     fast_flags = ['-O2' if f == '-Os' else f for f in lib_flags] + ['-finline-functions', '-fomit-frame-pointer']
+    if os.name == 'nt':
+        # QNX's gcc for Windows crashes on Monocypher's unrolled BLAKE2b; its loop form gives the same hash.
+        fast_flags.append('-DBLAKE2_NO_UNROLLING')
     # Audio and video ChaCha20-Poly1305 run on every packet. Stream AEAD goes
     # through ap_chacha_aead.c and the hand-written SH4 assembly kernels below
     # (ap_chacha_sh4.h); monocypher stays for X25519/Ed25519 and keeps
