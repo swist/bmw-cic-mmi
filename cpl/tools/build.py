@@ -42,6 +42,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import zipfile
 from pathlib import Path
@@ -195,6 +196,9 @@ def exe(name):
     return name + '.exe' if os.name == 'nt' else name
 
 
+TOOL_TIMEOUT = 300   # the slowest file takes well under a minute
+
+
 class Tool:
     def __init__(self):
         if 'QNX_HOST' not in os.environ or 'QNX_TARGET' not in os.environ:
@@ -209,14 +213,38 @@ class Tool:
 
     def run(self, tool, args):
         cmd = [str(self.bin / exe(tool))] + [str(a) for a in args]
-        for _ in range(10):  # the old cygwin toolchain fails transiently on fork
-            r = subprocess.run(cmd, env=self.env, cwd=ROOT, capture_output=True, text=True)
-            if r.returncode == 0:
-                return r.stdout + r.stderr
-            if not any(k in r.stderr for k in ('fork', 'heap allocated', 'died')):
+        # The old cygwin toolchain fails transiently on fork, on current Windows for most of its launches.
+        # A failed fork can also leave it waiting for ever: stopped after TOOL_TIMEOUT seconds and tried again.
+        hung = 0
+        for _ in range(60 if os.name == 'nt' else 10):
+            rc, text = self.once(cmd)
+            if rc == 0:
+                return text
+            if rc is None:
+                hung += 1
+                print(f'  no answer in {TOOL_TIMEOUT} s, stopped: {tool} {args[-1]}', flush=True)
+                if hung == 5:
+                    break
+            elif not any(k in text for k in ('fork', 'heap allocated', 'died')):
                 break
             time.sleep(0.3)
-        raise SystemExit(f'FAILED: {" ".join(cmd)}\n{r.stdout}{r.stderr}')
+        raise SystemExit(f'FAILED: {" ".join(cmd)}\n{text}')
+
+    def once(self, cmd):
+        """Exit status (None: stopped after TOOL_TIMEOUT) and output. The output goes to a file: a pipe would stay open,
+        and be waited for, as long as a child of a stopped tool has it."""
+        with tempfile.TemporaryFile() as f:
+            p = subprocess.Popen(cmd, env=self.env, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=f, stderr=f)
+            try:
+                rc = p.wait(TOOL_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                rc = None
+                if os.name == 'nt':
+                    subprocess.run(['taskkill', '/T', '/F', '/PID', str(p.pid)], capture_output=True)
+                p.kill()
+                p.wait()
+            f.seek(0)
+            return rc, f.read().decode('utf-8', 'replace')
 
 
 def stub_lib(t, out, soname, names):
@@ -229,19 +257,46 @@ def stub_lib(t, out, soname, names):
     return out / soname
 
 
+def package_version(b, lib, ver):
+    """Flags that define PACKAGE_VERSION as the string ver, in a header: on Windows a quoted string in a -D argument does
+    not survive. Python escapes its quotes as \\", which cygwin's old argument parser takes for the start of a quoted
+    argument, so the rest of the command line is lost ("no input files")."""
+    h = b / 'version' / f'{lib}.h'
+    data = f'#define PACKAGE_VERSION "{ver}"\n'.encode()
+    if not h.is_file() or h.read_bytes() != data:
+        h.parent.mkdir(parents=True, exist_ok=True)
+        h.write_bytes(data)
+    return ['-include', rel(h)]
+
+
+def newest_header():
+    """Time of the last change to a header under src/ or third_party/: objects older than it are built again."""
+    if not hasattr(newest_header, 'time'):
+        newest_header.time = max(h.stat().st_mtime for d in (SRC, ROOT / 'third_party') for h in d.rglob('*.h'))
+    return newest_header.time
+
+
 def compile_all(t, srcs, obj, flags, deps=()):
     """deps: headers outside the sources' own trees that every object depends on (a change rebuilds them all)."""
     obj.mkdir(parents=True, exist_ok=True)
     newest_dep = max((d.stat().st_mtime for d in deps), default=0)
-    # Objects made with other flags (or paths) are rebuilt: a stamp per command line, written once they are all built.
-    stamp = obj / ('.flags-' + hashlib.sha256('\0'.join(map(str, flags)).encode()).hexdigest()[:16])
+    # Objects made with other flags (or paths) are rebuilt: a stamp per command line, written once they are all built,
+    # and one per object (.ok), written when it is built, so that a build that stopped goes on where it was.
+    key = hashlib.sha256('\0'.join(map(str, flags)).encode()).hexdigest()[:16]
+    stamp = obj / f'.flags-{key}'
     objs = []
-    for f in srcs:
+    for n, f in enumerate(srcs, 1):
         # mbed TLS and libcarplay have files of the same name in different directories
         o = obj / (f.parent.name + '_' + f.stem + '.o')
-        if (not stamp.exists() or not o.exists() or o.stat().st_mtime < max(f.stat().st_mtime, newest_dep)
-                or f.is_relative_to(ROOT)):
+        ok = o.with_suffix('.ok')
+        ours = f.is_relative_to(ROOT)
+        made = ok.is_file() and ok.read_text() == key or stamp.exists() and not ours
+        if (not made or not o.exists()
+                or o.stat().st_mtime < max(f.stat().st_mtime, newest_dep, newest_header() if ours else 0)):
+            print(f'  {obj.name} {n}/{len(srcs)} {f.name}', flush=True)
+            ok.unlink(missing_ok=True)
             t.run('ntosh-gcc-3.3.5', flags + ['-c', rel(f), '-o', o])
+            ok.write_text(key)
         objs.append(o)
     stamp.touch()
     return objs
@@ -327,8 +382,9 @@ def build_libcicplay(t, b, mbedtls):
                         ['-std=gnu99', '-m4', '-ml', '-D_QNX_SOURCE', '-fPIC', '-O2',
                          '-finline-functions', '-finline-limit=2000', '-Wall', '-Wno-unused-function',
                          '-DLC_ONLY_DECODER', '-DELD_DEC', '-DDISABLE_SBR', '-DHAVE_INTTYPES_H=1', '-DHAVE_STRING_H=1',
-                         '-DNDEBUG', '-DPACKAGE_VERSION="2.11.4"', '-I' + rel(faad / 'include'),
-                         '-I' + rel(faad / 'libfaad'), '-I' + rel(SRC / 'cic')],
+                         '-DNDEBUG', '-I' + rel(faad / 'include'),
+                         '-I' + rel(faad / 'libfaad'), '-I' + rel(SRC / 'cic')]
+                        + package_version(b, 'faad2', '2.11.4'),
                         deps=sorted((faad / 'libfaad').glob('*.h')) + [SRC / 'cic/aac_fb.h', SRC / 'cic/aac_spectrum.h'])
     # libopus (decoder and encoder, mono voice) in fixed point: deterministic and byte-for-byte
     # reproducible against a host build. The float build takes more stack and heap and has no exact
@@ -343,7 +399,7 @@ def build_libcicplay(t, b, mbedtls):
     objs += compile_all(t, opus_srcs, b / 'obj/opus',
                         ['-std=gnu99', '-m4', '-ml', '-D_QNX_SOURCE', '-fPIC', '-O2', '-Wall', '-DOPUS_BUILD',
                          '-DFIXED_POINT', '-DDISABLE_FLOAT_API', '-DVAR_ARRAYS', '-DHAVE_LRINTF',
-                         '-DPACKAGE_VERSION="1.5.2"', '-DOPUS_SH4_ASM']
+                         '-DOPUS_SH4_ASM'] + package_version(b, 'opus', '1.5.2')
                         + ['-I' + rel(opus / d) for d in ('', 'include', 'celt', 'silk', 'silk/fixed')])
     objs += compile_all(t, [opus / 'celt/sh4/celt_sh4.S', opus / 'silk/sh4/silk_sh4.S'], b / 'obj/opus',
                         ['-m4', '-ml', '-fPIC'])
@@ -352,6 +408,9 @@ def build_libcicplay(t, b, mbedtls):
                  '-I' + rel(faad / 'include'),
                  '-I' + rel(opus / 'include')] + lwip_inc + common
     fast_flags = ['-O2' if f == '-Os' else f for f in lib_flags] + ['-finline-functions', '-fomit-frame-pointer']
+    if os.name == 'nt':
+        # QNX's gcc for Windows crashes on Monocypher's unrolled BLAKE2b; its loop form gives the same hash.
+        fast_flags.append('-DBLAKE2_NO_UNROLLING')
     # Audio and video ChaCha20-Poly1305 run on every packet. Stream AEAD goes
     # through ap_chacha_aead.c and the hand-written SH4 assembly kernels below
     # (ap_chacha_sh4.h); monocypher stays for X25519/Ed25519 and keeps
@@ -540,7 +599,7 @@ def main():
 
     shutil.copytree(ROOT / 'stick/CPLSET', usb / 'CPLSET')
 
-    (usb / 'VERSION').write_text(cp_ver + '\n')
+    (usb / 'VERSION').write_bytes(cp_ver.encode() + b'\n')   # no CR LF from Windows
     cpl_inst = (ROOT / 'installer/cpl_install.sh').read_text()
     (pay / 'install.sh').write_bytes(cpl_inst.replace('\r\n', '\n').encode())
     script = (ROOT / 'installer/copie_scr.plain.sh').read_text().replace('\r\n', '\n')

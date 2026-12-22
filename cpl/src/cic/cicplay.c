@@ -276,15 +276,26 @@ static void status(const char *s)
  * Over Wi-Fi the phone sends no LPCM (with only LPCM offered it sets up no audio at all), so media is offered
  * as AAC-LC on stream 102, decoded by the DRA300 (audio_dsp.c). Buffered
  * stream 103 is left disabled (untested on hardware; stream 102 is sufficient). Siri, calls, prompts and the
- * microphone are offered as Opus over Wi-Fi (voice_qnx.c). */
+ * microphone are offered as Opus over Wi-Fi (voice_qnx.c).
+ * Two experiments, Wi-Fi only, off without their file: CPL_WIFI_PCM_ON leaves AAC-LC out of the music offer but
+ * keeps Opus for voice; CPL_WIFI_ALAC_ON adds ALAC to it. What the phone took is in ap_audio.c's "audio stream
+ * type=102" line, or its "declined" line for ALAC, which has no decoder here: then there is no music. */
 static void offer_codecs(struct airplay_config *ac, int wireless)
 {
-    ac->main_high_aac = wireless != 0;
+    const int pcm_only = wireless && access(CPL_WIFI_PCM_ON, F_OK) == 0;
+    const int alac = wireless && access(CPL_WIFI_ALAC_ON, F_OK) == 0;
+    ac->main_high_aac = wireless && !pcm_only;
+    ac->main_high_alac_probe = alac != 0;
     ac->voice_opus = wireless != 0;
     ac->main_buffered = false;
     ac->buffered_lead_ms = CPL_HOLD_OUT_MS;   /* not the target: the hold keeps its lead (cpl_paths.h) */
-    LOGI(TAG, "audio offered as %s", wireless ? "LPCM, AAC-LC (media, stream 102) and Opus (voice)"
+    LOGI(TAG, "audio offered as %s", pcm_only ? "LPCM and Opus (voice)"
+                                 : wireless ? "LPCM, AAC-LC (media, stream 102) and Opus (voice)"
                                               : "LPCM only (cable)");
+    if (pcm_only)
+        LOGW(TAG, "experiment " CPL_WIFI_PCM_ON ": AAC-LC is not offered for music, only LPCM%s", alac ? " and ALAC" : "");
+    if (alac)
+        LOGW(TAG, "experiment " CPL_WIFI_ALAC_ON ": ALAC is offered for music; if the phone picks it there is no music");
 }
 
 /* ---------------- media backends (caller holds g_audio_lock / g_video_lock) ---------------- */
