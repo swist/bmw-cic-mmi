@@ -42,6 +42,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import zipfile
 from pathlib import Path
@@ -200,6 +201,9 @@ def exe(name):
     return name + '.exe' if os.name == 'nt' else name
 
 
+TOOL_TIMEOUT = 300   # the slowest file takes well under a minute
+
+
 class Tool:
     def __init__(self):
         if 'QNX_HOST' not in os.environ or 'QNX_TARGET' not in os.environ:
@@ -215,14 +219,37 @@ class Tool:
     def run(self, tool, args):
         cmd = [str(self.bin / exe(tool))] + [str(a) for a in args]
         # The old cygwin toolchain fails transiently on fork, on current Windows for most of its launches.
+        # A failed fork can also leave it waiting for ever: stopped after TOOL_TIMEOUT seconds and tried again.
+        hung = 0
         for _ in range(60 if os.name == 'nt' else 10):
-            r = subprocess.run(cmd, env=self.env, cwd=ROOT, capture_output=True, text=True)
-            if r.returncode == 0:
-                return r.stdout + r.stderr
-            if not any(k in r.stderr for k in ('fork', 'heap allocated', 'died')):
+            rc, text = self.once(cmd)
+            if rc == 0:
+                return text
+            if rc is None:
+                hung += 1
+                print(f'  no answer in {TOOL_TIMEOUT} s, stopped: {tool} {args[-1]}', flush=True)
+                if hung == 5:
+                    break
+            elif not any(k in text for k in ('fork', 'heap allocated', 'died')):
                 break
             time.sleep(0.3)
-        raise SystemExit(f'FAILED: {" ".join(cmd)}\n{r.stdout}{r.stderr}')
+        raise SystemExit(f'FAILED: {" ".join(cmd)}\n{text}')
+
+    def once(self, cmd):
+        """Exit status (None: stopped after TOOL_TIMEOUT) and output. The output goes to a file: a pipe would stay open,
+        and be waited for, as long as a child of a stopped tool has it."""
+        with tempfile.TemporaryFile() as f:
+            p = subprocess.Popen(cmd, env=self.env, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=f, stderr=f)
+            try:
+                rc = p.wait(TOOL_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                rc = None
+                if os.name == 'nt':
+                    subprocess.run(['taskkill', '/T', '/F', '/PID', str(p.pid)], capture_output=True)
+                p.kill()
+                p.wait()
+            f.seek(0)
+            return rc, f.read().decode('utf-8', 'replace')
 
 
 def stub_lib(t, out, soname, names):
@@ -247,19 +274,34 @@ def package_version(b, lib, ver):
     return ['-include', rel(h)]
 
 
+def newest_header():
+    """Time of the last change to a header under src/ or third_party/: objects older than it are built again."""
+    if not hasattr(newest_header, 'time'):
+        newest_header.time = max(h.stat().st_mtime for d in (SRC, ROOT / 'third_party') for h in d.rglob('*.h'))
+    return newest_header.time
+
+
 def compile_all(t, srcs, obj, flags, deps=()):
     """deps: headers outside the sources' own trees that every object depends on (a change rebuilds them all)."""
     obj.mkdir(parents=True, exist_ok=True)
     newest_dep = max((d.stat().st_mtime for d in deps), default=0)
-    # Objects made with other flags (or paths) are rebuilt: a stamp per command line, written once they are all built.
-    stamp = obj / ('.flags-' + hashlib.sha256('\0'.join(map(str, flags)).encode()).hexdigest()[:16])
+    # Objects made with other flags (or paths) are rebuilt: a stamp per command line, written once they are all built,
+    # and one per object (.ok), written when it is built, so that a build that stopped goes on where it was.
+    key = hashlib.sha256('\0'.join(map(str, flags)).encode()).hexdigest()[:16]
+    stamp = obj / f'.flags-{key}'
     objs = []
-    for f in srcs:
+    for n, f in enumerate(srcs, 1):
         # mbed TLS and libcarplay have files of the same name in different directories
         o = obj / (f.parent.name + '_' + f.stem + '.o')
-        if (not stamp.exists() or not o.exists() or o.stat().st_mtime < max(f.stat().st_mtime, newest_dep)
-                or f.is_relative_to(ROOT)):
+        ok = o.with_suffix('.ok')
+        ours = f.is_relative_to(ROOT)
+        made = ok.is_file() and ok.read_text() == key or stamp.exists() and not ours
+        if (not made or not o.exists()
+                or o.stat().st_mtime < max(f.stat().st_mtime, newest_dep, newest_header() if ours else 0)):
+            print(f'  {obj.name} {n}/{len(srcs)} {f.name}', flush=True)
+            ok.unlink(missing_ok=True)
             t.run('ntosh-gcc-3.3.5', flags + ['-c', rel(f), '-o', o])
+            ok.write_text(key)
         objs.append(o)
     stamp.touch()
     return objs
