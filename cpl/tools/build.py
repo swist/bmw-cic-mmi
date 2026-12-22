@@ -214,7 +214,8 @@ class Tool:
 
     def run(self, tool, args):
         cmd = [str(self.bin / exe(tool))] + [str(a) for a in args]
-        for _ in range(10):  # the old cygwin toolchain fails transiently on fork
+        # The old cygwin toolchain fails transiently on fork, on current Windows for most of its launches.
+        for _ in range(60 if os.name == 'nt' else 10):
             r = subprocess.run(cmd, env=self.env, cwd=ROOT, capture_output=True, text=True)
             if r.returncode == 0:
                 return r.stdout + r.stderr
@@ -232,6 +233,18 @@ def stub_lib(t, out, soname, names):
     t.run('ntosh-as', ['-little', '-o', out / (soname + '.o'), asm])
     t.run('ntosh-ld', ['-EL', '-shared', '-soname', soname, '-o', out / soname, out / (soname + '.o')])
     return out / soname
+
+
+def package_version(b, lib, ver):
+    """Flags that define PACKAGE_VERSION as the string ver, in a header: on Windows a quoted string in a -D argument does
+    not survive. Python escapes its quotes as \\", which cygwin's old argument parser takes for the start of a quoted
+    argument, so the rest of the command line is lost ("no input files")."""
+    h = b / 'version' / f'{lib}.h'
+    data = f'#define PACKAGE_VERSION "{ver}"\n'.encode()
+    if not h.is_file() or h.read_bytes() != data:
+        h.parent.mkdir(parents=True, exist_ok=True)
+        h.write_bytes(data)
+    return ['-include', rel(h)]
 
 
 def compile_all(t, srcs, obj, flags, deps=()):
@@ -334,8 +347,9 @@ def build_libcicplay(t, b, mbedtls):
                         ['-std=gnu99', '-m4', '-ml', '-D_QNX_SOURCE', '-fPIC', '-O2',
                          '-finline-functions', '-finline-limit=2000', '-Wall', '-Wno-unused-function',
                          '-DLC_ONLY_DECODER', '-DELD_DEC', '-DDISABLE_SBR', '-DHAVE_INTTYPES_H=1', '-DHAVE_STRING_H=1',
-                         '-DNDEBUG', '-DPACKAGE_VERSION="2.11.4"', '-I' + rel(faad / 'include'),
-                         '-I' + rel(faad / 'libfaad'), '-I' + rel(SRC / 'cic')],
+                         '-DNDEBUG', '-I' + rel(faad / 'include'),
+                         '-I' + rel(faad / 'libfaad'), '-I' + rel(SRC / 'cic')]
+                        + package_version(b, 'faad2', '2.11.4'),
                         deps=sorted((faad / 'libfaad').glob('*.h')) + [SRC / 'cic/aac_fb.h', SRC / 'cic/aac_spectrum.h'])
     # libopus (decoder and encoder, mono voice) in fixed point: deterministic and byte-for-byte
     # reproducible against a host build. The float build takes more stack and heap and has no exact
@@ -350,7 +364,7 @@ def build_libcicplay(t, b, mbedtls):
     objs += compile_all(t, opus_srcs, b / 'obj/opus',
                         ['-std=gnu99', '-m4', '-ml', '-D_QNX_SOURCE', '-fPIC', '-O2', '-Wall', '-DOPUS_BUILD',
                          '-DFIXED_POINT', '-DDISABLE_FLOAT_API', '-DVAR_ARRAYS', '-DHAVE_LRINTF',
-                         '-DPACKAGE_VERSION="1.5.2"', '-DOPUS_SH4_ASM']
+                         '-DOPUS_SH4_ASM'] + package_version(b, 'opus', '1.5.2')
                         + ['-I' + rel(opus / d) for d in ('', 'include', 'celt', 'silk', 'silk/fixed')])
     objs += compile_all(t, [opus / 'celt/sh4/celt_sh4.S', opus / 'silk/sh4/silk_sh4.S'], b / 'obj/opus',
                         ['-m4', '-ml', '-fPIC'])
@@ -550,7 +564,7 @@ def main():
 
     shutil.copytree(ROOT / 'stick/CPLSET', usb / 'CPLSET')
 
-    (usb / 'VERSION').write_text(cp_ver + '\n')
+    (usb / 'VERSION').write_bytes(cp_ver.encode() + b'\n')   # no CR LF from Windows
     cpl_inst = (ROOT / 'installer/cpl_install.sh').read_text()
     (pay / 'install.sh').write_bytes(cpl_inst.replace('\r\n', '\n').encode())
     script = (ROOT / 'installer/copie_scr.plain.sh').read_text().replace('\r\n', '\n')
