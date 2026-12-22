@@ -171,18 +171,18 @@ static const struct cpl_tr kCplTr[] = {
 /* Group 3, only in libcicplay.so: the settings page (the Settings button). Laid out like group 1: a line per
  * language (en de fr it es nl pt pl), CPL_S_WORDS words on each, in CPL_S_* order, separated by '|'. */
 enum {
-    CPL_S_LOGS, CPL_S_AUTO, CPL_S_NOT_SAVED, CPL_S_CRASH, CPL_S_NO_HMI, CPL_S_NO_USB, CPL_S_PAUSE, CPL_S_WORDS
+    CPL_S_LOGS, CPL_S_AUTO, CPL_S_RADIO, CPL_S_NOT_SAVED, CPL_S_CRASH, CPL_S_NO_HMI, CPL_S_NO_USB, CPL_S_PAUSE, CPL_S_WORDS
 };
 static const char kCplSetWords[] =
-    CPL_MSG_S_LOGS "|" CPL_MSG_S_AUTO "|" CPL_MSG_S_NOT_SAVED "|"
+    CPL_MSG_S_LOGS "|" CPL_MSG_S_AUTO "|" CPL_MSG_S_RADIO "|" CPL_MSG_S_NOT_SAVED "|"
     CPL_MSG_AUTO_CRASH "|" CPL_MSG_AUTO_NO_HMI "|" CPL_MSG_AUTO_NO_USB "|" CPL_MSG_AUTO_PAUSE "\n"   /* en */
-    "Protokolle|Autostart|Nicht gespeichert|Absturz|HMI fehlt|USB fehlt|Pause\n"   /* de */
-    "Journaux|Ouverture auto|Non enregistré|plantage|HMI absent|USB absent|pause\n"   /* fr */
-    "Registri|Avvio automatico|Non salvato|errore|HMI assente|USB assente|pausa\n"   /* it */
-    "Registros|Autoinicio|No guardado|bloqueo|HMI ausente|USB ausente|pausa\n"   /* es */
-    "Logbestanden|Auto-openen|Niet opgeslagen|crash|HMI ontbreekt|USB ontbreekt|pauze\n"   /* nl */
-    "Registos|Início auto|Não guardado|falha|HMI ausente|USB ausente|pausa\n"   /* pt */
-    "Logi|Autostart|Nie zapisano|awaria|brak HMI|brak USB|pauza\n";   /* pl */
+    "Protokolle|Autostart|Radio mit CarPlay|Nicht gespeichert|Absturz|HMI fehlt|USB fehlt|Pause\n"   /* de */
+    "Journaux|Ouverture auto|Radio avec CarPlay|Non enregistré|plantage|HMI absent|USB absent|pause\n"   /* fr */
+    "Registri|Avvio automatico|Radio con CarPlay|Non salvato|errore|HMI assente|USB assente|pausa\n"   /* it */
+    "Registros|Autoinicio|Radio con CarPlay|No guardado|bloqueo|HMI ausente|USB ausente|pausa\n"   /* es */
+    "Logbestanden|Auto-openen|Radio met CarPlay|Niet opgeslagen|crash|HMI ontbreekt|USB ontbreekt|pauze\n"   /* nl */
+    "Registos|Início auto|Rádio com CarPlay|Não guardado|falha|HMI ausente|USB ausente|pausa\n"   /* pt */
+    "Logi|Autostart|Radio z CarPlay|Nie zapisano|awaria|brak HMI|brak USB|pauza\n";   /* pl */
 
 /* Appends settings word (CPL_S_*) in lang to out (at most cap - 1 bytes in all); returns the new length. */
 static unsigned cpl_set_put(char *out, unsigned len, unsigned cap, int word, int lang) {
