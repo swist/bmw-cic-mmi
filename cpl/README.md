@@ -234,10 +234,16 @@ Known limitations (Android Auto itself does not check for CarPlay):
 ## Radio with CarPlay
 
 Off by default. Picking another audio source on the CIC (RADIO, ...) while CarPlay plays normally ends CarPlay's
-picture and sound. With **Apple CarPlay > Settings > Radio with CarPlay** ticked, CarPlay keeps running under the other
-source: the phone's media pauses, the CarPlay page still shows CarPlay's picture (the map, say) over the other source's
-sound, navigation prompts still play (the other source is muted for each one), and MEDIA on the CarPlay page brings
-CarPlay's audio back.
+picture and sound, and CarPlay takes the sound whenever it connects. With **Apple CarPlay > Settings > Radio with
+CarPlay** ticked:
+
+- Another source that is playing keeps playing, when CarPlay connects and when you go back to its page. The page shows
+  CarPlay's picture (the map, say) over it, and navigation prompts still play (the other source is muted for each one).
+- CarPlay takes the sound when you start playback there: with the knob on CarPlay's screen, or through Siri. MEDIA opens
+  Now Playing without changing the sound.
+- Picking the other source again pauses the phone's media. Playback that the phone starts by itself, or that is started
+  on the phone, is paused while another source plays.
+- If CarPlay was the CIC's last source, it gets the sound when it connects, as without this setting.
 
 The row writes `keeppic.on`. An empty file of that name in `CPLSET/` on the USB stick turns it on at the install; a
 stick without it turns it off.
