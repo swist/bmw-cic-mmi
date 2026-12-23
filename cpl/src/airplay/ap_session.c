@@ -206,11 +206,14 @@ static void event_message(struct ap_session *s, const struct ap_rtsp_msg *msg)
     ap_pl_free(pl);
 
     struct ap_buf plain = {0}, wire = {0};
+    bool failed = false;
     ap_rtsp_response(&plain, msg, 200, NULL, NULL, 0);
     pthread_mutex_lock(&s->ev_lock);
     if (s->ev_fd >= 0 && ap_cipher_encrypt(&s->ev_cipher, plain.data, plain.len, &wire) == 0)
-        ap_net_send_all(s->ev_fd, wire.data, wire.len);
+        failed = ap_net_send_all(s->ev_fd, wire.data, wire.len) != 0;
     pthread_mutex_unlock(&s->ev_lock);
+    if (failed)   /* a part of it may have gone out: nothing after it could be read */
+        ap_session_kill(s, "event channel reply failed");
     ap_buf_free(&plain);
     ap_buf_free(&wire);
 }
