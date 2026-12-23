@@ -771,25 +771,23 @@ static void hidden_screen_tick(struct airplay_server *airplay, long long now_ms)
         g_mirror_end_ms = 0;
         pthread_mutex_unlock(&g_lock);
         if (!g_hidden_vis_was || g_hidden_took || mirror_end > 0) {
-            int took = g_hidden_took;
             g_hidden_vis_was = 1;
             g_hidden_since_ms = 0;
             g_hidden_took = 0;
             if (!g_mirror_session && !g_mirror_live) {
-                if (took || mirror_end > 0 || !airplay_screen_active(airplay)) {
-                    int delay_ms = 0;
-                    if (mirror_end > 0) {
-                        long long rem = MIRROR_SETTLE_MS - (now_ms - mirror_end);
-                        if (rem > 0)
-                            delay_ms = (int)rem;
-                    }
-                    int rc = airplay_screen_return(airplay, delay_ms);
-                    g_want_key_frame = 1;
-                    LOGI(TAG, "picture visible again: returning Main Screen (delay %d ms, rc %d)", delay_ms, rc);
-                } else {
-                    g_want_key_frame = 1;
-                    LOGI(TAG, "picture visible again: stream 110 still open, requesting key frame");
+                int delay_ms = 0;
+                if (mirror_end > 0) {
+                    long long rem = MIRROR_SETTLE_MS - (now_ms - mirror_end);
+                    if (rem > 0)
+                        delay_ms = (int)rem;
                 }
+                /* Always asked: a return that a quick hide stopped can have left Main Screen taken. */
+                int rc = airplay_screen_return(airplay, delay_ms);
+                g_want_key_frame = 1;
+                if (rc == 1)
+                    LOGI(TAG, "picture visible again: stream 110 still open, requesting key frame");
+                else
+                    LOGI(TAG, "picture visible again: returning Main Screen (delay %d ms, rc %d)", delay_ms, rc);
             }
         }
         return;

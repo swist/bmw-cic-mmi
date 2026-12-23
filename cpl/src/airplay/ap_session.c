@@ -356,6 +356,7 @@ static struct ap_pl *setup_screen(struct ap_session *s, int type, const struct a
     if (type == AIRPLAY_STREAM_MAIN_SCREEN) {
         atomic_store(&s->screen_open, true);
         atomic_store(&s->screen_taken, false);
+        atomic_store(&s->screen_return_ms, 0);   /* the old stream is gone: a close is this one's */
         atomic_store(&s->server->screen_setups, atomic_load(&s->server->screen_setups) + 1);
     }
     LOGI(TAG, "screen stream type=%d connectionID=%llu dataPort=%d (TCP, waiting for the phone)",

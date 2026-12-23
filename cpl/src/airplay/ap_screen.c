@@ -305,6 +305,18 @@ static void handle_frame(struct ap_screen *sc, const uint8_t *header, uint8_t *b
         timing_log(sc, done_ns);
 }
 
+int ap_screen_ms(void)
+{
+    int ms = (int)(unsigned)(ap_monotonic_ns() / 1000000ull);
+    return ms ? ms : 1;
+}
+
+int ap_screen_returning(struct ap_session *s)
+{
+    int at = atomic_load(&s->screen_return_ms);
+    return at && (unsigned)ap_screen_ms() - (unsigned)at < AP_SCREEN_RETURN_MS;
+}
+
 static void *screen_main(void *arg)
 {
     struct ap_screen *sc = arg;
@@ -360,11 +372,13 @@ static void *screen_main(void *arg)
     }
     free(body);
     if (!atomic_load(&sc->closed)) {
-        if (sc->type == AIRPLAY_STREAM_MAIN_SCREEN && atomic_load(&sc->session->screen_taken) &&
+        int taken = atomic_load(&sc->session->screen_taken);
+        if (sc->type == AIRPLAY_STREAM_MAIN_SCREEN && (taken || ap_screen_returning(sc->session)) &&
             strcmp(reason, "peer EOF") == 0) {
             atomic_store(&sc->session->screen_open, false);
-            LOGI(TAG, "screen stream type=%d closed by peer while Main Screen is taken (frames=%llu)",
-                 sc->type, (unsigned long long)sc->frames);
+            LOGI(TAG, "screen stream type=%d closed by peer %s (frames=%llu)", sc->type,
+                 taken ? "while Main Screen is taken" : "just after Main Screen was given back",
+                 (unsigned long long)sc->frames);
         } else {
             LOGW(TAG, "screen stream ended type=%d reason=%s frames=%llu", sc->type, reason,
                  (unsigned long long)sc->frames);
