@@ -158,7 +158,7 @@ struct bt_stack {
     int move_on;         /* the link is dropped to call the next phone */
     int add;             /* only a phone that is not in the list may come */
     int64_t add_until;   /* when "add a phone" gives up and the known ones may come again; 0: not before the stop */
-    uint8_t once[6];     /* picked by hand: before everyone until a phone is here */
+    uint8_t once[6];     /* picked by hand, or the phone CarPlay ended with: before everyone until a phone is here */
     int has_once;
     int held;            /* CarPlay runs with held_addr: no other phone may call in */
     uint8_t held_addr[6];
@@ -389,8 +389,8 @@ static void bond_drop_locked(struct bt_stack *bt, const uint8_t addr[6])
     bonds_save_locked(bt);
 }
 
-/* The order the phones are called in: the one picked by hand, the main phone, those that have run CarPlay (the last one
- * first), the rest. idx: BT_MAX_BONDS places. */
+/* The order the phones are called in: the one picked by hand or the one CarPlay ended with, the main phone, those that
+ * have run CarPlay (the last one first), the rest. idx: BT_MAX_BONDS places. */
 static int call_order_locked(const struct bt_stack *bt, int *idx)
 {
     int n = 0;
@@ -1480,19 +1480,47 @@ int bt_stack_bond_count(const struct bt_stack *bt)
 
 /* ---- who may be here ---- */
 
+/* CarPlay ended with this phone and the session goes on. An iPhone that only lost our Wi-Fi joins it again by itself,
+ * but starts CarPlay only when told so over Bluetooth, and the link that told it was dropped once AirPlay was up. So it
+ * is called again, first, then as after a call that failed, until a phone is here or CarPlay runs again. Not a phone
+ * disconnected by hand. */
+static void call_back(struct bt_stack *bt, const uint8_t addr[6])
+{
+    pthread_mutex_lock(&bt->link_lock); /* the event thread's state, as in bt_phones_ask */
+    pthread_mutex_lock(&bt->lock);
+    const struct bt_bond *b = bond_find_locked(bt, addr);
+    int call = b && !b->manual_disconnect && bt->ready && !bt->stop && !bt->held && !bt->connected && !bt->paging &&
+               !bt->add;
+    if (call) {
+        memcpy(bt->once, addr, 6);
+        bt->has_once = 1;
+        bt->page_fails = 0;
+        bt->page_force = 0; /* the calls after it skip phones disconnected by hand too */
+        bt->page_at = mono_ms();
+    }
+    pthread_mutex_unlock(&bt->lock);
+    pthread_mutex_unlock(&bt->link_lock);
+    if (call)
+        LOGI(TAG, "CarPlay ended with the phone and no Bluetooth link is up: calling it again");
+}
+
 void bt_stack_hold(struct bt_stack *bt, const char *peer_mac)
 {
-    uint8_t addr[6];
+    uint8_t addr[6], was[6];
     if (!bt)
         return;
     int on = peer_mac && parse_mac(peer_mac, addr) == 0;
     pthread_mutex_lock(&bt->lock);
+    int ended = !on && bt->held;
+    memcpy(was, bt->held_addr, 6);
     if (on) {
         memcpy(bt->held_addr, addr, 6);
         bt->page_at = 0;
     }
     bt->held = on;
     pthread_mutex_unlock(&bt->lock);
+    if (ended)
+        call_back(bt, was);
 }
 
 void bt_stack_mark_used(struct bt_stack *bt, const char *peer_mac)

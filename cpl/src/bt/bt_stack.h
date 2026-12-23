@@ -53,8 +53,9 @@ const char *bt_stack_mac(const struct bt_stack *bt);
 void bt_stack_bd_addr(const struct bt_stack *bt, uint8_t out[6]);
 
 /* Initiates an outgoing ACL + Auth + Encrypt + SDP + RFCOMM connection to the
- * next phone in the calling order: picked by hand (bt_phones_ask), main, the last ones used, the rest (skipping any
- * marked manually disconnected unless force=1). Returns 0 if paging started, -1 if no eligible bonded phone or busy. */
+ * next phone in the calling order: picked by hand (bt_phones_ask) or the phone CarPlay ended with, main, the last ones
+ * used, the rest (skipping any marked manually disconnected unless force=1). Returns 0 if paging started, -1 if no
+ * eligible bonded phone or busy. */
 int bt_stack_page_bonded(struct bt_stack *bt, int force);
 
 /* Drops the active RFCOMM/ACL connection (e.g. after AirPlay iAP2 tunnel is up). */
@@ -65,7 +66,8 @@ void bt_stack_mark_manual_disconnect(struct bt_stack *bt, const char *peer_mac);
 void bt_stack_clear_manual_disconnect(struct bt_stack *bt);
 int bt_stack_is_manually_disconnected(const struct bt_stack *bt, const char *peer_mac);
 
-/* CarPlay runs with this phone: no other may call in. NULL: it ended. */
+/* CarPlay runs with this phone: no other may call in, and no call goes out. NULL: it ended; with no Bluetooth link up,
+ * that phone is then called again first (not if it was disconnected by hand), and again like a call that failed. */
 void bt_stack_hold(struct bt_stack *bt, const char *peer_mac);
 /* CarPlay ran with this phone: it is the last one used now. */
 void bt_stack_mark_used(struct bt_stack *bt, const char *peer_mac);
