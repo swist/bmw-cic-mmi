@@ -73,6 +73,7 @@
 #include "audio_dra300.h"
 #include "usb_iphone.h"
 #include "video.h"
+#include "ui_pace.h"
 #include "rgb_mailbox.h"
 #include "usb_qnx.h"
 #include "usb_rtl8821cu_qnx.h"
@@ -356,6 +357,9 @@ static void media_close(struct session *s)
     s->audio = NULL;
     pthread_mutex_unlock(&g_audio_lock);
 
+#if CPL_UI_PACE
+    ui_pace_flush(UI_PACE_CLOSE);
+#endif
     pthread_mutex_lock(&g_video_lock);
     video_close(s->video);
     s->video = NULL;
@@ -477,6 +481,9 @@ static void on_video_config(void *user, int stream_type, enum airplay_video_code
         LOGE(TAG, "H.264 configuration of %lu bytes not taken", (unsigned long)len);
         return;
     }
+#if CPL_UI_PACE
+    ui_pace_flush(UI_PACE_CONFIG);  /* they are of the configuration before this one */
+#endif
     pthread_mutex_lock(&g_video_lock);
     memcpy(s->video_cfg, record, len);
     s->video_cfg_len = len;
@@ -572,6 +579,9 @@ static int on_video_wanted(void *user, int stream_type)
         return 0;
     screen_prio(&g_screen_low);
     if (!g_route_on || !g_screen_visible || g_mirror_live) {
+#if CPL_UI_PACE
+        ui_pace_flush(UI_PACE_UNWANTED);  /* an IDR kept from before this one must not clear the flag after it */
+#endif
         g_video_need_idr = 1;
         return 0; /* undecrypted: picture hidden, route off, or mirroring owns the screen */
     }
@@ -598,6 +608,31 @@ static void on_video_frame(void *user, int stream_type, const uint8_t *data, siz
     }
     pthread_mutex_unlock(&g_video_lock);
 }
+
+#if CPL_UI_PACE
+/* The input pacer (ui_pace.h) stands before on_video_frame: what it gives, now or some milliseconds later, goes that
+ * same way with the same checks. Its locks come before g_video_lock: nothing of it is called with that one held. */
+static void on_video_frame_paced(void *user, int stream_type, const uint8_t *data, size_t len, uint64_t timestamp_ns)
+{
+    (void)user;
+    if (stream_type == AIRPLAY_STREAM_MAIN_SCREEN)
+        ui_pace_frame(data, len, timestamp_ns);
+}
+
+static void pace_give(void *user, const uint8_t *data, size_t len)
+{
+    on_video_frame(user, AIRPLAY_STREAM_MAIN_SCREEN, data, len, 0);
+}
+
+/* The pacer's thread does what the screen thread did until now (each picture into the ring), so it has the same
+ * scheduling: prompt at 11, below the audio (13), and past 20 ms in each 100 ms at 8, below HmiMain's executor (9). */
+static void pace_thread_up(void)
+{
+    static struct screen_prio low;
+    low.set = 0;                    /* a new thread each session, maybe with the last one's id */
+    screen_prio(&low);
+}
+#endif
 
 /* ---------------- screen mirroring callbacks (ap_mirror.h) ---------------- */
 
@@ -799,6 +834,9 @@ static void screen_back_watch(struct airplay_server *airplay)
 static void on_mirror_stream(void *user, int on)
 {
     struct session *s = user;
+#if CPL_UI_PACE
+    ui_pace_flush(UI_PACE_CLOSE);
+#endif
     pthread_mutex_lock(&g_video_lock);
     g_mirror_ready = 0;
     s->mirror_cfg_len = 0;
@@ -1882,7 +1920,11 @@ static void *worker(void *arg)
     }
     static const struct airplay_callbacks acb = {
         .video_config = on_video_config,
+#if CPL_UI_PACE
+        .video_frame = on_video_frame_paced,
+#else
         .video_frame = on_video_frame,
+#endif
         .video_wanted = on_video_wanted,
         .audio_open = on_audio_open,
         .audio_packet = on_audio_packet,
@@ -1907,6 +1949,9 @@ static void *worker(void *arg)
     g_call_mode = 0;
     g_telephony_open = 0;
     g_alert_open = 0;
+#if CPL_UI_PACE
+    ui_pace_open(pace_give, &s, pace_thread_up);
+#endif
     struct airplay_server *airplay = airplay_start(&ac, &acb, &s);
     cpl_oem_icon_free(&oem_icons);
     if (!airplay) {
@@ -2239,6 +2284,9 @@ stop:
         airplay_stop(airplay);
     }
 out:
+#if CPL_UI_PACE
+    ui_pace_close();               /* after airplay_stop, so no more come, and before what it gives to is closed */
+#endif
     /* After airplay_stop: no callback can reach the voice streams any more. */
     voice_stop();
     g_voice_conn = 0;
@@ -2452,6 +2500,13 @@ int cicplay_input(int kind, int a, int b)
         rc = 0;
     }
     pthread_mutex_unlock(&g_inq_lock);
+#if CPL_UI_PACE
+    /* What can change the phone's screen, as for il_input (input_send), and a button let go: the pacer decides if that one
+     * counts. Not the location nor a tilt let go: the plugin also sends those by itself. */
+    if (rc == 0 && ((kind == CICPLAY_IN_KNOB && a) || (kind == CICPLAY_IN_TILT && (a || b)) || kind == CICPLAY_IN_BUTTON ||
+                    kind == CICPLAY_IN_REQUEST_UI))
+        ui_pace_input(kind == CICPLAY_IN_BUTTON && !b);
+#endif
     if (rc != 0 && kind == CICPLAY_IN_TILT)
         LOGW(TAG, "tilt a=%d b=%d dropped: no session or queue full", a, b);
     return rc;
