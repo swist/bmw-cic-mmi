@@ -160,6 +160,7 @@ struct ap_session {
     atomic_bool screen_open;      /* main screen stream currently open */
     atomic_bool screen_taken;     /* accessory took Main Screen via changeModes */
     atomic_int screen_return_ms;  /* ms clock (never 0) of an Untake with the stream still open, 0: none */
+    atomic_int screen_eof_ms;     /* ms clock (never 0) of the phone's close of the main screen, its TEARDOWN awaited */
     struct ap_audio *audio[AP_MAX_AUDIO];
     struct ap_buffered *buffered; /* stream 103; control thread only */
     bool main_buffered;           /* "mainBuffered" enabled in the session SETUP */
@@ -254,7 +255,11 @@ static inline void ap_stat_add(struct ap_stat *s, unsigned long long v)
 /* An Untake can cross the phone's close of the stream for the Take before it. For this long after it that close is
  * the Take's, not the end of the session. */
 #define AP_SCREEN_RETURN_MS 3000
-int ap_screen_ms(void); /* for screen_return_ms: ms clock, never 0 */
+/* The phone closes the main screen's TCP connection just before it says on the control connection what ends: only
+ * the stream (1 ms later in a car log) or the session. That TEARDOWN gets this long, enough for a lost packet or two
+ * on Wi-Fi to be sent again; without one the session is over. */
+#define AP_SCREEN_EOF_MS 1000
+int ap_screen_ms(void); /* for screen_return_ms and screen_eof_ms: ms clock, never 0 */
 int ap_screen_returning(struct ap_session *s);
 struct ap_screen *ap_screen_open(struct ap_session *s, int type, const uint8_t key[32], int *port);
 void ap_screen_close(struct ap_screen *screen);

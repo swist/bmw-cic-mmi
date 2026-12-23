@@ -382,11 +382,15 @@ static void *screen_main(void *arg)
         } else {
             LOGW(TAG, "screen stream ended type=%d reason=%s frames=%llu", sc->type, reason,
                  (unsigned long long)sc->frames);
-            /* The phone only drops the main screen stream when the session is
-             * over. The session carries on without the cluster. */
+            /* The session carries on without the cluster. A close of the main
+             * screen by the phone ends it unless a TEARDOWN of this stream alone
+             * follows (control_main waits for it); anything else ends it now. */
             if (sc->type == AIRPLAY_STREAM_MAIN_SCREEN) {
                 atomic_store(&sc->session->screen_open, false);
-                ap_session_kill(sc->session, "screen stream ended");
+                if (strcmp(reason, "peer EOF") == 0)
+                    atomic_store(&sc->session->screen_eof_ms, ap_screen_ms());
+                else
+                    ap_session_kill(sc->session, "screen stream ended");
             }
         }
     }
