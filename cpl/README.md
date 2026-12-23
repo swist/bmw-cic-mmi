@@ -119,7 +119,7 @@ touches; if it cannot be written, the mark stays on the choice before.
 ## Settings on the CIC (Settings button)
 
 The CarPlay page has four buttons, Connect, Disconnect, Phones and **Settings**, then a blank line and the status line
-("Waiting" while there is nothing else to say). Settings opens a page with two rows, each with BMW's own checkbox, and
+("Waiting" while there is nothing else to say). Settings opens a page with three rows, each with BMW's own checkbox, and
 the **Dark mode** row (see [Dark mode](#dark-mode)): pushing a checkbox row switches it on or off, and the page stays
 open. Back goes to the CarPlay page:
 
@@ -127,13 +127,14 @@ open. Back goes to the CarPlay page:
 | --- | --- | --- |
 | Logging | `logs.on` (on) | `plugin.log` at once, the session's logs (`cicplay.log` and the rest) from the next Connect |
 | Auto-open | `autostart.off` (off) | at once |
+| Radio with CarPlay | `keeppic.on` (on) | at once (see [Radio with CarPlay](#radio-with-carplay)) |
 
 The tick is how the setting really is: if its file cannot be written or removed, the setting and its tick stay as they
 were and the line under the rows says "Not saved". If auto-open cannot run, its row says why: "Auto-open (crash)",
 "(noHMI)", "(noUSB)" or "(pause)"; after a crash and while paused its tick is off. Auto-open is the
 same switch as **Auto-open** in the install menu's **Config**. Everything else is set from the stick (the install menu or
-`CPLSET/`). A stick installed later also sets these two: `autostart.off` as the stick has it, `logs.on` only when
-the stick has it.
+`CPLSET/`). A stick installed later also sets these three: `autostart.off` and `keeppic.on` as the stick has them,
+`logs.on` only when the stick has it.
 
 The page is a plain RHMI state. Its rows are `checkbox` components: `model` is a `raBoolModel` (the tick, sent with
 `PluginApp::updateModel(unsigned, bool)`), `textModel` the text. HmiMain does not move the tick when a row is pushed, it
@@ -229,6 +230,23 @@ Known limitations (Android Auto itself does not check for CarPlay):
 - The voice key goes to Siri while Android Auto's hook is in the entry only if the CIC's handler is remembered
   (normally from the boot itself, see above; `plugin.log`: `voice key: HmiMain's handler remembered`). If it is not,
   the voice key starts BMW voice control during CarPlay in that boot. The skip keys do not need this.
+
+## Radio with CarPlay
+
+Off by default. Picking another audio source on the CIC (RADIO, ...) while CarPlay plays normally ends CarPlay's
+picture and sound, and CarPlay takes the sound whenever it connects. With **Apple CarPlay > Settings > Radio with
+CarPlay** ticked:
+
+- Another source that is playing keeps playing, when CarPlay connects and when you go back to its page. The page shows
+  CarPlay's picture (the map, say) over it, and navigation prompts still play (the other source is muted for each one).
+- CarPlay takes the sound when you start playback there: with the knob on CarPlay's screen, or through Siri. MEDIA opens
+  Now Playing without changing the sound.
+- Picking the other source again pauses the phone's media. Playback that the phone starts by itself, or that is started
+  on the phone, is paused while another source plays.
+- If CarPlay was the CIC's last source, it gets the sound when it connects, as without this setting.
+
+The row writes `keeppic.on`. An empty file of that name in `CPLSET/` on the USB stick turns it on at the install; a
+stick without it turns it off.
 
 ## Troubleshooting
 

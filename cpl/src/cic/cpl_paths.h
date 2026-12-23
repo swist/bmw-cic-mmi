@@ -291,6 +291,12 @@
  * show list, above L1, instead of alpha 0 and the list {CPL_L1_CID_NONE}, so HmiMain's popups show over CarPlay; page
  * 410 is put in TUI full screen meanwhile (cpl_hmi.cpp, fs_request). Read when CarPlay is shown. */
 #define CPL_POPUPS_ON CPL_DIR "/popups.on"
+/* Switch (Settings' "Radio with CarPlay", or CPLSET on the stick): with keeppic.on, another audio source picked in the
+ * CIC (RADIO, ...) while CarPlay plays no longer ends CarPlay's display: the player goes on with its picture hidden
+ * while the CIC shows its own screens and shown again on the CarPlay page, over the other source's sound; the phone's
+ * media is paused. A display start leaves a source that plays alone too. Playback started in CarPlay takes the sound
+ * (cpl_keep.h). Read at each display start; the settings row acts at once. */
+#define CPL_KEEPPIC_ON CPL_DIR "/keeppic.on"
 
 /* Native 1280x480 route, the only CarPlay video route: the phone is offered
  * 1280x480 (one 1280x480 view area, CPL_WIDE_MM_W x CPL_WIDE_MM_H), and the DSP writes YCbCr 4:2:2 into surfaces of our own on
