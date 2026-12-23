@@ -409,6 +409,7 @@ static void screen_visible_sync() {
     clog_val("screen visible", vis);
 }
 static volatile int g_focus_left = 0;     /* picture left by a focus loss (MENU, PDC...) */
+static volatile int g_home_going = 0;     /* left by tui_go_cic_home; cleared by l1_auto once the user is back */
 static long g_live_disp_ms = 0;
 /* Page 410 as its last visibility event said: 1 in front, 0 not, -1 none yet. The leave events of the first
  * CPL_PAGE_GRACE_MS after the picture came on are not taken as the user leaving; page_watch() looks again after them. */
@@ -1537,6 +1538,15 @@ static int show_refused_over() {
     g_over_stop = 1;
     return 1;
 }
+/* CPL_L1AUTO_NO_VIEW: 1 only if the user has left CarPlay for another page and no camera / PDC / video view is up. A
+ * focus loss alone does not tell: it is also the first sign of a view. So either we went to CIC Home ourselves or
+ * another application is active already, and every sign of a view must be readable and off. Memory only, any thread. */
+static int left_no_view() {
+    if (!g_cam_b || g_cam || g_cam_left || !user_left()) return 0;
+    int app = cam_app();
+    if (app < 0 || cam_view_mem() || *(volatile unsigned long*)iba_a(0x091fda28UL) != 0) return 0;
+    return g_home_going || (g_cam_app >= 0 && app != g_cam_app);
+}
 /* libcicplay's flip thread (cicplay_l1_arm), its L1 mutex held: no call into libcicplay, no log, only memory read. May
  * our picture be on screen now: what rgb_tick and rgb_show check, without L1's own state (libcicplay's). Asked at the
  * first picture and from then on every 20 ms: a no gives the screen back at once, however late our next job comes.
@@ -1544,6 +1554,8 @@ static int show_refused_over() {
  * so a session the user ended would otherwise stay on screen until a stalled job of ours runs. */
 static int l1_auto(int ev) {
     if (ev == CPL_L1AUTO_SHOWN) { g_session_shown = 1; return 1; }
+    if (ev == CPL_L1AUTO_NO_VIEW) return left_no_view();
+    if (g_live_user) g_home_going = 0;
     if (g_bye) return 0;
     if (g_cam_b && cam_view_mem()) {
         if (!g_cam_seen) { g_cam_seen_app = cam_app(); g_cam_seen = 1; }
@@ -4413,6 +4425,7 @@ static int tui_go_cic_home(const char* why) {
     tilt_release(why);
     tui_keys_release(why);
     g_live_user = 0; g_focus_left = 1;
+    g_home_going = 1;                    /* after g_live_user: l1_auto clears it while that is 1; before the sync, which takes time */
     screen_visible_sync();
     if (g_logs) {
         char b[96]; unsigned n = put_str(b, 0, why); n = put_str(b, n, " (setActiveApp 15)"); b[n] = 0;
