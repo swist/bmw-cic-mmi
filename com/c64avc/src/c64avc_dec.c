@@ -9,6 +9,11 @@
 #endif
 #include "c64avc_internal.h"
 
+#ifdef C64AVC_PROF
+uint32_t (*c64avc_prof_clock)(void) = NULL;
+uint32_t c64avc_prof[C64AVC_PROF_N];
+#endif
+
 #define C64AVC_MAGIC     0x43363441u /* 'C64A' */
 #define DBK_FLAG_INTRA   0x01u
 #define DBK_FLAG_8X8DCT  0x02u
@@ -917,13 +922,23 @@ static int dec_finish_mb_row(c64avc_dec_t *dec, const c64avc_sps_t *sps, uint32_
     uint8_t *left_uv  = scr->ref_buf[0] + 1280u;   /* 10 * 32 = 320 B (1280..1599) */
     uint8_t *right_uv = scr->ref_buf[0] + 1600u;   /* 10 * 32 = 320 B (1600..1919) */
     uint32_t r;
+#ifdef C64AVC_PROF
+    uint32_t p0, p1;
+#endif
 
     /* 1. Save un-deblocked bottom row for row (mb_y + 1) intra prediction (L2 -> L2) */
     dec_copy_l2_aligned16(dec->intra_top_y, scr->row_y[15], width_px);
     dec_copy_l2_aligned16(dec->intra_top_uv, scr->row_uv[7], width_px);
 
     /* 2. Deblock MB row mb_y in-place in L2 SRAM (reads row mb_y - 1 metadata from dec->top_mb) */
+#ifdef C64AVC_PROF
+    p0 = PROF_NOW();
+#endif
     c64avc_deblock_mb_row(dec, mb_y);
+#ifdef C64AVC_PROF
+    p1 = PROF_NOW();
+    PROF_ADD(C64AVC_PROF_DEBLOCK, p0, p1);
+#endif
 
     /* 3. Optional direct-from-L2 finalized-row callback */
     if (dec->row_cb != NULL) {
@@ -934,6 +949,11 @@ static int dec_finish_mb_row(c64avc_dec_t *dec, const c64avc_sps_t *sps, uint32_
                     scr->row_y[0], scr->row_uv[0], n_cur,
                     C64AVC_MAX_WIDTH);
     }
+
+#ifdef C64AVC_PROF
+    p0 = PROF_NOW();
+    PROF_ADD(C64AVC_PROF_ROWCB, p1, p0);
+#endif
 
     /* 4. Start dbk_top QDMA flush first so pad-strip build & top_mb copy overlap EDMA */
     if (n_top > 0u) {
@@ -1016,6 +1036,11 @@ static int dec_finish_mb_row(c64avc_dec_t *dec, const c64avc_sps_t *sps, uint32_
 
     /* Wait for final pad batch before audio yield (L2SCR now holds zero live state) */
     c64avc_qdma_wait(scr);
+
+#ifdef C64AVC_PROF
+    p1 = PROF_NOW();
+    PROF_ADD(C64AVC_PROF_FLUSH, p0, p1);
+#endif
 
     /* 8. Audio pool yield point (L2SCR now holds zero live state; detect clobber for bs_buf reload) */
     dec->cur_mb_y_done = (uint8_t)(mb_y + 1u);

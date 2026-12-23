@@ -1892,6 +1892,10 @@ int rgbout_picture(const avcd_out_t *o, uint8_t *io, uint32_t io_bytes, uint8_t 
     if (R.pcim_state == 0) {
         R.pcim_state = pcim_init() == PCIM_OK ? 1 : -1;
         LOG((L, "rgb: PCI master lock %s", R.pcim_state > 0 ? "installed" : "FAILED: RGB output off"));
+#ifdef _TMS320C6X
+        /* the PCI port's share of the EDMA (priority, queue length): one of the limits of a transfer's speed */
+        LOG((L, "rgb: PCI TRCTL 0x%x", *(volatile uint32_t *)PCI_REG_TRCTL));
+#endif
     }
     if (R.pcim_state < 0)
         return 0;
