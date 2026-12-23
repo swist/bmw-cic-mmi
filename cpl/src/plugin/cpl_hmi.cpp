@@ -4418,6 +4418,15 @@ static void radio_leave() {
     src_away_mark("KEY radio -> stock radio: leave CarPlay, its display stops (the radio takes the audio)");
     if (!hmi_post(JOB_SRC_APP)) clog("RADIO: the radio's application not read (HMI executor not usable)");
 }
+/* The same key with keeppic.on: the page loss that follows hides the picture. Just after the picture came on that loss is
+ * not taken as the user leaving (page_left), and page_watch would open CarPlay's page over the radio's: left here then. */
+static void keeppic_radio_leave() {
+    if ((unsigned long)(mono_ms() - g_live_disp_ms) > (unsigned long)CPL_PAGE_GRACE_MS) return;
+    tilt_release("RADIO");
+    tui_keys_release("RADIO");
+    g_live_user = 0; g_focus_left = 1; screen_visible_sync();
+    clog("keeppic: KEY radio just after the picture came on -> leave CarPlay display, picture hidden");
+}
 /* HMI job after RADIO: the application the stock handler switched to. */
 static void src_app_job() {
     int cur = tui_active_app();
@@ -4668,6 +4677,8 @@ static int tui_key_hook(void* self, unsigned key, int pressed, int is_long, int*
     if (act == CPL_ACT_STOCK && btn == CPL_BTN_RADIO && !is_long && g_live_disp && !g_cam && g_live_user && g_cp_polling &&
         !(g_keeppic && media_held()))
         radio_leave();
+    else if (act == CPL_ACT_STOCK && btn == CPL_BTN_RADIO && !is_long && g_live_disp && !g_cam && g_live_user && g_cp_polling)
+        keeppic_radio_leave();
     if (act == CPL_ACT_STOCK) return ((TuiKeyFn)g_tk.orig)(self, key, pressed, is_long, steps);
     if (!(g_live_disp && !g_cam)) return ((TuiKeyFn)g_tk.orig)(self, key, pressed, is_long, steps);
     if (g_foreign && k == CIC_KEY_MEDIA && !g_foreign_back) {   /* keeppic.on: CarPlay's sound back, then MEDIA's action */
