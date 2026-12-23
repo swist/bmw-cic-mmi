@@ -35,7 +35,8 @@ int ap_net_accept(int fd, int timeout_ms, struct ap_addr *peer);
  * EOF or error. */
 int ap_net_recv(int fd, void *buf, size_t len, int timeout_ms);
 int ap_net_recvfrom(int fd, void *buf, size_t len, int timeout_ms, struct ap_addr *from);
-/* Sends everything. Returns 0 or -1. */
+/* Sends everything. Returns 0, or -1: the connection is then unusable (a part may have gone out). On a socket tuned
+ * by ap_net_tcp_tune also when the phone took nothing for 5 s. */
 int ap_net_send_all(int fd, const void *buf, size_t len);
 int ap_net_sendto(int fd, const void *buf, size_t len, const struct ap_addr *to);
 
@@ -44,7 +45,7 @@ void ap_net_shutdown(int fd);
 void ap_net_close(int fd);
 
 /* TCP_NODELAY plus the keep-alive probing DiPlay's TcpLiveness configures
- * (idle 10 s, interval 3 s, 3 probes, 20 s user timeout). */
+ * (idle 10 s, interval 3 s, 3 probes, 20 s user timeout), and a limit on how long a send waits. */
 void ap_net_tcp_tune(int fd);
 /* Receive buffer for bursty UDP audio. */
 void ap_net_set_rcvbuf(int fd, int bytes);

@@ -258,6 +258,8 @@ int ap_net_recvfrom(int fd, void *buf, size_t len, int timeout_ms, struct ap_add
     return n > 0 ? (int)n : AP_NET_TIMEOUT;
 }
 
+/* On a socket ap_net_tcp_tune has set up, lwip_send returns after SEND_TIMEOUT_MS at the latest: with the part that
+ * fitted (then the rest is tried again), or -1 when nothing did, so a phone that takes nothing ends this. */
 int ap_net_send_all(int fd, const void *buf, size_t len)
 {
     const uint8_t *p = buf;
@@ -291,14 +293,21 @@ void ap_net_close(int fd)
         lwip_close(fd);
 }
 
+/* How long a send waits for room in a full send buffer. It only fills when the phone acknowledges nothing any more;
+ * without a limit a send then waits for the keep-alive to end the connection (about 19 s), with the session's locks
+ * held. Long enough for a short loss of the Wi-Fi link. */
+#define SEND_TIMEOUT_MS 5000
+
 void ap_net_tcp_tune(int fd)
 {
     int on = 1, idle = 10, interval = 3, count = 3;
+    struct timeval send_timeout = {SEND_TIMEOUT_MS / 1000, (SEND_TIMEOUT_MS % 1000) * 1000};
     lwip_setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
     lwip_setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on));
     lwip_setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle));
     lwip_setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof(interval));
     lwip_setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof(count));
+    lwip_setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &send_timeout, sizeof(send_timeout));
 }
 
 void ap_net_set_rcvbuf(int fd, int bytes)
