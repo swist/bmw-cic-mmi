@@ -24,7 +24,8 @@ int cp_ehci_port_cycle(void);
  * a controller did not reset: call it again later.
  * Every connection to io-usb in this process is dead after it: disconnect them before cp_iousb_start(). */
 int cp_iousb_stop(void);
-/* Starts io-usb as the CIC's starter does and waits for its name. 0, or -1. */
+/* Starts io-usb as the CIC's starter does (if that fails, as the plugin's other helpers are started) and waits for
+ * its name. 0, or -1. */
 int cp_iousb_start(void);
 
 #endif
