@@ -664,6 +664,7 @@ void video_close(struct video *v)
          (unsigned)v->max_frame, (unsigned)v->max_nal, DSP_VDD_NAL_WARN, v->nal_warn,
          DSP_VDD_NAL_MAX, v->nal_over, v->sei_sent, (unsigned)cpr_sent(NULL));
     pthread_cond_destroy(&v->cond);
+    dsp_vring_unmap(v->ring);           /* the poller, its only other user, is gone */
     pthread_mutex_destroy(&v->lock);
     free(v->buf);
     free(v);
