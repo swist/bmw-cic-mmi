@@ -328,6 +328,9 @@
  * (l1_layer.h l1_arm). On the flip thread. */
 #define CPL_L1AUTO_MAY 0   /* may our picture be on screen now? 1 yes */
 #define CPL_L1AUTO_SHOWN 1 /* it is (the return value is not used) */
+/* The screen goes back to the HMI: 1 only if the user has left for another page
+ * and no camera, parking or video view is up; 0 also when that is not known. */
+#define CPL_L1AUTO_NO_VIEW 2
 
 /* cicplay_input(kind, a, b) kinds (plugin -> libcicplay). Queued: the call
  * returns at once, a libcicplay thread sends it to the phone. */
