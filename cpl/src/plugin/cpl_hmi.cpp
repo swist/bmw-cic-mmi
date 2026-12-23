@@ -410,6 +410,10 @@ static void screen_visible_sync() {
 }
 static volatile int g_focus_left = 0;     /* picture left by a focus loss (MENU, PDC...) */
 static long g_live_disp_ms = 0;
+/* Page 410 as its last visibility event said: 1 in front, 0 not, -1 none yet. The leave events of the first
+ * CPL_PAGE_GRACE_MS after the picture came on are not taken as the user leaving; page_watch() looks again after them. */
+enum { CPL_PAGE_GRACE_MS = 2000 };
+static volatile int g_page_vis = -1;
 static volatile int g_session_shown = 0;  /* a DSP picture was on screen in this session */
 static volatile int g_bye = 0;            /* Disconnect pressed since the last Connect */
 /* Background audio (MENU keeps the sound). See "background audio" below. */
@@ -622,6 +626,16 @@ static void cp_forward_key(const unsigned* v, unsigned valid) {
 }
 
 static int cam_page_event(int shown, int is_vis);
+/* Focus or page 410 lost while the picture is on: 1 the user left, 0 too soon after the picture came on (page_watch). */
+static int page_left(const char* what) {
+    long ms = mono_ms() - g_live_disp_ms;
+    if ((unsigned long)ms > (unsigned long)CPL_PAGE_GRACE_MS) return 1;
+    if (g_logs) {
+        char b[128]; unsigned n = put_str(b, 0, what); n = put_str(b, n, " just after the picture came on, looked at again later; ms"); b[n] = 0;
+        clog_val(b, (int)ms);
+    }
+    return 0;
+}
 static void focus_event(int gained, int has_val) {
     if (g_logs && has_val) clog_val("focus event, gained", gained);
     if (cam_page_event(gained, 0)) return;
@@ -633,7 +647,7 @@ static void focus_event(int gained, int has_val) {
     if (has_val && (g_live_disp ? gained != 0 : gained == 0)) return;
     /* MENU / leaving our page while CarPlay is shown -> back to the car UI (session keeps running). */
     if (g_live_disp) {
-        if ((unsigned long)(mono_ms() - g_live_disp_ms) > 2000UL) { g_live_user = 0; g_focus_left = 1; screen_visible_sync(); clog("focus lost -> leave CarPlay display"); }
+        if (page_left("focus lost")) { g_live_user = 0; g_focus_left = 1; screen_visible_sync(); clog("focus lost -> leave CarPlay display"); }
         return;
     }
     /* Focus came back to the CarPlay page (end of PDC, BACK from the menu...): resume. */
@@ -664,10 +678,11 @@ static void key_event(int focus, const unsigned* values, unsigned valid) {
 static void visible_event(int vis) {
     if (g_logs) clog_val("page 410 visible (-1 not known)", vis);
     if (vis < 0) return;
+    g_page_vis = vis;
     if (!vis) { tilt_release("page hidden"); tui_keys_release("page hidden"); }
     if (cam_page_event(vis, 1)) return;
     if (g_live_disp) {
-        if (!vis && (unsigned long)(mono_ms() - g_live_disp_ms) > 2000UL) { g_live_user = 0; g_focus_left = 1; screen_visible_sync(); clog("page 410 hidden -> leave CarPlay display"); }
+        if (!vis && page_left("page 410 hidden")) { g_live_user = 0; g_focus_left = 1; screen_visible_sync(); clog("page 410 hidden -> leave CarPlay display"); }
         return;
     }
     if (vis && g_focus_left && g_cp_polling) {
@@ -2399,6 +2414,42 @@ static void display_begin(NativeBackend& b, long now) {
     if (g_v.st != V_ON) return;
     g_iba.audio_later = 1; clog("display start while 0x31 is in use: picture first, audio 0x80 after it");
 }
+/* HMI thread, every tick while the player plays: the picture is on, but page 410 is not in front, so the iDrive keys go
+ * to the page of HmiMain's under our picture and nothing seems to work. That happens when HmiMain changes the page just
+ * after the picture came on (page_left ignores it) or when our open of page 410 was lost in the CIC's start-up load.
+ *  - after CPL_PAGE_GRACE_MS, and still so CPL_PAGE_SETTLE_MS later (a leave event sets g_page_vis a moment before
+ *    g_live_user): page 410 is opened again, once per picture;
+ *  - still hidden CPL_PAGE_REOPEN_MS and CPL_PAGE_REOPEN_TICKS ticks later: left as on a focus loss, HmiMain gets its
+ *    screen back. Ticks too, because HmiMain opens the page on this thread, which can be seconds late.
+ * No visibility event at all so far (-1; a build may not send them): opened again once, never left.
+ * Not under a camera or parking view: its end opens page 410 and starts the grace time anew (cam_tick). */
+enum { CPL_PAGE_SETTLE_MS = 500, CPL_PAGE_REOPEN_MS = 3000, CPL_PAGE_REOPEN_TICKS = 8 };
+static void page_watch(void* app, long now) {
+    static long s_disp = 0, s_since = 0;
+    static int s_opened = 0, s_ticks = 0;
+    if (s_disp != g_live_disp_ms) { s_disp = g_live_disp_ms; s_since = 0; s_opened = 0; }
+    if (g_auto_player.phase != AUTO_PLAYING || !g_live_disp || !g_live_user || g_disp_hidden || !g_cp_polling || g_bye ||
+        g_cam || cam_view() || (unsigned long)(now - s_disp) <= (unsigned long)CPL_PAGE_GRACE_MS) { s_since = 0; return; }
+    int vis = g_page_vis;
+    if (vis > 0) {
+        if (s_since && s_opened) clog("page 410 in front again, the iDrive keys are CarPlay's");
+        s_since = 0; return;
+    }
+    if (!s_since) { s_since = now ? now : 1; s_ticks = 0; return; }
+    ++s_ticks;
+    unsigned long ms = (unsigned long)(now - s_since);
+    if (!s_opened) {
+        if (ms < (unsigned long)CPL_PAGE_SETTLE_MS) return;
+        s_opened = 1; s_since = now ? now : 1; s_ticks = 0;
+        clog_val("[cpl.page.not_in_front] picture on, page 410 not in front (0 hidden, -1 not known) -> opened again", vis);
+        clog_val("  active application", cam_app());
+        cam_event(app, EVENT_OPEN_CP);
+        return;
+    }
+    if (vis < 0 || ms < (unsigned long)CPL_PAGE_REOPEN_MS || s_ticks < CPL_PAGE_REOPEN_TICKS) return;
+    clog_val("[cpl.page.not_opened] page 410 still hidden -> leave CarPlay display; active application", cam_app());
+    s_since = 0; g_live_user = 0; g_focus_left = 1; screen_visible_sync();
+}
 static int do_connect(void* app, int automatic);
 static void clamp_user();
 static void close_shown(void* app);
@@ -2525,6 +2576,7 @@ static void auto_tick(void* app) {
         const char* why = rgb_tick();
         if (why) { clog("RGB: display stopped, no picture:"); clog(why); g_auto_player.fail(b, why, mono_ms()); }
     }
+    page_watch(app, mono_ms());
     /* A show of this tick found the session over (rgb_show, disp_show): nothing shown, the display stops. */
     if (g_over_stop) {
         g_over_stop = 0;
