@@ -357,6 +357,7 @@ static struct ap_pl *setup_screen(struct ap_session *s, int type, const struct a
         atomic_store(&s->screen_open, true);
         atomic_store(&s->screen_taken, false);
         atomic_store(&s->screen_return_ms, 0);   /* the old stream is gone: a close is this one's */
+        atomic_store(&s->screen_eof_ms, 0);
         atomic_store(&s->server->screen_setups, atomic_load(&s->server->screen_setups) + 1);
     }
     LOGI(TAG, "screen stream type=%d connectionID=%llu dataPort=%d (TCP, waiting for the phone)",
@@ -629,6 +630,12 @@ static void handle_teardown(struct ap_session *s, const struct ap_rtsp_msg *req)
                 continue;
             LOGI(TAG, "TEARDOWN stream type=%d", (int)type);
             close_stream_type(s, (int)type);
+            if (type == AIRPLAY_STREAM_MAIN_SCREEN) {
+                /* Only the stream ends (e.g. a call's screen while CarPlay is hidden). The phone is silent from here
+                 * when it has no sound to send either: as after a Take, the idle checks must not end the session. */
+                atomic_store(&s->screen_eof_ms, 0);
+                atomic_store(&s->screen_taken, true);
+            }
             closed++;
         }
     }
@@ -934,6 +941,12 @@ static void *control_main(void *arg)
         }
         if (n == AP_NET_TIMEOUT) {
             int idle_ms = server->cfg.screen_idle_timeout_ms;
+            int eof_ms = atomic_load(&s->screen_eof_ms);
+            /* Looked at only here, with nothing left to read: a TEARDOWN that has arrived is always handled first. */
+            if (eof_ms && (unsigned)ap_screen_ms() - (unsigned)eof_ms >= AP_SCREEN_EOF_MS) {
+                ap_session_kill(s, "screen stream ended");
+                break;
+            }
             if (atomic_load(&s->screen_taken)) {
                 last_rx_ns = ap_monotonic_ns();
             } else if (s->record_seen && idle_ms > 0 &&

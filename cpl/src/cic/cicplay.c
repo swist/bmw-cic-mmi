@@ -199,6 +199,8 @@ static int g_hidden_take_delay_ms = HIDDEN_TAKE_DELAY_MS;
 static int g_hidden_vis_was = 1;
 static long long g_hidden_since_ms = 0;
 static int g_hidden_took = 0;
+static int g_screen_was_open = 0;          /* hidden_screen_tick: CarPlay's screen stream was open the last time */
+#define SCREEN_LOST_DELAY_MS 1000          /* the phone may bring a stream it closed back by itself */
 static volatile int g_mirror_session = 0;  /* 1 between on_mirror_session(1) and on_mirror_session(0) */
 static long long g_mirror_end_ms = 0;      /* mono_ms() when mirroring ended while hidden (under g_lock) */
 void cicplay_l1_release(const char *why);  /* rgb_route.c: L1 handed back, the camera bound back (idempotent) */
@@ -751,6 +753,7 @@ static void hidden_screen_reset(void)
     g_hidden_vis_was = g_screen_visible;
     g_hidden_since_ms = 0;
     g_hidden_took = 0;
+    g_screen_was_open = 0;
     pthread_mutex_lock(&g_lock);
     g_mirror_end_ms = 0;
     pthread_mutex_unlock(&g_lock);
@@ -764,18 +767,23 @@ static void hidden_screen_tick(struct airplay_server *airplay, long long now_ms)
         return;
     }
     int vis = g_screen_visible;
+    int open = airplay_screen_active(airplay);
+    /* The phone closed it with the session going on, e.g. the screen it set up for a call as the user came back. */
+    int lost = g_screen_was_open && !open && !airplay_screen_back_running(airplay);
+    g_screen_was_open = open;
     if (vis) {
         long long mirror_end = 0;
         pthread_mutex_lock(&g_lock);
         mirror_end = g_mirror_end_ms;
         g_mirror_end_ms = 0;
         pthread_mutex_unlock(&g_lock);
-        if (!g_hidden_vis_was || g_hidden_took || mirror_end > 0) {
+        int back = !g_hidden_vis_was || g_hidden_took || mirror_end > 0;
+        if (back || lost) {
             g_hidden_vis_was = 1;
             g_hidden_since_ms = 0;
             g_hidden_took = 0;
             if (!g_mirror_session && !g_mirror_live) {
-                int delay_ms = 0;
+                int delay_ms = back ? 0 : SCREEN_LOST_DELAY_MS;
                 if (mirror_end > 0) {
                     long long rem = MIRROR_SETTLE_MS - (now_ms - mirror_end);
                     if (rem > 0)
@@ -784,7 +792,10 @@ static void hidden_screen_tick(struct airplay_server *airplay, long long now_ms)
                 /* Always asked: a return that a quick hide stopped can have left Main Screen taken. */
                 int rc = airplay_screen_return(airplay, delay_ms);
                 g_want_key_frame = 1;
-                if (rc == 1)
+                if (!back)
+                    LOGI(TAG, "the phone closed the visible picture's stream: asking for it in %d ms (rc %d)", delay_ms,
+                         rc);
+                else if (rc == 1)
                     LOGI(TAG, "picture visible again: stream 110 still open, requesting key frame");
                 else
                     LOGI(TAG, "picture visible again: returning Main Screen (delay %d ms, rc %d)", delay_ms, rc);
