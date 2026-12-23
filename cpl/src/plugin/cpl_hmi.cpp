@@ -4292,8 +4292,8 @@ static int tui_go_cic_home(const char* why) {
     tilt_release(why);
     tui_keys_release(why);
     g_live_user = 0; g_focus_left = 1;
+    g_home_going = 1;                    /* after g_live_user: l1_auto clears it while that is 1; before the sync, which takes time */
     screen_visible_sync();
-    g_home_going = 1;                    /* after g_live_user: l1_auto clears it while that is 1 */
     if (g_logs) {
         char b[96]; unsigned n = put_str(b, 0, why); n = put_str(b, n, " (setActiveApp 15)"); b[n] = 0;
         clog(b);
