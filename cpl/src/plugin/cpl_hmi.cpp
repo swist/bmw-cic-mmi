@@ -6360,6 +6360,7 @@ static void meta_sleep_ms(unsigned ms) {
     struct timespec t; t.tv_sec = ms / 1000; t.tv_nsec = (long)(ms % 1000) * 1000000L; nanosleep(&t, 0);
 }
 static int meta_audio_ours() { return g_route_on; }
+static int meta_picture_on() { return g_live_disp; }
 static void meta_hmi_bind() {
     CplMetaHmiHost h;
     h.profile = g_iba_profile ? g_iba_profile->name : 0;
@@ -6371,6 +6372,7 @@ static void meta_hmi_bind() {
     h.sleep_ms = &meta_sleep_ms;
     h.now_playing = &cpl_meta_get_now_playing;
     h.audio_ours = &meta_audio_ours;
+    h.picture_on = &meta_picture_on;
     cpl_meta_hmi_start(&h);
 }
 #endif

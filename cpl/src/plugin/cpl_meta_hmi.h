@@ -30,6 +30,7 @@ struct CplMetaHmiHost {
     void (*sleep_ms)(unsigned);
     int (*now_playing)(struct cpl_now_playing*);  /* cpl_meta_get_now_playing */
     int (*audio_ours)(void);               /* 1 while CarPlay holds its sound connection (0x80) */
+    int (*picture_on)(void);               /* 1 while CarPlay's picture is on the screen; may be 0 (no redraw) */
 };
 
 /* Called once on the HMI thread after the plugin found its HmiMain profile and ProcUnit. Copies *host. */

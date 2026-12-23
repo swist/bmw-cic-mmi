@@ -11,6 +11,10 @@
  * a pointer to it: that build has no ResourceHandle, its ids are plain values, and -1 is no icon. Beside an icon HmiMain
  * gives the text 110 pixels, too few for "CarPlay", which it then cuts; without one 165. So it is written without an
  * icon (handle 0, ResourceHandleInvalid; -1 on 0947B), as HmiMain does for a station's name.
+ * The bar (CPeerL6StatusbarNormal) copies the text into its label when the setter notifies it, but asks for a repaint
+ * only if it is visible then (read in B1107-501-1123L), and a text equal to the label's changes nothing. Ours is written
+ * while CarPlay's picture hides the bar, and a car showed "AUX" on it after leaving CarPlay although the object still
+ * held "CarPlay". So once the picture is gone the text is written afresh (sb_redraw), twice, as the page takes a moment.
  *
  * Entertainment details (the split screen's page, CMainMenuEntertainmentSplitscreenController). Six lines, each an icon
  * and a text, both CHmiLabels (found by id and dynamic_cast to it), in two arrays {data, count}. Vtable slot +0x34
@@ -212,7 +216,11 @@ const MetaBuild* g_mb = 0;
 volatile int g_mh_on = 0, g_mh_stop = 0;
 
 /* What should be shown: filled by the poll thread, read by the jobs (a job's buffer is not touched while it is queued). */
-struct Want { int active; unsigned short text[PAGE_LINES][STR_UNITS]; unsigned n[PAGE_LINES]; };
+struct Want {
+    int active;
+    unsigned redraw;                /* status bar: written afresh once for each new number */
+    unsigned short text[PAGE_LINES][STR_UNITS]; unsigned n[PAGE_LINES];
+};
 struct Job {
     volatile int pending;
     Want want;
@@ -222,7 +230,7 @@ Job g_job_sb, g_job_page;
 int g_sb_on = 0;                    /* the status bar may be written */
 
 /* Applied state (owned by the thread of each display). */
-struct SbState { int written; int saved; HmiStr saved_text; unsigned long saved_icon; HmiStr text; };
+struct SbState { int written; unsigned redrawn; int saved; HmiStr saved_text; unsigned long saved_icon; HmiStr text; };
 SbState g_sb;
 HmiStr g_empty;
 /* The entertainment details pages of the HMI ProcUnit, alive (a destructor hook forgets them), and the lines they should
@@ -334,6 +342,15 @@ void sb_save(void* sb) {
     n = m_put_len(t, n, &g_sb.saved_text);
     n = m_put_str(t, n, " icon "); n = m_put_hex(t, n, g_sb.saved_icon); t[n] = 0; mlog(t);
 }
+/* Our text is there but may not be what the bar shows: another text and ours again, so its label changes and the bar is
+ * painted. Both within one job, so nothing else is seen in between. */
+void sb_redraw(void* sb) {
+    char t[160]; unsigned n = m_put_str(t, 0, "meta: status bar after the picture: our text there "); n = m_put_int(t, n, sb_text_ours(sb));
+    n = m_put_str(t, n, ", icon "); n = m_put_hex(t, n, word(sb, kSbIcon)); n = m_put_str(t, n, ", written afresh"); t[n] = 0; mlog(t);
+    if (!sb_ours(sb)) return;   /* sb_job writes it anyway */
+    if (g_mb->sb_args == 4) sb_write(sb, &g_empty, g_sb.saved_icon);   /* HmiMain's base text */
+    else if (g_sb.saved) sb_write(sb, &g_sb.saved_text, g_sb.saved_icon);
+}
 void sb_job(void* ctx, int, void*) {
     Job* j = (Job*)ctx;
     if (g_mh_on && on_pu(g_mh.hmi_pu)) {
@@ -342,6 +359,7 @@ void sb_job(void* ctx, int, void*) {
         if (!sb) mlog("meta: status bar: no status bar object yet");
         else if (j->want.active && src == kSourceAux) {
             str_set(&g_sb.text, j->want.text[0], j->want.n[0]);   /* always kSbCarPlay */
+            if (g_sb.redrawn != j->want.redraw) { g_sb.redrawn = j->want.redraw; sb_redraw(sb); }
             if (!sb_ours(sb)) {
                 sb_save(sb);
                 sb_write(sb, &g_sb.text, sb_no_icon());
@@ -586,7 +604,7 @@ void page_stop() {
 
 /* ---------------- poll thread ---------------- */
 int want_same(const Want* a, const Want* b) {
-    if (a->active != b->active) return 0;
+    if (a->active != b->active || a->redraw != b->redraw) return 0;
     for (unsigned l = 0; l < PAGE_LINES; ++l) {
         if (a->n[l] != b->n[l]) return 0;
         for (unsigned i = 0; i < a->n[l]; ++i) if (a->text[l][i] != b->text[l][i]) return 0;
@@ -596,7 +614,7 @@ int want_same(const Want* a, const Want* b) {
 /* One text (the others 0) or the page's three. */
 void want_fill(Want* w, int active, const char* a, const char* b, const char* c) {
     const char* s[PAGE_LINES]; s[0] = a; s[1] = b; s[2] = c;
-    w->active = active;
+    w->active = active; w->redraw = 0;
     for (unsigned l = 0; l < PAGE_LINES; ++l) w->n[l] = active && s[l] ? cpl_meta_utf16(s[l], w->text[l], STR_UNITS) : 0;
 }
 /* Queues the job when what it should show changed, or with refresh while active (the status bar may have been
@@ -609,11 +627,13 @@ void offer(Job* j, void* pu, unsigned exec_off, JobFn fn, const Want* w, int ref
     j->want.active = -1;   /* not done: offered again next round */
     if (!(*told)++) mlog("meta: an executor refused the job (add returned -1)");
 }
+enum { SB_REDRAW_1 = 3, SB_REDRAW_2 = 7 };   /* rounds of 500 ms, the first one sees the picture gone */
 volatile int g_poll_running = 0;
 void* meta_poll(void*) {
     static struct cpl_now_playing np;
     static Want w;
-    int tick = 0, told_sb = 0, told_page = 0, last = -1;
+    int tick = 0, told_sb = 0, told_page = 0, last = -1, pic = 0, gone = 0;
+    unsigned redraw = g_sb.redrawn;
     g_poll_running = 1;
     /* The first round queues the jobs whatever the track (want.active -1 matches nothing). */
     g_job_sb.want.active = g_job_page.want.active = -1;
@@ -630,6 +650,12 @@ void* meta_poll(void*) {
         int refresh = (++tick % 4) == 0;
         /* Asked again each round until it is there: the source becomes ours a moment after the sound. */
         want_fill(&w, ours, kSbCarPlay, 0, 0);
+        /* The picture left the screen, the sound is still ours: afresh 1 s and 3 s later. */
+        int on = g_mh.picture_on && g_mh.picture_on() ? 1 : 0;
+        if (on || !ours) gone = 0; else if (pic) gone = 1; else if (gone) ++gone;
+        pic = on;
+        if (gone == SB_REDRAW_1 || gone == SB_REDRAW_2) ++redraw;
+        w.redraw = redraw;
         offer(&g_job_sb, g_sb_on ? g_mh.hmi_pu : 0, g_mh.hmi_exec_off, &sb_job, &w, refresh || !g_sb.written, &told_sb);
         /* Only when it changes: BMW drawing the page again comes through the hooks. */
         want_fill(&w, ours && track, np.artist, np.album, np.title);
