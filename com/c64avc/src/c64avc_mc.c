@@ -800,8 +800,27 @@ C64_HOT static C64_NOINLINE uint32_t mc_count_run(const c64avc_dec_t *dec, const
  *   - wide 2D QDMA coalescing across consecutive identical-MV P_Skip/P_16x16 MBs,
  *   - zero struct copy of job0 (pointer-based ping-pong), pointer-walked MB loop.
  */
+#ifdef C64AVC_PROF
+/* The wrapper that times it is in .text: the L2 section has no room for more code. */
+#ifdef _TMS320C6X
+#pragma FUNC_CANNOT_INLINE(recon_mb_batch)
+#endif
+C64_HOT static void recon_mb_batch(c64avc_dec_t *dec, uint32_t mb_x0, uint32_t mb_y, uint32_t n,
+                                   int has_pref0, const c64avc_mc_job_t *job0);
+void c64avc_reconstruct_mb_batch(c64avc_dec_t *dec, uint32_t mb_x0, uint32_t mb_y, uint32_t n,
+                                 int has_pref0, const c64avc_mc_job_t *job0)
+{
+    uint32_t t0 = PROF_NOW(), t1;
+    recon_mb_batch(dec, mb_x0, mb_y, n, has_pref0, job0);
+    t1 = PROF_NOW();
+    PROF_ADD(C64AVC_PROF_RECON, t0, t1);
+}
+C64_HOT static void recon_mb_batch(c64avc_dec_t *dec, uint32_t mb_x0, uint32_t mb_y, uint32_t n,
+                                   int has_pref0, const c64avc_mc_job_t *job0)
+#else
 C64_HOT void c64avc_reconstruct_mb_batch(c64avc_dec_t *dec, uint32_t mb_x0, uint32_t mb_y, uint32_t n,
                                          int has_pref0, const c64avc_mc_job_t *job0)
+#endif
 {
     c64avc_l2scr_t *scr = dec->scr;
     c64avc_mb_t *mb = scr->mb;

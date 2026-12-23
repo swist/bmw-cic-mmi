@@ -708,6 +708,41 @@ static void pool_leave(void)
 /* Decode time by the picture's NAL size, since the last log lines: pictures, time, longest, per size class (bytes) */
 static const uint32_t dk_lim[3] = { 3000u, 8000u, 30000u };
 static struct { uint32_t n, sum, max; } DK[4];
+#ifdef C64AVC_PROF
+/* -DC64AVC_PROF: the decoder's stage times (c64avc_internal.h) by the same size classes */
+#define PROF_N 4u
+extern uint32_t (*c64avc_prof_clock)(void);
+extern uint32_t c64avc_prof[PROF_N];      /* reconstruction, deblocking, row callback, flush to SDRAM */
+static struct { uint32_t n, kb, all, s[PROF_N]; } PF[4];
+static uint32_t prof_htime(void) { return HTIME(); }
+static void prof_note(uint32_t k, uint32_t bytes, uint32_t t)
+{
+    uint32_t i;
+    PF[k].n++;
+    PF[k].kb += (bytes + 512u) / 1024u;
+    PF[k].all += t;
+    for (i = 0; i < PROF_N; i++)
+        PF[k].s[i] += c64avc_prof[i];
+}
+static void prof_log(void)
+{
+    uint32_t k, i, n, u[PROF_N], all, sum;
+    for (k = 0; k < 4u; k++) {
+        n = PF[k].n;
+        if (!n)
+            continue;
+        for (i = 0, sum = 0; i < PROF_N; i++) {
+            u[i] = ht_us(PF[k].s[i] / n);
+            sum += u[i];
+        }
+        all = ht_us(PF[k].all / n);
+        /* us per picture; parse = the rest of the call (CABAC, motion vectors, per-picture work) */
+        LOG((L, "avc: prof%d n %d kb %d us %d | parse %d rec %d dbk %d conv %d flush %d", k, n, PF[k].kb / n, all,
+             all > sum ? all - sum : 0u, u[0], u[1], u[2], u[3]));
+    }
+    memset(PF, 0, sizeof(PF));
+}
+#endif
 static void dk_note(uint32_t bytes, uint32_t t)
 {
     uint32_t k = 0;
@@ -715,6 +750,9 @@ static void dk_note(uint32_t bytes, uint32_t t)
         k++;
     DK[k].n++;
     DK[k].sum += t;
+#ifdef C64AVC_PROF
+    prof_note(k, bytes, t);
+#endif
     if (t > DK[k].max)
         DK[k].max = t;
 }
@@ -726,6 +764,9 @@ static void dk_log(void)
     LOG((L, "avc: dk %d %d %d | %d %d %d | %d %d %d | %d %d %d", DK[0].n, a[0], ht_us(DK[0].max) / 1000u, DK[1].n, a[1],
          ht_us(DK[1].max) / 1000u, DK[2].n, a[2], ht_us(DK[2].max) / 1000u, DK[3].n, a[3], ht_us(DK[3].max) / 1000u));
     memset(DK, 0, sizeof(DK));
+#ifdef C64AVC_PROF
+    prof_log();
+#endif
 }
 
 #if SHIM_RGBOUT
@@ -831,6 +872,12 @@ static void decode_raw(shim_inst_t *s, const uint8_t *buf, uint32_t len, int is_
 
     if (is_pic)
         drop_pending(s, "not fetched");   /* its buffer may be reused by this decode */
+#ifdef C64AVC_PROF
+    if (is_pic && depth == 0) {
+        c64avc_prof_clock = prof_htime;
+        memset(c64avc_prof, 0, sizeof(c64avc_prof));
+    }
+#endif
     while (done < len) {
         t0 = HTIME();
         y0 = PY.yield_ticks;

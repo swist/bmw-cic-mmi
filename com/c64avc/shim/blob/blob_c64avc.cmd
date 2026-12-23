@@ -111,6 +111,7 @@ SECTIONS
         c64avc_intra_c64x.obj(.c64avc_hot:_c64avc_intra_pred_chroma)
         c64avc_mc.obj(.c64avc_hot:_c64avc_mc_prefetch_mb)
         c64avc_mc.obj(.c64avc_hot:_c64avc_reconstruct_mb_batch)
+        c64avc_mc.obj(.c64avc_hot:_recon_mb_batch)      /* its body in a -DC64AVC_PROF build */
         c64avc_cabac.obj(.c64avc_hot:_c64avc_parse_mb_rest)
         c64avc_cabac_p.obj(.c64avc_hot:_c64avc_parse_p_c64x)
         c64avc_itrans_c64x.obj(.c64avc_hot:_c64avc_iq_idct_4x4_chroma_add)

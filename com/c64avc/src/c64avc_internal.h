@@ -425,6 +425,19 @@ int c64avc_parse_qp_rest(c64avc_dec_t *dec, c64avc_mb_t *mb, const c64avc_mb_nb_
 extern const uint32_t c64avc_cab_row[128];
 extern const uint16_t c64avc_cab_tr[128];
 
+/* ---------------- Stage timing (-DC64AVC_PROF, off in a normal build) ---------------- */
+
+/* Clock counts per stage of the picture being decoded: added up by the decoder, read and cleared by the caller
+ * (shim.c). What is left of the decode call is the parsing (CABAC, motion vectors) and the per-picture work. */
+#ifdef C64AVC_PROF
+enum { C64AVC_PROF_RECON, C64AVC_PROF_DEBLOCK, C64AVC_PROF_ROWCB, C64AVC_PROF_FLUSH, C64AVC_PROF_N };
+extern uint32_t (*c64avc_prof_clock)(void);
+extern uint32_t c64avc_prof[C64AVC_PROF_N];
+#define PROF_NOW() (c64avc_prof_clock ? c64avc_prof_clock() : 0u)
+/* the clock can step back by a tick (pcim.c, ht_since): then nothing is added */
+#define PROF_ADD(k, t0, t1) do { if ((t1) - (t0) < 0x80000000u) c64avc_prof[(k)] += (t1) - (t0); } while (0)
+#endif
+
 /* ---------------- Intra Prediction (c64avc_intra.c / .sa) ---------------- */
 
 C64_HOT void c64avc_intra_pred_4x4(uint8_t *dst, uint32_t stride,
@@ -470,7 +483,10 @@ typedef struct c64avc_mc_job {
 C64_HOT void c64avc_reconstruct_inter_mb(c64avc_dec_t *dec, c64avc_mb_t *mb, uint32_t mb_x, uint32_t mb_y);
 C64_HOT void c64avc_mc_prefetch_mb(c64avc_dec_t *dec, const c64avc_mb_t *mb, uint32_t mb_x, uint32_t mb_y,
                                    c64avc_mc_job_t *job_out);
-C64_HOT void c64avc_reconstruct_mb_batch(c64avc_dec_t *dec, uint32_t mb_x0, uint32_t mb_y, uint32_t n,
+#ifndef C64AVC_PROF       /* timed: a wrapper in .text (c64avc_mc.c) */
+C64_HOT
+#endif
+void c64avc_reconstruct_mb_batch(c64avc_dec_t *dec, uint32_t mb_x0, uint32_t mb_y, uint32_t n,
                                          int has_pref0, const c64avc_mc_job_t *job0);
 
 /* ---------------- Inverse Quant & Transforms (c64avc_itrans.c / .sa) ---------------- */

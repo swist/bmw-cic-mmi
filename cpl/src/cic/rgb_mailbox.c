@@ -146,6 +146,26 @@ static int mailbox_alloc(void)
 #endif
 }
 
+#ifdef __QNXNTO__
+/* What bounds the picture transfers on the bus: each device's command / status (bit 21: can run at 66 MHz), latency
+ * timer and cache line (+0x0c) and the grant / latency it asks for (+0x3c). Read only. */
+static void pci_timing_log(const char *name, unsigned vendor, unsigned device)
+{
+    unsigned bus = 0, devfunc = 0;
+    uint32_t cmd = 0, lat = 0, gnt = 0;
+    if (pci_find_device(device, vendor, 0, &bus, &devfunc) != PCI_SUCCESS)
+        return;
+    if (pci_read_config32(bus, devfunc, 0x04, 1, &cmd) != PCI_SUCCESS ||
+        pci_read_config32(bus, devfunc, 0x0c, 1, &lat) != PCI_SUCCESS ||
+        pci_read_config32(bus, devfunc, 0x3c, 1, &gnt) != PCI_SUCCESS)
+        return;
+    LOGI(TAG, "PCI timing %s %04x:%04x bus %u devfunc 0x%02x: status/command 0x%08x, latency timer %u, "
+              "cache line %u, min grant %u, max latency %u",
+         name, vendor, device, bus, devfunc, (unsigned)cmd, (unsigned)((lat >> 8) & 0xffu),
+         (unsigned)(lat & 0xffu), (unsigned)((gnt >> 16) & 0xffu), (unsigned)(gnt >> 24));
+}
+#endif
+
 /* g_lock held. */
 static int bar_read(void)
 {
@@ -182,6 +202,8 @@ static int bar_read(void)
             LOGI(TAG, "Carmine BAR%d: PCI 0x%llx CPU 0x%llx size 0x%x%s", i,
                  (unsigned long long)info.PciBaseAddress[i], (unsigned long long)info.CpuBaseAddress[i],
                  (unsigned)info.BaseAddressSize[i], PCI_IS_IO(info.PciBaseAddress[i]) ? " (I/O)" : "");
+    pci_timing_log("DM642", 0x104c, 0x9065);
+    pci_timing_log("Carmine", CARMINE_VENDOR, CARMINE_DEVICE);
     if (info.CpuBmstrTranslation)
         LOGW(TAG, "rgb.pci.bmstr_translation: bus masters see host RAM at phys + 0x%llx, but the "
                   "mailbox address sent to the DSP is its phys (contract: 1:1)",

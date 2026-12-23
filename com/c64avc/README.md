@@ -38,3 +38,16 @@ TI_CGT=<c6000_7.4.24> IMAGE=2026684 scripts/dsp_build.sh
   its facts against it.
 
 The stick's build runs this for every image (`DSP_BUILD`, `TI_CGT`, `STOCK_IMAGE_<image>` from its environment).
+
+## Timing the decoder in the car
+
+`EXTRA_CFLAGS=-DC64AVC_PROF` builds a blob that also logs where the time of a picture goes, as `avc: prof` lines next
+to the `avc: dk` ones (cicaalive.log, with `logs.on`), one per size class (0: < 3 KB, 1: 3-8, 2: 8-30, 3: >= 30 KB):
+
+```
+avc: prof3 n 235 kb 45 us 40500 | parse P rec R dbk D conv C flush F
+```
+
+Averages in microseconds per picture: `parse` CABAC and motion vectors (what the others leave of the call), `rec` motion
+compensation, intra prediction and transforms, `dbk` deblocking, `conv` the 4:2:2 conversion of the rows, `flush` writing
+them to SDRAM. Without the define the decoder's code is unchanged.
