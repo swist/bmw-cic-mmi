@@ -573,6 +573,17 @@ static void hmi_bind_cicplay() {
 }
 static int load_lib(void*) { return g_cp_start != 0; }
 #endif
+/* ---------------- keeppic.on: CarPlay under another source ---------------- */
+#include "cpl_keep.h"
+/* keeppic.on (CPL_KEEPPIC_ON, Settings' "Radio with CarPlay"): another source picked while playing keeps the player
+ * (bg_tick), its picture hidden and shown as for background audio, without the sound: g_foreign. So does a display start
+ * while another source plays (display_begin): 0x80 is not asked for then (g_iba.audio_later). Playback started in CarPlay
+ * (cpl_keep.h) sets g_foreign_back; foreign_tick then asks for 0x80. HMI thread. */
+static int g_keeppic = 0, g_foreign = 0, g_foreign_back = 0, g_foreign_paused = 0;
+static CplKeep g_keep;
+static void foreign_reset() { g_foreign = 0; g_foreign_back = 0; g_foreign_paused = 0; }
+/* The knob's push goes to CarPlay's screen: what starts to play now was chosen there. */
+static void foreign_choice() { if (g_foreign) cpl_keep_choice(&g_keep, mono_ms()); }
 /* ---------------- iDrive -> CarPlay knob ---------------- */
 /* The direction key (9..12) whose tilt the phone was told to hold, 0 = none. The phone holds it until the release,
  * so whatever can swallow the key-up releases it: tilt_release(). Nothing limits how long it is held. HMI thread. */
@@ -620,7 +631,7 @@ static void cp_forward_key(const unsigned* v, unsigned valid) {
     if (page_key(key, (int)steps, down)) return;
     if (key == 13) g_cp_input(CICPLAY_IN_KNOB, (int)steps, 0);
     else if (key == 14) g_cp_input(CICPLAY_IN_KNOB, -(int)steps, 0);
-    else if (key == 8) g_cp_input(CICPLAY_IN_BUTTON, AP_BUTTON_SELECT, down);
+    else if (key == 8) { if (down) foreign_choice(); g_cp_input(CICPLAY_IN_BUTTON, AP_BUTTON_SELECT, down); }
     else if (key == 2) g_cp_input(CICPLAY_IN_BUTTON, AP_BUTTON_BACK, down);
     else if (dir) tilt_key((int)key, down);
 }
@@ -1921,7 +1932,7 @@ static int voice_media_displaced() { return g_v.media_displaced; }
 static void voice_media_released() { g_v.media_displaced = 0; g_v.media_tries = 0; g_voice_note = ""; }
 static void voice_granted() {
     g_v.st = V_ON; g_v.tries = 0; g_v.media_tries = 0; g_v.media_retry_at = 0; g_voice_note = "";
-    if (media_held()) g_v.media_displaced = 1;
+    if (media_held() && !g_foreign) g_v.media_displaced = 1;   /* under another source (keeppic.on) nothing comes back after it */
     g_cp_voice_conn(1);
     clog_val("voice: 0x31 granted, media 0x80 displaced", g_v.media_displaced);
 }
@@ -2007,7 +2018,7 @@ static void voice_tick(void* app, long now) {
         if (!voice_issue(V_REL, CONN_VOICE, now)) { clog("voice: 0x31 release not sent"); g_v.st = V_IDLE; }
         return;
     }
-    if (g_iba.audio_later && session && !wanted && !g_iba.stopping) { g_iba.audio_later = 0; clog("voice: 0x31 is free -> audio 0x80 for the running display"); }
+    if (g_iba.audio_later && !g_foreign && session && !wanted && !g_iba.stopping) { g_iba.audio_later = 0; clog("voice: 0x31 is free -> audio 0x80 for the running display"); }
     if (!wanted) { g_v.tries = 0; g_v.retry_at = 0; if (g_v.media_tries < CPL_MEDIA_TRIES) g_voice_note = ""; }
     if (wanted && !g_v.begin_wait && (phase == AUTO_IDLE || phase == AUTO_PLAYING) &&
         g_v.tries < CPL_VOICE_TRIES && (long)(now - g_v.retry_at) >= 0) {
@@ -2116,12 +2127,6 @@ static void prompt_tick(void* app, long now) {
  * connection table: bg_tick ends the display) or the session ends. Without that (0x80 not listed yet or gone) MENU stops
  * the display. */
 static int bg_audio_ok() { return media_held() && g_ent_seen && !ent_taken(); }
-/* keeppic.on (CPL_KEEPPIC_ON, Settings' "Radio with CarPlay"): another source picked while playing keeps the player
- * (bg_tick), its picture hidden and shown as for background audio, with no 0x80 of our own: g_foreign. MEDIA on the
- * CarPlay page sets g_foreign_back; foreign_tick then asks for 0x80 again (as after voice) and resumes the media paused
- * at the switch. */
-static int g_keeppic = 0, g_foreign = 0, g_foreign_back = 0, g_foreign_paused = 0;
-static void foreign_reset() { g_foreign = 0; g_foreign_back = 0; g_foreign_paused = 0; }
 /* HMI thread: a press and release of a media key, to the phone. */
 static int foreign_media_key(int button, const char* what) {
     int rc = g_cp_input ? g_cp_input(CICPLAY_IN_BUTTON, button, 1) : -1;
@@ -2129,9 +2134,12 @@ static int foreign_media_key(int button, const char* what) {
     clog_val(what, rc);
     return rc;
 }
-/* Leaving the page hides the picture (the player goes on) instead of stopping: 0x80 ours and listed, or, with
- * keeppic.on, granted to us even though another source has taken its place. */
-static int bg_keep_ok() { return bg_audio_ok() || (g_keeppic && media_held()); }
+/* keeppic.on and the player goes on under another source, or would: 0x80 granted to us, or not asked for yet. */
+static int keep_ok() { return g_keeppic && (media_held() || g_foreign); }
+/* Leaving the page hides the picture (the player goes on) instead of stopping. */
+static int bg_keep_ok() { return bg_audio_ok() || keep_ok(); }
+static int tel_call_state();
+static int np_playing();   /* the phone's Now Playing: 1 playing, 0 not, -1 not known (beside the mute's) */
 /* HMI thread, player playing: picture off, everything else kept. */
 static int disp_hide() {
     if (!g_iba_layer || !g_iba_mgr || g_disp_hidden) return 0;
@@ -2361,21 +2369,35 @@ static void ent_renew_tick(long now) {
         } else if (ms > (unsigned long)CPL_RENEW_REL_MS) { g_renew.st = R_IDLE; clog("0x80 still listed after its release: left as it is"); }
     }
 }
-/* HMI thread, keeppic.on, player playing under another source: 0x80 listed again (our request granted, or CarPlay's
- * source picked in the CIC) ends it and resumes the media; else MEDIA's request for 0x80, when the proxy is free. */
+/* HMI thread, keeppic.on, player playing under another source: 0x80 listed (our request granted, or CarPlay's source
+ * picked in the CIC) ends it and resumes the media paused for it. Else cpl_keep.h's rule, and once the user has started
+ * playback in CarPlay the request for 0x80, when the proxy is free. */
 static void foreign_tick(long now) {
     if (ent_listed() == 1) {
         int paused = g_foreign_paused;
         foreign_reset();
+        g_iba.audio_later = 0;   /* never asked for in this display: the player's next step does it, or it would not be ours */
         g_ent_seen = 1; g_ent_gone_ms = 0; g_ent_other = 0;
-        clog("keeppic: 0x80 listed again -> CarPlay's sound back");
+        clog("keeppic: 0x80 listed -> CarPlay has the sound");
         if (paused) foreign_media_key(AP_BUTTON_PLAY, "keeppic: media play to the phone, rc");
         return;
     }
-    if (!g_foreign_back || !voice_lib() || g_v.st != V_IDLE || !g_iba.ready || g_iba_suspended || g_iba.pending() ||
-        prompt_in_flight() || g_iba.stopping) return;
+    if (g_iba.stopping) return;
+    int call = tel_call_state() != CPL_CALL_IDLE;
+    if (g_v.st == V_ON && !call) cpl_keep_choice(&g_keep, now);   /* Siri: what it starts was asked for */
+    int act = call ? CPL_KEEP_NONE : cpl_keep_tick(&g_keep, np_playing(), now);
+    if (act == CPL_KEEP_TAKE) {
+        g_foreign_back = 1; g_foreign_paused = 0;
+        clog("keeppic: playback started in CarPlay -> CarPlay takes the sound");
+    } else if (act == CPL_KEEP_PAUSE) {
+        if (foreign_media_key(AP_BUTTON_PAUSE, "keeppic: the phone plays by itself under another source -> media pause, rc") == 0)
+            g_foreign_paused = 1;
+    }
+    if (!g_foreign_back || g_v.st != V_IDLE || !g_iba.ready || g_iba_suspended || g_iba.pending() || prompt_in_flight()) return;
     g_foreign_back = 0;
-    clog("keeppic: MEDIA -> request audio 0x80 again");
+    if (g_iba.audio_later) { g_iba.audio_later = 0; clog("keeppic: audio 0x80 for the running display"); return; }   /* the player's next step */
+    if (!voice_lib() || !media_held()) return;   /* the first request is on its way, or voice cannot ask */
+    clog("keeppic: request audio 0x80 again");
     if (!voice_issue(V_MEDIA, CONN_ENT, now)) clog("keeppic: the 0x80 request was not sent");
 }
 static void bg_tick(void* app, NativeBackend& b, long now) {
@@ -2393,6 +2415,7 @@ static void bg_tick(void* app, NativeBackend& b, long now) {
         clog(g_disp_hidden ? "keeppic: another audio source picked in the CIC -> CarPlay's display kept (hidden)"
                            : "keeppic: another audio source picked in the CIC -> CarPlay's display kept (shown)");
         g_foreign_paused = foreign_media_key(AP_BUTTON_PAUSE, "keeppic: media pause to the phone, rc") == 0;
+        cpl_keep_begin(&g_keep, g_foreign_paused, now);
     }
     if (!g_disp_hidden) g_show_pending = 0;
     else if (g_show_pending && disp_show(app, now)) g_show_pending = 0;
@@ -2410,13 +2433,14 @@ static int ent_release_foreign(const char* why) {
  * before its input was set. Released first; 1 = the start waits, at most 5 s. Not while another cicaalive (Android Auto)
  * runs: the 0x80 may be its own, and the start is refused then anyway (preflight). */
 static long g_ent_clear_ms = 0;
+static long g_ent_ours_ms = 0;   /* mono_ms() when a display start released a 0x80 that was the CIC's source, 0 none (keeppic.on) */
 static int ent_clear(void* app, long now) {
     if (g_aux <= 0 || g_auto_player.active() || foreign_live() || !iba_check(app)) { g_ent_clear_ms = 0; return 0; }
     hsct_subscribe(1);
     if (ent_listed() != 1) { g_ent_clear_ms = 0; return 0; }
     if (!g_ent_clear_ms) {
         if (!ent_release_foreign("0x80 listed before the start")) return 0;
-        g_ent_clear_ms = now ? now : 1; return 1;
+        g_ent_ours_ms = g_ent_clear_ms = now ? now : 1; return 1;
     }
     if ((unsigned long)(now - g_ent_clear_ms) <= 5000UL) return 1;
     clog("0x80 still listed 5 s after its release"); g_ent_clear_ms = 0;
@@ -2432,9 +2456,10 @@ static int ent_clear(void* app, long now) {
  * radio before CarPlay can play, and a failed handshake would leave the car without its source), no cicaalive (it takes
  * the DSP that the CIC's own disc video uses), no L1 surfaces and no page.
  * Nothing is held: a handshake that fails, a Disconnect or an unplug leaves nothing to undo (a released 0x80 of the
- * CIC's stays released, as after any display start). Skipped after Disconnect, while the user is away from CarPlay, a
- * display runs or closes, a voice request is on its way (the start waits for it too), or another cicaalive (Android
- * Auto) runs. */
+ * CIC's stays released, as after any display start). With keeppic.on the 0x80 is left to the start: it says that CarPlay
+ * was the last source, and the user can still pick the radio until then. Skipped after Disconnect, while the user is
+ * away from CarPlay, a display runs or closes, a voice request is on its way (the start waits for it too), or another
+ * cicaalive (Android Auto) runs. */
 static void display_prep(void* app) {
     if (!g_cp_polling || g_bye || !g_live_user || g_auto_player.active() || close_left() || g_aux <= 0 || voice_blocks_begin()) {
         clog("display prep: skipped (no session, Disconnect pressed, user away, a display running or closing, auxsrc not done, or a voice request)");
@@ -2444,18 +2469,27 @@ static void display_prep(void* app) {
     int ok = iba_check(app);
     hsct_subscribe(1);
     int listed = ok ? ent_listed() : -1;
-    if (listed == 1) ent_release_foreign("0x80 listed at the display prep");
+    if (listed == 1 && !file_exists(CPL_KEEPPIC_ON)) ent_release_foreign("0x80 listed at the display prep");
     clog_val("display prep: firmware check and listeners ok", ok);
-    clog_val("display prep: 0x80 listed (1 released now, 0 not, -1 table not readable)", listed);
+    clog_val("display prep: 0x80 listed (1 released now, with keeppic.on at the start, 0 not, -1 table not readable)", listed);
 }
-/* HMI thread: a display start. While 0x31 is ours the picture comes first and 0x80 after the release (voice_tick). */
+/* HMI thread: a display start. While 0x31 is ours the picture comes first and 0x80 after the release (voice_tick). With
+ * keeppic.on and another source playing, the picture comes without 0x80: the other source goes on (foreign_tick). */
 static void display_begin(NativeBackend& b, long now) {
+    int ours = g_ent_ours_ms && (unsigned long)(now - g_ent_ours_ms) < 10000UL; g_ent_ours_ms = 0;
     if (!g_auto_player.active()) {
         foreign_reset();
         g_keeppic = file_exists(CPL_KEEPPIC_ON);
         if (g_keeppic) clog("keeppic.on: another audio source keeps CarPlay's display");
     }
-    if (!g_auto_player.begin(b, 0, now) || g_v.st != V_ON) return;
+    if (!g_auto_player.begin(b, 0, now)) return;
+    if (g_keeppic && !ours && ent_other_listed() == 1) {
+        g_foreign = 1; g_iba.audio_later = 1;
+        cpl_keep_begin(&g_keep, 0, now);
+        clog("keeppic: another audio source plays -> picture only, it keeps the sound");
+        return;
+    }
+    if (g_v.st != V_ON) return;
     g_iba.audio_later = 1; clog("display start while 0x31 is in use: picture first, audio 0x80 after it");
 }
 /* HMI thread, every tick while the player plays: the picture is on, but page 410 is not in front, so the iDrive keys go
@@ -4072,6 +4106,7 @@ static void btn_press_act(MflBtnState* st, int act, const char* tag) {
     }
     int hid = btn_action_hid(act);
     if (hid >= 0) {
+        if (hid == AP_BUTTON_SELECT) foreign_choice();
         int rc = g_cp_input(CICPLAY_IN_BUTTON, hid, 1);
         if (rc == 0) {
             st->held_btn_p1 = hid + 1;
@@ -4673,17 +4708,19 @@ static int tui_key_hook(void* self, unsigned key, int pressed, int is_long, int*
     if (sl.swallowed) return 1;                            /* ignore long-press repeats while held */
     int act = cpl_button_effective_tui(btn_cfg(), btn, g_tk.appmgr_ok);
     /* Stock RADIO while CarPlay is shown: leave first, then the stock handler (radio screen and source) as before.
-     * Not with keeppic.on: the player goes on under the radio (bg_tick, g_foreign), its picture kept. */
+     * Not with keeppic.on: the player goes on under the radio (keep_ok, bg_tick), its picture kept. */
     if (act == CPL_ACT_STOCK && btn == CPL_BTN_RADIO && !is_long && g_live_disp && !g_cam && g_live_user && g_cp_polling &&
-        !(g_keeppic && media_held()))
+        !keep_ok())
         radio_leave();
     else if (act == CPL_ACT_STOCK && btn == CPL_BTN_RADIO && !is_long && g_live_disp && !g_cam && g_live_user && g_cp_polling)
         keeppic_radio_leave();
     if (act == CPL_ACT_STOCK) return ((TuiKeyFn)g_tk.orig)(self, key, pressed, is_long, steps);
     if (!(g_live_disp && !g_cam)) return ((TuiKeyFn)g_tk.orig)(self, key, pressed, is_long, steps);
-    if (g_foreign && k == CIC_KEY_MEDIA && !g_foreign_back) {   /* keeppic.on: CarPlay's sound back, then MEDIA's action */
+    /* keeppic.on: MEDIA only does its action (Now Playing), playback started there takes the sound. A phone that does not
+     * say whether it plays leaves no other way than the key itself. */
+    if (g_foreign && k == CIC_KEY_MEDIA && !g_foreign_back && np_playing() < 0) {
         g_foreign_back = 1;
-        clog("keeppic: MEDIA while another source plays -> ask for CarPlay's sound back");
+        clog("keeppic: MEDIA while another source plays, the phone's Now Playing not known -> ask for CarPlay's sound");
         auto_request(0);
     }
     if (act == CPL_ACT_CIC_HOME) {
@@ -5252,12 +5289,13 @@ static int clamp_playing() {
     return g_clamp_np.valid && g_clamp_np.state == CPL_PLAY_PLAYING;
 }
 /* The volume knob's mute (HMI thread): its own copy, so as not to share Clamp R's. Not known: 0 (it pauses as before). */
-static int np_known_not_playing() {
+static int np_playing() {
     static struct cpl_now_playing np;
-    if (!g_clamp_np_fn) return 0;
+    if (!g_clamp_np_fn) return -1;
     g_clamp_np_fn(&np);
-    return np.valid && np.state != CPL_PLAY_PLAYING;
+    return np.valid ? np.state == CPL_PLAY_PLAYING : -1;
 }
+static int np_known_not_playing() { return np_playing() == 0; }
 static void clamp_button(int hid) {
     if (!g_cp_input) return;
     g_cp_input(CICPLAY_IN_BUTTON, hid, 1);
