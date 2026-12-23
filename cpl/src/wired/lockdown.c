@@ -179,6 +179,7 @@ void lockdown_close(struct lockdown *ld)
     } else if (ld->mux) {
         ld->mux->close(ld->mux);
     }
+    usbmux_free(ld->mux);   /* a wait for "Trust" opens a new connection every second */
     free(ld);
 }
 
