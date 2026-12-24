@@ -41,6 +41,7 @@
 #define CPL_MSG_S_LOGS "Logging"
 #define CPL_MSG_S_AUTO "Auto-open"
 #define CPL_MSG_S_RADIO "Radio with CarPlay" /* keeppic.on */
+#define CPL_MSG_S_ALAC "ALAC (Wi-Fi)" /* wifi_alac.on and wifi_pcm.on; the same in every language */
 #define CPL_MSG_S_NOT_SAVED "Not saved"
 /* Why auto-open does not run, after its name: "Auto-open (crash)" */
 #define CPL_MSG_AUTO_CRASH "crash" /* crashed during an auto start */

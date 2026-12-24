@@ -6000,22 +6000,23 @@ static int ao_set(int on) {
     clog("Auto-open off");
     return 1;
 }
-/* ---------------- Settings button and its page (CPPlugin.xml 520..526, 550..566, 600..606) ---------------- */
+/* ---------------- Settings button and its page (CPPlugin.xml 520..527, 550..567, 600..607) ---------------- */
 /* Main page: Settings (action 520) opens page 600 with its actionEvent (triggerEvent, as page 410 is): Logging (521)
- * and Auto-open (522), one press on or off, Radio with CarPlay (526, keeppic.on), the same, Dark mode (525,
+ * and Auto-open (522), one press on or off, Radio with CarPlay (526, keeppic.on) and ALAC (527), the same, Dark mode (525,
  * "Dark mode: <choice>"), which opens the "Dark mode" page, and a note that is only there when a change could not be
  * saved. The rows that are on or off are BMW's checkboxes: model is a raBoolModel, the tick, textModel the text.
  * HmiMain does not move the tick on a press, it only shows the model, so the tick is what this code last sent: how the
  * setting really is. The page's title is its hmiState's textModel; its text= is the English one. Runs on the HMI thread
  * (CPPlugin.so's onSetting). */
 enum {
-    SET_ACTIONS = 5,                                                           /* 520..522, then 525, 526 (CPPlugin.so's 3, 4) */
+    SET_ACTIONS = 6,                                                           /* 520..522, then 525..527 (CPPlugin.so's 3..5) */
     SET_M_TITLE = 550, SET_M_LOGS = 551, SET_M_AUTO = 552, SET_M_NOTE = 553, SET_M_DARK = 554,
-    SET_M_RADIO = 555,                                                         /* texts */
-    SET_T_LOGS = 560, SET_T_AUTO = 561, SET_T_RADIO = 566,                     /* ticks */
+    SET_M_RADIO = 555, SET_M_ALAC = 556,                                       /* texts */
+    SET_T_LOGS = 560, SET_T_AUTO = 561, SET_T_RADIO = 566, SET_T_ALAC = 567,   /* ticks */
     SET_EV_PAGE = 524                                                          /* actionEvent 524 -> hmiAction 523 -> page 600 */
 };
 static volatile int g_set_auto = 0;      /* auto-open's tick */
+static volatile int g_set_alac = 0;      /* over Wi-Fi AAC-LC is not offered for music, ALAC is */
 static volatile int g_set_failed = 0;    /* the last change could not be saved */
 static volatile int g_set_shown = 0;     /* the page has been filled in once */
 
@@ -6046,6 +6047,9 @@ static void set_send(void* app) {
     n = set_tick(app, SET_T_RADIO, g_keeppic, b, sizeof b);
     b[cpl_set_put(b, n, sizeof b, CPL_S_RADIO, g_lang)] = 0;
     ui(app, SET_M_RADIO, b);
+    n = set_tick(app, SET_T_ALAC, g_set_alac, b, sizeof b);
+    b[put_cap(b, n, sizeof b, CPL_MSG_S_ALAC)] = 0;
+    ui(app, SET_M_ALAC, b);
     n = tr_append(b, 0, sizeof b, CPL_MSG_DARK_ROW);
     b[tr_append(b, n, sizeof b, kDarkText[g_dark_mode])] = 0;
     ui(app, SET_M_DARK, b);
@@ -6067,10 +6071,24 @@ static void set_auto_changed() {
     g_set_auto = !ao_is_off();
     set_show(g_app);
 }
+/* ALAC (Wi-Fi), for music: on, AAC-LC is hidden (CPL_WIFI_PCM_ON) and ALAC offered (CPL_WIFI_ALAC_ON); off, neither, the
+ * default. offer_codecs (cicplay.c) reads both files at each Connect. The tick is CPL_WIFI_PCM_ON: with the other file
+ * alone (a stick's) the iPhone still takes AAC-LC. Not saved in part: AAC-LC is offered again, so there is sound.
+ * 1 ok; 0 the files could not be changed. */
+static int alac_set(int on) {
+    if (on) {
+        if (touch(CPL_WIFI_ALAC_ON, 1) && touch(CPL_WIFI_PCM_ON, 1)) return 1;
+        unlink(CPL_WIFI_PCM_ON);
+        return 0;
+    }
+    unlink(CPL_WIFI_PCM_ON); unlink(CPL_WIFI_ALAC_ON);
+    return !file_exists(CPL_WIFI_PCM_ON) && !file_exists(CPL_WIFI_ALAC_ON);
+}
 /* The page opens: what the files say now, should something else have changed them (CPPlugin.so does it for logging). */
 static void set_read() {
     g_logs = file_exists(CPL_LOGS_ON);
     g_keeppic = file_exists(CPL_KEEPPIC_ON);
+    g_set_alac = file_exists(CPL_WIFI_PCM_ON);
     int off = file_exists(CPL_AUTO_OFF);
     if (off == g_ao_off) return;
     g_ao_off = off;
@@ -6099,7 +6117,7 @@ static void hmi_on_dark(void* app, int what) {
     dark_page(app);
     if (g_set_shown) set_show(app);   /* Settings' Dark mode row */
 }
-/* CPPlugin.so's onSetting: i 0..2 = action - 520, 3 and 4 = actions 525 and 526. Returns 1 when CPPlugin.so is to
+/* CPPlugin.so's onSetting: i 0..2 = action - 520, 3..5 = actions 525..527. Returns 1 when CPPlugin.so is to
  * switch logging (its file and flag). */
 static int set_action(void* app, int i) {
     if (i == 0) {
@@ -6123,6 +6141,15 @@ static int set_action(void* app, int i) {
         g_keeppic = file_exists(CPL_KEEPPIC_ON);
         g_set_failed = g_keeppic != on;
         clog(g_set_failed ? "settings: keeppic.on NOT changed" : on ? "Radio with CarPlay on" : "Radio with CarPlay off");
+        set_show(app);
+        return 0;
+    }
+    if (i == 5) {                 /* ALAC (Wi-Fi): from the next Connect */
+        int on = !g_set_alac;
+        g_set_failed = !alac_set(on);
+        g_set_alac = file_exists(CPL_WIFI_PCM_ON);
+        clog(g_set_failed ? "settings: ALAC over Wi-Fi NOT changed" :
+             on ? "ALAC over Wi-Fi on: no AAC from the next Connect" : "ALAC over Wi-Fi off: AAC from the next Connect");
         set_show(app);
         return 0;
     }
@@ -6480,7 +6507,7 @@ extern "C" void cicplay_hmi_status(void* app, const char* en) {
     else status_remember(en);
 }
 
-/* The Settings button and its rows (CPPlugin.so's onSetting, HMI thread): i = action id - 520, 3 for 525, 4 for 526.
+/* The Settings button and its rows (CPPlugin.so's onSetting, HMI thread): i = action id - 520, 3..5 for 525..527.
  * Returns 1 when CPPlugin.so is to switch logging on or off itself (it owns logs.on and its own flag). */
 extern "C" int cicplay_hmi_settings(void* app, int i) {
     return app && i >= 0 && i < SET_ACTIONS ? set_action(app, i) : 0;
