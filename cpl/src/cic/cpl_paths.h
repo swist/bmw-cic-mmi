@@ -39,9 +39,11 @@
 #define CPL_AUXSRC_STATE "/dev/shmem/cpl.auxsrc"
 #define CPL_NOSVS_ON CPL_DIR "/nosvs.on"
 /* Experiments with what music is offered as over Wi-Fi (cicplay.c offer_codecs), read at each Connect:
- * no AAC-LC (LPCM is left), and ALAC as well (logged if the phone picks it, not played). */
+ * no AAC-LC, ALAC as well (logged if the phone picks it, not played), no LPCM. Settings' "Wi-Fi codecs" page writes and
+ * removes them (cpl_wifi_codecs.h); an install sets each as the stick has it. */
 #define CPL_WIFI_PCM_ON CPL_DIR "/wifi_pcm.on"
 #define CPL_WIFI_ALAC_ON CPL_DIR "/wifi_alac.on"
+#define CPL_WIFI_LPCM_OFF CPL_DIR "/wifi_lpcm.off"
 /* The echo canceller's filter length in its frames of 8 ms (libsse
  * sse_AECFiltLen, 2..64). libsse's own default is 6 (~48 ms of echo), which is
  * too short for the cabin echo tail on B1107-501-1121A; 16 covers 128 ms. If

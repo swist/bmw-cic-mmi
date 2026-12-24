@@ -15,6 +15,7 @@
 #ifndef CPL_HMI_HOST_TEST
 #include "cpl_paths.h"
 #include "cpl_hmi_api.h"
+#include "cpl_wifi_codecs.h"
 #ifdef __QNX__
 extern "C" {
 int open(const char*, int, ...);
@@ -420,6 +421,8 @@ static long g_live_disp_ms = 0;
  * CPL_PAGE_GRACE_MS after the picture came on are not taken as the user leaving; page_watch() looks again after them. */
 enum { CPL_PAGE_GRACE_MS = 2000 };
 static volatile int g_page_vis = -1;
+/* Focus gained or a key on page 410: it is in front, also on a build that sends no visibility events. */
+static void page_seen() { if (g_page_vis < 0) g_page_vis = 1; }
 static volatile int g_session_shown = 0;  /* a DSP picture was on screen in this session */
 static volatile int g_bye = 0;            /* Disconnect pressed since the last Connect */
 /* Background audio (MENU keeps the sound). See "background audio" below. */
@@ -656,6 +659,7 @@ static int page_left(const char* what) {
 }
 static void focus_event(int gained, int has_val) {
     if (g_logs && has_val) clog_val("focus event, gained", gained);
+    if (has_val && gained > 0) page_seen();
     if (cam_page_event(gained, 0)) return;
     tilt_release("focus event");   /* the key-up may go to another page */
     tui_keys_release("focus event");
@@ -676,6 +680,7 @@ static void focus_event(int gained, int has_val) {
 }
 static void key_event(int focus, const unsigned* values, unsigned valid) {
     if (!focus) {
+        page_seen();
         /* First key on the (empty) CarPlay page after a focus loss: bring the picture
            back instead of sending the key to the phone (as AAPlugin). */
         if (g_focus_left && !g_live_user && g_cp_polling) {
@@ -1305,6 +1310,7 @@ static void cam_give_back() {
  * and until it has, rgb_show does not bring the picture back. */
 static void cam_leave(const char* why) { g_cam_left = 1; g_live_user = 0; g_focus_left = 1; screen_visible_sync(); clog(why); }
 /* HMI thread, every tick before rgb_tick / menu_hold: 1 a view has the screen. */
+static const char* session_over();
 static int cam_tick() {
     if (!g_cam_b || !g_iba_mgr) return 0;
     if (!g_iba_layer) { g_cam = 0; return 0; }   /* no display: nothing to guard */
@@ -1315,8 +1321,10 @@ static int cam_tick() {
         clog_val("camera guard: libcicplay saw the view first, application then", g_cam_seen_app);
         g_cam_seen = 0;
     }
-    /* The view came and went between two jobs: libcicplay gave the screen back, so it is taken up again as after any view. */
-    if (!v && g_rgb_shown && g_live_user && g_cp_l1_state && g_cp_l1_state() == CPL_L1ST_GIVEN) {
+    /* The view came and went between two jobs: libcicplay gave the screen back, so it is taken up again as after any view.
+       Not after the session's end (Disconnect, ignition off), which gives it back too: taken for a view, that held back
+       the stop's page event, and page 410 stayed in front with an empty window. */
+    if (!v && g_rgb_shown && g_live_user && !session_over() && g_cp_l1_state && g_cp_l1_state() == CPL_L1ST_GIVEN) {
         clog("camera guard: the view is over already"); v = 1;
     }
     if (v) {
@@ -1560,12 +1568,13 @@ enum { CPL_LEAVE_HOLD_MS = 2000, CPL_LEAVE_SETTLE_MS = 150 };
  * focus loss alone does not tell: it is also the first sign of a view. So either a key of the user's took them away or
  * another application is active already, and every sign of a view must be readable and off. Memory only, any thread. */
 static int left_no_view() {
-    if (!g_cam_b || g_cam || g_cam_left || !user_left()) return 0;
+    int ended = g_bye && g_live_disp && g_live_user;   /* Disconnect or ignition off under our picture: no focus was lost */
+    if (!g_cam_b || g_cam || g_cam_left || !(ended || user_left())) return 0;
     long t = g_leave_ms;
-    if (!t || (unsigned long)(mono_ms() - t) > 2UL * CPL_LEAVE_HOLD_MS) return 0;
+    if (!ended && (!t || (unsigned long)(mono_ms() - t) > 2UL * CPL_LEAVE_HOLD_MS)) return 0;
     int app = cam_app();
     if (app < 0 || cam_view_mem() || *(volatile unsigned long*)iba_a(0x091fda28UL) != 0) return 0;
-    return g_leave_key || (g_leave_app >= 0 && app != g_leave_app);
+    return ended || g_leave_key || (g_leave_app >= 0 && app != g_leave_app);
 }
 /* 1 while our picture stays up after the user has left (above). Any sign of a view, or not being sure of none, ends it
  * at once. Memory only, any thread. */
@@ -2535,38 +2544,44 @@ static void display_begin(NativeBackend& b, long now) {
 /* HMI thread, every tick while the player plays: the picture is on, but page 410 is not in front, so the iDrive keys go
  * to the page of HmiMain's under our picture and nothing seems to work. That happens when HmiMain changes the page just
  * after the picture came on (page_left ignores it) or when our open of page 410 was lost in the CIC's start-up load.
+ * (Seen on 9283417A: an automatic start 44 s after the CIC's boot, no event of page 410 at all and no key for 195 s,
+ * until the user picked the radio. HmiMain's executor held jobs for up to 38 s then, so one more try may be lost too.)
  *  - after CPL_PAGE_GRACE_MS, and still so CPL_PAGE_SETTLE_MS later (a leave event sets g_page_vis a moment before
- *    g_live_user): page 410 is opened again, once per picture;
- *  - still hidden CPL_PAGE_REOPEN_MS and CPL_PAGE_REOPEN_TICKS ticks later: left as on a focus loss, HmiMain gets its
- *    screen back. Ticks too, because HmiMain opens the page on this thread, which can be seconds late.
- * No visibility event at all so far (-1; a build may not send them): opened again once, never left.
+ *    g_live_user): page 410 is opened again;
+ *  - not in front CPL_PAGE_REOPEN_MS (times the opens so far) and CPL_PAGE_REOPEN_TICKS ticks later: again. Ticks too,
+ *    because HmiMain opens the page on this thread, which can be seconds late;
+ *  - still hidden after CPL_PAGE_OPENS opens: left as on a focus loss, HmiMain gets its screen back.
+ * No event of the page at all so far (-1; a build may not send them): up to CPL_PAGE_OPENS_BLIND opens, never left.
  * Not under a camera or parking view: its end opens page 410 and starts the grace time anew (cam_tick). */
-enum { CPL_PAGE_SETTLE_MS = 500, CPL_PAGE_REOPEN_MS = 3000, CPL_PAGE_REOPEN_TICKS = 8 };
+enum { CPL_PAGE_SETTLE_MS = 500, CPL_PAGE_REOPEN_MS = 3000, CPL_PAGE_REOPEN_TICKS = 8, CPL_PAGE_OPENS = 3,
+       CPL_PAGE_OPENS_BLIND = 10 };
 static void page_watch(void* app, long now) {
     static long s_disp = 0, s_since = 0;
-    static int s_opened = 0, s_ticks = 0;
-    if (s_disp != g_live_disp_ms) { s_disp = g_live_disp_ms; s_since = 0; s_opened = 0; }
+    static int s_opens = 0, s_ticks = 0;
+    if (s_disp != g_live_disp_ms) { s_disp = g_live_disp_ms; s_since = 0; s_opens = 0; }
     if (g_auto_player.phase != AUTO_PLAYING || !g_live_disp || !g_live_user || g_disp_hidden || !g_cp_polling || g_bye ||
         g_cam || cam_view() || (unsigned long)(now - s_disp) <= (unsigned long)CPL_PAGE_GRACE_MS) { s_since = 0; return; }
     int vis = g_page_vis;
     if (vis > 0) {
-        if (s_since && s_opened) clog("page 410 in front again, the iDrive keys are CarPlay's");
-        s_since = 0; return;
+        if (s_since && s_opens) clog_val("page 410 in front again, the iDrive keys are CarPlay's; opens", s_opens);
+        s_since = 0; s_opens = 0; return;
     }
     if (!s_since) { s_since = now ? now : 1; s_ticks = 0; return; }
     ++s_ticks;
     unsigned long ms = (unsigned long)(now - s_since);
-    if (!s_opened) {
-        if (ms < (unsigned long)CPL_PAGE_SETTLE_MS) return;
-        s_opened = 1; s_since = now ? now : 1; s_ticks = 0;
-        clog_val("[cpl.page.not_in_front] picture on, page 410 not in front (0 hidden, -1 not known) -> opened again", vis);
-        clog_val("  active application", cam_app());
-        cam_event(app, EVENT_OPEN_CP);
+    if (!s_opens ? ms < (unsigned long)CPL_PAGE_SETTLE_MS
+                 : ms < (unsigned long)CPL_PAGE_REOPEN_MS * s_opens || s_ticks < CPL_PAGE_REOPEN_TICKS) return;
+    if (s_opens >= (vis < 0 ? CPL_PAGE_OPENS_BLIND : CPL_PAGE_OPENS)) {
+        if (vis < 0) return;
+        clog_val("[cpl.page.not_opened] page 410 still hidden -> leave CarPlay display; active application", cam_app());
+        s_since = 0; s_opens = 0; g_live_user = 0; g_focus_left = 1; screen_visible_sync();
         return;
     }
-    if (vis < 0 || ms < (unsigned long)CPL_PAGE_REOPEN_MS || s_ticks < CPL_PAGE_REOPEN_TICKS) return;
-    clog_val("[cpl.page.not_opened] page 410 still hidden -> leave CarPlay display; active application", cam_app());
-    s_since = 0; g_live_user = 0; g_focus_left = 1; screen_visible_sync();
+    ++s_opens; s_since = now ? now : 1; s_ticks = 0;
+    clog_val("[cpl.page.not_in_front] picture on, page 410 not in front (0 hidden, -1 not known) -> opened again", vis);
+    clog_val("  opens", s_opens);
+    clog_val("  active application", cam_app());
+    cam_event(app, EVENT_OPEN_CP);
 }
 static int do_connect(void* app, int automatic);
 static void clamp_user();
@@ -4502,13 +4517,16 @@ static void radio_leave() {
     if (!hmi_post(JOB_SRC_APP)) clog("RADIO: the radio's application not read (HMI executor not usable)");
 }
 /* The same key with keeppic.on: the page loss that follows hides the picture. Just after the picture came on that loss is
- * not taken as the user leaving (page_left), and page_watch would open CarPlay's page over the radio's: left here then. */
+ * not taken as the user leaving (page_left), and page_watch would open CarPlay's page over the radio's: left here then.
+ * Also when page 410 is not in front (page_watch still tries to open it): no page loss follows then. */
 static void keeppic_radio_leave() {
-    if ((unsigned long)(mono_ms() - g_live_disp_ms) > (unsigned long)CPL_PAGE_GRACE_MS) return;
+    if (g_page_vis > 0 && (unsigned long)(mono_ms() - g_live_disp_ms) > (unsigned long)CPL_PAGE_GRACE_MS) return;
     tilt_release("RADIO");
     tui_keys_release("RADIO");
+    leave_mark(1);
+    if (g_page_vis <= 0) g_leave_gone_ms = mono_ms();   /* no window of page 410 to cover (leave_hold) */
     g_live_user = 0; g_focus_left = 1; screen_visible_sync();
-    clog("keeppic: KEY radio just after the picture came on -> leave CarPlay display, picture hidden");
+    clog("keeppic: KEY radio, no page loss to follow -> leave CarPlay display, picture hidden");
 }
 /* HMI job after RADIO: the application the stock handler switched to. */
 static void src_app_job() {
@@ -5983,22 +6001,25 @@ static int ao_set(int on) {
     clog("Auto-open off");
     return 1;
 }
-/* ---------------- Settings button and its page (CPPlugin.xml 520..526, 550..566, 600..606) ---------------- */
+/* ---------------- Settings button and its page (CPPlugin.xml 90..94, 520..532, 550..570, 600..607) ---------------- */
 /* Main page: Settings (action 520) opens page 600 with its actionEvent (triggerEvent, as page 410 is): Logging (521)
- * and Auto-open (522), one press on or off, Radio with CarPlay (526, keeppic.on), the same, Dark mode (525,
+ * and Auto-open (522), one press on or off, Radio with CarPlay (526, keeppic.on), the same, Wi-Fi codecs (527, "Wi-Fi
+ * codecs: <the set>"), which opens the page with a checkbox for each (528..530), Dark mode (525,
  * "Dark mode: <choice>"), which opens the "Dark mode" page, and a note that is only there when a change could not be
  * saved. The rows that are on or off are BMW's checkboxes: model is a raBoolModel, the tick, textModel the text.
  * HmiMain does not move the tick on a press, it only shows the model, so the tick is what this code last sent: how the
  * setting really is. The page's title is its hmiState's textModel; its text= is the English one. Runs on the HMI thread
  * (CPPlugin.so's onSetting). */
 enum {
-    SET_ACTIONS = 5,                                                           /* 520..522, then 525, 526 (CPPlugin.so's 3, 4) */
+    SET_ACTIONS = 9,                                                           /* 520..522, then 525..530 (CPPlugin.so's 3..8) */
     SET_M_TITLE = 550, SET_M_LOGS = 551, SET_M_AUTO = 552, SET_M_NOTE = 553, SET_M_DARK = 554,
-    SET_M_RADIO = 555,                                                         /* texts */
-    SET_T_LOGS = 560, SET_T_AUTO = 561, SET_T_RADIO = 566,                     /* ticks */
+    SET_M_RADIO = 555, SET_M_CODECS = 556, SET_M_CODEC = 557, SET_M_CODEC_NOTE = 570,   /* texts; 557..559 */
+    SET_T_LOGS = 560, SET_T_AUTO = 561, SET_T_RADIO = 566, SET_T_CODEC = 567,   /* ticks; 567..569 */
+    SET_EV_CODECS = 532,                                                       /* -> hmiAction 531 -> page 90 */
     SET_EV_PAGE = 524                                                          /* actionEvent 524 -> hmiAction 523 -> page 600 */
 };
 static volatile int g_set_auto = 0;      /* auto-open's tick */
+static volatile int g_set_codecs = CPL_CODEC_AAC | CPL_CODEC_LPCM;   /* the set music is offered in over Wi-Fi */
 static volatile int g_set_failed = 0;    /* the last change could not be saved */
 static volatile int g_set_shown = 0;     /* the page has been filled in once */
 
@@ -6015,6 +6036,7 @@ static unsigned set_auto_why(char* b, unsigned n, unsigned cap) {
     n = cpl_set_put(b, n, cap, w, g_lang);
     return put_cap(b, n, cap, ")");
 }
+static const char* const kCodecName[CPL_CODECS] = {"AAC", "ALAC", "LPCM"};
 static void set_send(void* app) {
     char b[200];
     b[cpl_word_put(b, 0, sizeof b, CPL_W_BTN_SETTINGS, g_lang)] = 0;
@@ -6029,6 +6051,14 @@ static void set_send(void* app) {
     n = set_tick(app, SET_T_RADIO, g_keeppic, b, sizeof b);
     b[cpl_set_put(b, n, sizeof b, CPL_S_RADIO, g_lang)] = 0;
     ui(app, SET_M_RADIO, b);
+    n = put_cap(b, 0, sizeof b, CPL_MSG_S_CODECS);
+    for (int i = 0, any = 0; i < CPL_CODECS; ++i) {
+        if (!(g_set_codecs >> i & 1)) continue;
+        n = put_cap(b, n, sizeof b, any++ ? ", " : ": ");
+        n = put_cap(b, n, sizeof b, kCodecName[i]);
+    }
+    b[n] = 0;
+    ui(app, SET_M_CODECS, b);
     n = tr_append(b, 0, sizeof b, CPL_MSG_DARK_ROW);
     b[tr_append(b, n, sizeof b, kDarkText[g_dark_mode])] = 0;
     ui(app, SET_M_DARK, b);
@@ -6050,10 +6080,46 @@ static void set_auto_changed() {
     g_set_auto = !ao_is_off();
     set_show(g_app);
 }
+/* ---- "Wi-Fi codecs" page, opened by Settings' row of that name: a checkbox for each codec music can be offered in, in
+ * CPL_CODEC_* bit order, and a line under them. HMI thread. ---- */
+static const char* const kCodecRow[CPL_CODECS] = {CPL_MSG_CODEC_AAC, CPL_MSG_CODEC_ALAC, CPL_MSG_CODEC_LPCM};
+static int codec_file(const char* path, int there) {
+    if (there) return file_exists(path) || touch(path, 1);
+    unlink(path);
+    return !file_exists(path);
+}
+/* 1 ok; 0 not all of it could be saved. AAC-LC last when it goes, first when it comes: half saved, it is still offered. */
+static int codecs_save(int set) {
+    int aac = (set & CPL_CODEC_AAC) != 0, ok = 1;
+    if (aac) ok = codec_file(CPL_WIFI_PCM_ON, 0);
+    if (!codec_file(CPL_WIFI_ALAC_ON, (set & CPL_CODEC_ALAC) != 0)) ok = 0;
+    if (!codec_file(CPL_WIFI_LPCM_OFF, !(set & CPL_CODEC_LPCM))) ok = 0;
+    if (!aac && ok) ok = codec_file(CPL_WIFI_PCM_ON, 1);
+    return ok;
+}
+static void codecs_page(void* app) {
+    char b[96];
+    for (int i = 0; i < CPL_CODECS; ++i) {
+        unsigned n = set_tick(app, SET_T_CODEC + i, g_set_codecs >> i & 1, b, sizeof b);
+        b[put_cap(b, n, sizeof b, kCodecRow[i])] = 0;
+        ui(app, SET_M_CODEC + i, b);
+    }
+    b[g_set_failed ? cpl_set_put(b, 0, sizeof b, CPL_S_NOT_SAVED, g_lang) : tr_append(b, 0, sizeof b, CPL_MSG_DARK_NEXT)] = 0;
+    ui(app, SET_M_CODEC_NOTE, b);
+}
+/* One codec ticked or not. The last one cannot go: AAC-LC is ticked again in its place (cpl_codecs_fix). */
+static void codec_press(int i) {
+    int want = cpl_codecs_fix(g_set_codecs ^ (1 << i));
+    g_set_failed = !codecs_save(want);
+    g_set_codecs = cpl_codecs_read();
+    if (g_set_failed) clog("settings: Wi-Fi codecs NOT all saved");
+    clog_val("Wi-Fi codecs from the next Connect (1 AAC-LC + 2 ALAC + 4 LPCM)", g_set_codecs);
+}
 /* The page opens: what the files say now, should something else have changed them (CPPlugin.so does it for logging). */
 static void set_read() {
     g_logs = file_exists(CPL_LOGS_ON);
     g_keeppic = file_exists(CPL_KEEPPIC_ON);
+    g_set_codecs = cpl_codecs_read();
     int off = file_exists(CPL_AUTO_OFF);
     if (off == g_ao_off) return;
     g_ao_off = off;
@@ -6082,7 +6148,7 @@ static void hmi_on_dark(void* app, int what) {
     dark_page(app);
     if (g_set_shown) set_show(app);   /* Settings' Dark mode row */
 }
-/* CPPlugin.so's onSetting: i 0..2 = action - 520, 3 and 4 = actions 525 and 526. Returns 1 when CPPlugin.so is to
+/* CPPlugin.so's onSetting: i 0..2 = action - 520, 3..8 = actions 525..530. Returns 1 when CPPlugin.so is to
  * switch logging (its file and flag). */
 static int set_action(void* app, int i) {
     if (i == 0) {
@@ -6107,6 +6173,14 @@ static int set_action(void* app, int i) {
         g_set_failed = g_keeppic != on;
         clog(g_set_failed ? "settings: keeppic.on NOT changed" : on ? "Radio with CarPlay on" : "Radio with CarPlay off");
         set_show(app);
+        return 0;
+    }
+    if (i >= 5) {                 /* Wi-Fi codecs: its page, then its rows */
+        if (i == 5) { g_set_failed = 0; g_set_codecs = cpl_codecs_read(); }
+        else codec_press(i - 6);
+        codecs_page(app);
+        set_show(app);            /* Settings' row names the set */
+        if (i == 5) host_trigger(app, SET_EV_CODECS);
         return 0;
     }
     g_set_failed = !ao_set(!g_set_auto);
@@ -6463,7 +6537,7 @@ extern "C" void cicplay_hmi_status(void* app, const char* en) {
     else status_remember(en);
 }
 
-/* The Settings button and its rows (CPPlugin.so's onSetting, HMI thread): i = action id - 520, 3 for 525, 4 for 526.
+/* The Settings button and its rows (CPPlugin.so's onSetting, HMI thread): i = action id - 520, 3..8 for 525..530.
  * Returns 1 when CPPlugin.so is to switch logging on or off itself (it owns logs.on and its own flag). */
 extern "C" int cicplay_hmi_settings(void* app, int i) {
     return app && i >= 0 && i < SET_ACTIONS ? set_action(app, i) : 0;

@@ -34,6 +34,11 @@
       <raAction id="522" />
       <raAction id="525" />
       <raAction id="526" />
+      <raAction id="527" />
+      <raAction id="528" />
+      <raAction id="529" />
+      <raAction id="530" />
+      <hmiAction id="531" target="90" />
       <hmiAction id="523" target="600" />
     </actions>
     <models>
@@ -57,6 +62,10 @@
       <raDataModel id="553" />
       <raDataModel id="554" />
       <raDataModel id="555" />
+      <raDataModel id="556" />
+      <raDataModel id="557" />
+      <raDataModel id="558" />
+      <raDataModel id="559" />
       <raBoolModel id="560" value="FALSE" />
       <raBoolModel id="561" value="FALSE" />
       <raBoolModel id="562" value="FALSE" />
@@ -64,6 +73,10 @@
       <raBoolModel id="564" value="FALSE" />
       <raBoolModel id="565" value="FALSE" />
       <raBoolModel id="566" value="FALSE" />
+      <raBoolModel id="567" value="FALSE" />
+      <raBoolModel id="568" value="FALSE" />
+      <raBoolModel id="569" value="FALSE" />
+      <raDataModel id="570" />
       <raDataModel id="636" />
       <raDataModel id="637" />
       <raDataModel id="639" />
@@ -96,6 +109,7 @@
           <checkbox id="602" action="521" model="560" textModel="551" />
           <checkbox id="603" action="522" model="561" textModel="552" />
           <checkbox id="606" action="526" model="566" textModel="555" />
+          <button id="607" action="527" text="Wi-Fi codecs" model="556" />
           <button id="605" action="525" text="Dark mode" model="554" />
           <label id="604" text="" model="553">
             <properties><property id="2" value="false" /></properties>
@@ -147,6 +161,16 @@
           <label id="35" text="" model="399" />
         </components>
       </hmiState>
+      <hmiState id="90" text="Wi-Fi codecs">
+        <components>
+          <checkbox id="91" action="528" model="567" textModel="557" />
+          <checkbox id="92" action="529" model="568" textModel="558" />
+          <checkbox id="93" action="530" model="569" textModel="559" />
+          <label id="94" text="" model="570">
+            <properties><property id="2" value="false" /></properties>
+          </label>
+        </components>
+      </hmiState>
       <terminalUI id="410" action="411" text="Apple CarPlay">
         <properties><property id="26" value="2,0,8" /></properties>
         <components />
@@ -162,6 +186,7 @@
       <actionEvent id="664" action="663" />
       <actionEvent id="407" action="404" />
       <actionEvent id="524" action="523" />
+      <actionEvent id="532" action="531" />
     </events>
   </pluginApp>
 </pluginApps>

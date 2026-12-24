@@ -41,6 +41,11 @@
 #define CPL_MSG_S_LOGS "Logging"
 #define CPL_MSG_S_AUTO "Auto-open"
 #define CPL_MSG_S_RADIO "Radio with CarPlay" /* keeppic.on */
+/* The page of what music is offered in over Wi-Fi, the same in every language */
+#define CPL_MSG_S_CODECS "Wi-Fi codecs"
+#define CPL_MSG_CODEC_AAC "AAC"
+#define CPL_MSG_CODEC_ALAC "ALAC (no decoder yet)"
+#define CPL_MSG_CODEC_LPCM "LPCM"
 #define CPL_MSG_S_NOT_SAVED "Not saved"
 /* Why auto-open does not run, after its name: "Auto-open (crash)" */
 #define CPL_MSG_AUTO_CRASH "crash" /* crashed during an auto start */
