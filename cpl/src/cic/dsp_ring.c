@@ -45,6 +45,12 @@ dsp_vring_hdr *dsp_vring_map(const char *name)
     return r;
 }
 
+void dsp_vring_unmap(dsp_vring_hdr *r)
+{
+    if (r)
+        munmap(r, DSP_VRING_BYTES);
+}
+
 int dsp_vring_put(dsp_vring_hdr *r, const uint8_t *frame, uint32_t len, int idr, uint64_t pts_us)
 {
     return dsp_vring_put_tag(r, frame, len, idr, pts_us, 0);
