@@ -60,6 +60,7 @@
 #include "cp_mfi.h"
 #include "cpl_messages.h"
 #include "cpl_paths.h"
+#include "cpl_wifi_codecs.h"
 #include "../plugin/dark_mode.h"
 #include "dsp_hooks.h"
 #include "file_writer.h"
@@ -307,25 +308,25 @@ static void status(const char *s)
  * as AAC-LC on stream 102, decoded by the DRA300 (audio_dsp.c). Buffered
  * stream 103 is left disabled (untested on hardware; stream 102 is sufficient). Siri, calls, prompts and the
  * microphone are offered as Opus over Wi-Fi (voice_qnx.c).
- * Two experiments, Wi-Fi only, off without their file: CPL_WIFI_PCM_ON leaves AAC-LC out of the music offer but
- * keeps Opus for voice; CPL_WIFI_ALAC_ON adds ALAC to it. What the phone took is in ap_audio.c's "audio stream
- * type=102" line, or its "declined" line for ALAC, which has no decoder here: then there is no music. */
+ * Over Wi-Fi the set for music is the user's (cpl_wifi_codecs.h, Settings' "Wi-Fi codecs"); voice keeps Opus whatever is
+ * ticked. What the phone took is in ap_audio.c's "audio stream type=102" line, or its "declined" line for ALAC, which has
+ * no decoder here: then there is no music. */
 static void offer_codecs(struct airplay_config *ac, int wireless)
 {
-    const int pcm_only = wireless && access(CPL_WIFI_PCM_ON, F_OK) == 0;
-    const int alac = wireless && access(CPL_WIFI_ALAC_ON, F_OK) == 0;
-    ac->main_high_aac = wireless && !pcm_only;
-    ac->main_high_alac_probe = alac != 0;
+    const int set = wireless ? cpl_codecs_read() : CPL_CODEC_LPCM;
+    ac->main_high_aac = (set & CPL_CODEC_AAC) != 0;
+    ac->main_high_alac_probe = (set & CPL_CODEC_ALAC) != 0;
+    ac->main_high_no_lpcm = !(set & CPL_CODEC_LPCM);
     ac->voice_opus = wireless != 0;
     ac->main_buffered = false;
     ac->buffered_lead_ms = CPL_HOLD_OUT_MS;   /* not the target: the hold keeps its lead (cpl_paths.h) */
-    LOGI(TAG, "audio offered as %s", pcm_only ? "LPCM and Opus (voice)"
-                                 : wireless ? "LPCM, AAC-LC (media, stream 102) and Opus (voice)"
-                                              : "LPCM only (cable)");
-    if (pcm_only)
-        LOGW(TAG, "experiment " CPL_WIFI_PCM_ON ": AAC-LC is not offered for music, only LPCM%s", alac ? " and ALAC" : "");
-    if (alac)
-        LOGW(TAG, "experiment " CPL_WIFI_ALAC_ON ": ALAC is offered for music; if the phone picks it there is no music");
+    if (wireless)
+        LOGI(TAG, "audio offered as%s%s%s (media, stream 102) and Opus (voice)", set & CPL_CODEC_LPCM ? " LPCM" : "",
+             set & CPL_CODEC_AAC ? " AAC-LC" : "", set & CPL_CODEC_ALAC ? " ALAC" : "");
+    else
+        LOGI(TAG, "audio offered as LPCM only (cable)");
+    if (set & CPL_CODEC_ALAC)
+        LOGW(TAG, "ALAC is offered for music; if the phone picks it there is no music (no decoder)");
 }
 
 /* ---------------- media backends (caller holds g_audio_lock / g_video_lock) ---------------- */

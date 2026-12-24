@@ -116,6 +116,8 @@ struct airplay_config {
      * learn whether the phone picks it. There is no decoder: its SETUP is logged
      * and declined. Off by default. */
     bool main_high_alac_probe;
+    /* Leave LPCM out of the MainHighAudio offer (AAC-LC or ALAC must be in it then). */
+    bool main_high_no_lpcm;
     /* Offer Opus in addition to LPCM for the low-latency audio: streams 100
      * (but "media") and 101, and the microphone. What the phone uses for Siri,
      * calls and prompts over Wi-Fi; over the cable LPCM is used (Apple's spec,
