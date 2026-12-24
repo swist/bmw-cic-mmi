@@ -414,6 +414,8 @@ static long g_live_disp_ms = 0;
  * CPL_PAGE_GRACE_MS after the picture came on are not taken as the user leaving; page_watch() looks again after them. */
 enum { CPL_PAGE_GRACE_MS = 2000 };
 static volatile int g_page_vis = -1;
+/* Focus gained or a key on page 410: it is in front, also on a build that sends no visibility events. */
+static void page_seen() { if (g_page_vis < 0) g_page_vis = 1; }
 static volatile int g_session_shown = 0;  /* a DSP picture was on screen in this session */
 static volatile int g_bye = 0;            /* Disconnect pressed since the last Connect */
 /* Background audio (MENU keeps the sound). See "background audio" below. */
@@ -638,6 +640,7 @@ static int page_left(const char* what) {
 }
 static void focus_event(int gained, int has_val) {
     if (g_logs && has_val) clog_val("focus event, gained", gained);
+    if (has_val && gained > 0) page_seen();
     if (cam_page_event(gained, 0)) return;
     tilt_release("focus event");   /* the key-up may go to another page */
     tui_keys_release("focus event");
@@ -658,6 +661,7 @@ static void focus_event(int gained, int has_val) {
 }
 static void key_event(int focus, const unsigned* values, unsigned valid) {
     if (!focus) {
+        page_seen();
         /* First key on the (empty) CarPlay page after a focus loss: bring the picture
            back instead of sending the key to the phone (as AAPlugin). */
         if (g_focus_left && !g_live_user && g_cp_polling) {
@@ -2417,38 +2421,44 @@ static void display_begin(NativeBackend& b, long now) {
 /* HMI thread, every tick while the player plays: the picture is on, but page 410 is not in front, so the iDrive keys go
  * to the page of HmiMain's under our picture and nothing seems to work. That happens when HmiMain changes the page just
  * after the picture came on (page_left ignores it) or when our open of page 410 was lost in the CIC's start-up load.
+ * (Seen on 9283417A: an automatic start 44 s after the CIC's boot, no event of page 410 at all and no key for 195 s,
+ * until the user picked the radio. HmiMain's executor held jobs for up to 38 s then, so one more try may be lost too.)
  *  - after CPL_PAGE_GRACE_MS, and still so CPL_PAGE_SETTLE_MS later (a leave event sets g_page_vis a moment before
- *    g_live_user): page 410 is opened again, once per picture;
- *  - still hidden CPL_PAGE_REOPEN_MS and CPL_PAGE_REOPEN_TICKS ticks later: left as on a focus loss, HmiMain gets its
- *    screen back. Ticks too, because HmiMain opens the page on this thread, which can be seconds late.
- * No visibility event at all so far (-1; a build may not send them): opened again once, never left.
+ *    g_live_user): page 410 is opened again;
+ *  - not in front CPL_PAGE_REOPEN_MS (times the opens so far) and CPL_PAGE_REOPEN_TICKS ticks later: again. Ticks too,
+ *    because HmiMain opens the page on this thread, which can be seconds late;
+ *  - still hidden after CPL_PAGE_OPENS opens: left as on a focus loss, HmiMain gets its screen back.
+ * No event of the page at all so far (-1; a build may not send them): up to CPL_PAGE_OPENS_BLIND opens, never left.
  * Not under a camera or parking view: its end opens page 410 and starts the grace time anew (cam_tick). */
-enum { CPL_PAGE_SETTLE_MS = 500, CPL_PAGE_REOPEN_MS = 3000, CPL_PAGE_REOPEN_TICKS = 8 };
+enum { CPL_PAGE_SETTLE_MS = 500, CPL_PAGE_REOPEN_MS = 3000, CPL_PAGE_REOPEN_TICKS = 8, CPL_PAGE_OPENS = 3,
+       CPL_PAGE_OPENS_BLIND = 10 };
 static void page_watch(void* app, long now) {
     static long s_disp = 0, s_since = 0;
-    static int s_opened = 0, s_ticks = 0;
-    if (s_disp != g_live_disp_ms) { s_disp = g_live_disp_ms; s_since = 0; s_opened = 0; }
+    static int s_opens = 0, s_ticks = 0;
+    if (s_disp != g_live_disp_ms) { s_disp = g_live_disp_ms; s_since = 0; s_opens = 0; }
     if (g_auto_player.phase != AUTO_PLAYING || !g_live_disp || !g_live_user || g_disp_hidden || !g_cp_polling || g_bye ||
         g_cam || cam_view() || (unsigned long)(now - s_disp) <= (unsigned long)CPL_PAGE_GRACE_MS) { s_since = 0; return; }
     int vis = g_page_vis;
     if (vis > 0) {
-        if (s_since && s_opened) clog("page 410 in front again, the iDrive keys are CarPlay's");
-        s_since = 0; return;
+        if (s_since && s_opens) clog_val("page 410 in front again, the iDrive keys are CarPlay's; opens", s_opens);
+        s_since = 0; s_opens = 0; return;
     }
     if (!s_since) { s_since = now ? now : 1; s_ticks = 0; return; }
     ++s_ticks;
     unsigned long ms = (unsigned long)(now - s_since);
-    if (!s_opened) {
-        if (ms < (unsigned long)CPL_PAGE_SETTLE_MS) return;
-        s_opened = 1; s_since = now ? now : 1; s_ticks = 0;
-        clog_val("[cpl.page.not_in_front] picture on, page 410 not in front (0 hidden, -1 not known) -> opened again", vis);
-        clog_val("  active application", cam_app());
-        cam_event(app, EVENT_OPEN_CP);
+    if (!s_opens ? ms < (unsigned long)CPL_PAGE_SETTLE_MS
+                 : ms < (unsigned long)CPL_PAGE_REOPEN_MS * s_opens || s_ticks < CPL_PAGE_REOPEN_TICKS) return;
+    if (s_opens >= (vis < 0 ? CPL_PAGE_OPENS_BLIND : CPL_PAGE_OPENS)) {
+        if (vis < 0) return;
+        clog_val("[cpl.page.not_opened] page 410 still hidden -> leave CarPlay display; active application", cam_app());
+        s_since = 0; s_opens = 0; g_live_user = 0; g_focus_left = 1; screen_visible_sync();
         return;
     }
-    if (vis < 0 || ms < (unsigned long)CPL_PAGE_REOPEN_MS || s_ticks < CPL_PAGE_REOPEN_TICKS) return;
-    clog_val("[cpl.page.not_opened] page 410 still hidden -> leave CarPlay display; active application", cam_app());
-    s_since = 0; g_live_user = 0; g_focus_left = 1; screen_visible_sync();
+    ++s_opens; s_since = now ? now : 1; s_ticks = 0;
+    clog_val("[cpl.page.not_in_front] picture on, page 410 not in front (0 hidden, -1 not known) -> opened again", vis);
+    clog_val("  opens", s_opens);
+    clog_val("  active application", cam_app());
+    cam_event(app, EVENT_OPEN_CP);
 }
 static int do_connect(void* app, int automatic);
 static void clamp_user();
