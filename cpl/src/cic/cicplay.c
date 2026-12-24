@@ -82,8 +82,12 @@
 #include "wireless/ap_mlme.h"
 
 #define TAG "cicplay"
-
+/* The session's handles (g_airplay, g_iap2, g_wireless, ...). Held while an input goes out to the phone, which takes
+ * seconds once the link has died: never taken on the HMI thread. */
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+/* What the HMI thread shares with the session: g_status, g_result, g_request_ui and the start's look at g_busy. Held
+ * for a few instructions only (no call that can wait, no log line); may be taken with g_lock held, never before it. */
+static pthread_mutex_t g_ui_lock = PTHREAD_MUTEX_INITIALIZER;
 static char g_status[128] = "not started";
 static char g_result[192] = "";
 static volatile int g_busy = 0;
@@ -291,9 +295,9 @@ static void log_setup(void)
 
 static void status(const char *s)
 {
-    pthread_mutex_lock(&g_lock);
+    pthread_mutex_lock(&g_ui_lock);
     snprintf(g_status, sizeof(g_status), "%s", s);
-    pthread_mutex_unlock(&g_lock);
+    pthread_mutex_unlock(&g_ui_lock);
     LOGI(TAG, "STATUS %s", s);
 }
 
@@ -1245,9 +1249,9 @@ static void on_command(void *user, const char *type, const char *params)
     (void)user;
     LOGI(TAG, "phone command \"%s\" %s", type, params ? params : "");
     if (type && strcmp(type, "requestUI") == 0) {
-        pthread_mutex_lock(&g_lock);
+        pthread_mutex_lock(&g_ui_lock);
         g_request_ui = 1;
-        pthread_mutex_unlock(&g_lock);
+        pthread_mutex_unlock(&g_ui_lock);
         LOGI(TAG, "phone requested car UI (OEM exit icon)");
     } else if (type && strcmp(type, "disableBluetooth") == 0) {
         LOGI(TAG, "phone sent disableBluetooth: dropping BT bootstrap link");
@@ -1288,9 +1292,9 @@ static void on_iap2_closed(void *user, enum iap2_link link, enum iap2_close_reas
     LOGI(TAG, "iap2[%d] closed: %s (%s)", (int)link, iap2_close_reason_name(reason), detail);
     cpl_meta_link_closed(link);
     if (link == IAP2_LINK_USB) {
-        pthread_mutex_lock(&g_lock);
+        pthread_mutex_lock(&g_ui_lock);
         snprintf(g_result, sizeof(g_result), "%s", CPL_MSG_RESULT_IAP2_ENDED); /* the reason: logged above */
-        pthread_mutex_unlock(&g_lock);
+        pthread_mutex_unlock(&g_ui_lock);
         g_closed = 1;
     }
 }
@@ -1910,9 +1914,9 @@ static void *worker(void *arg)
     };
     /* Before the receiver: its callbacks may open voice streams at once. */
     voice_start();
-    pthread_mutex_lock(&g_lock);
+    pthread_mutex_lock(&g_ui_lock);
     g_request_ui = 0;
-    pthread_mutex_unlock(&g_lock);
+    pthread_mutex_unlock(&g_ui_lock);
     g_call_mode = 0;
     g_telephony_open = 0;
     g_alert_open = 0;
@@ -2060,9 +2064,9 @@ static void *worker(void *arg)
             LOGE(TAG, "[cicplay.wl.gone] the Wi-Fi dongle %s: the session ends now",
                  unplugged ? "was unplugged" : "stopped answering (its USB failed)");
             const char *why = unplugged ? CPL_MSG_RESULT_WL_UNPLUGGED : CPL_MSG_RESULT_WL_DONGLE;
-            pthread_mutex_lock(&g_lock);
+            pthread_mutex_lock(&g_ui_lock);
             snprintf(g_result, sizeof(g_result), "%s", why);
-            pthread_mutex_unlock(&g_lock);
+            pthread_mutex_unlock(&g_ui_lock);
             status(why);
             g_dongle_lost = unplugged;
             break;
@@ -2141,12 +2145,12 @@ static void *worker(void *arg)
             LOGE(TAG, "the iPhone did not connect to AirPlay within %d s of %s",
                  AIRPLAY_CONNECT_MS / 1000,
                  came ? "leaving it (no CarPlay start sent again)" : "the CarPlay start");
-            pthread_mutex_lock(&g_lock);
+            pthread_mutex_lock(&g_ui_lock);
             snprintf(g_result, sizeof(g_result), "%s",
                      came ? CPL_MSG_RESULT_LEFT_AIRPLAY
                      : wireless ? CPL_MSG_RESULT_NO_AIRPLAY_WL
                                 : CPL_MSG_RESULT_NO_AIRPLAY_USB);
-            pthread_mutex_unlock(&g_lock);
+            pthread_mutex_unlock(&g_ui_lock);
             status(CPL_MSG_IPHONE_NO_CONNECT);
             break;
         }
@@ -2287,10 +2291,10 @@ int cicplay_start(void)
     pthread_attr_t a;
     pthread_t t;
     int busy;
-    pthread_mutex_lock(&g_lock);         /* called from the HMI thread and from the plugin's auto-open thread */
+    pthread_mutex_lock(&g_ui_lock);      /* called from the HMI thread and from the plugin's auto-open thread */
     busy = g_busy;
     g_busy = 1;
-    pthread_mutex_unlock(&g_lock);
+    pthread_mutex_unlock(&g_ui_lock);
     if (busy)
         return 1;
     g_stop = 0;
@@ -2417,10 +2421,10 @@ int cicplay_audio_state(void) { return dra_out_state(); }
 int cicplay_take_request_ui(void)
 {
     int pending;
-    pthread_mutex_lock(&g_lock);
+    pthread_mutex_lock(&g_ui_lock);
     pending = g_request_ui;
     g_request_ui = 0;
-    pthread_mutex_unlock(&g_lock);
+    pthread_mutex_unlock(&g_ui_lock);
     return pending;
 }
 
