@@ -651,6 +651,60 @@ C64_HOT static C64_NOINLINE void mc_job_run(c64avc_dec_t *dec, const mc_job_t *j
 }
 #endif
 
+#if defined(C64AVC_PROF) && C64AVC_PROF >= 2
+/* The parts of the reconstruction, timed by wrappers in .text (the L2 section is full) */
+#ifdef _TMS320C6X
+#define PROF_JOB_RUN c64avc_mc_job_run_c64x
+#else
+static void mc_job_run_host(c64avc_dec_t *dec, const mc_job_t *job) { mc_job_run(dec, job); }
+#define PROF_JOB_RUN mc_job_run_host
+#endif
+void c64avc_prof_wait(c64avc_l2scr_t *scr);
+void c64avc_prof_mc(c64avc_dec_t *dec, const mc_job_t *job);
+void c64avc_prof_idct(c64avc_dec_t *dec, c64avc_mb_t *mb, uint32_t mb_x);
+void c64avc_prof_intra(c64avc_dec_t *dec, c64avc_mb_t *mb, uint32_t mb_x, uint32_t mb_y);
+#ifdef _TMS320C6X
+#pragma FUNC_CANNOT_INLINE(c64avc_prof_wait)
+#pragma FUNC_CANNOT_INLINE(c64avc_prof_mc)
+#pragma FUNC_CANNOT_INLINE(c64avc_prof_idct)
+#pragma FUNC_CANNOT_INLINE(c64avc_prof_intra)
+#endif
+void c64avc_prof_wait(c64avc_l2scr_t *scr)
+{
+    uint32_t t0 = PROF_NOW(), t1;
+    mc_qdma_wait(scr);
+    t1 = PROF_NOW();
+    PROF_ADD(C64AVC_PROF_WAIT, t0, t1);
+}
+void c64avc_prof_mc(c64avc_dec_t *dec, const mc_job_t *job)
+{
+    uint32_t t0 = PROF_NOW(), t1;
+    PROF_JOB_RUN(dec, job);
+    t1 = PROF_NOW();
+    PROF_ADD(C64AVC_PROF_MC, t0, t1);
+}
+void c64avc_prof_idct(c64avc_dec_t *dec, c64avc_mb_t *mb, uint32_t mb_x)
+{
+    uint32_t t0 = PROF_NOW(), t1;
+    c64avc_itrans_add_inter_mb(dec, mb, mb_x);
+    t1 = PROF_NOW();
+    PROF_ADD(C64AVC_PROF_IDCT, t0, t1);
+}
+void c64avc_prof_intra(c64avc_dec_t *dec, c64avc_mb_t *mb, uint32_t mb_x, uint32_t mb_y)
+{
+    uint32_t t0 = PROF_NOW(), t1;
+    c64avc_reconstruct_intra_mb(dec, mb, mb_x, mb_y);
+    t1 = PROF_NOW();
+    PROF_ADD(C64AVC_PROF_INTRA, t0, t1);
+}
+/* from here on the callers below go through them */
+#undef mc_job_run
+#define mc_job_run c64avc_prof_mc
+#define mc_qdma_wait c64avc_prof_wait
+#define c64avc_itrans_add_inter_mb c64avc_prof_idct
+#define c64avc_reconstruct_intra_mb c64avc_prof_intra
+#endif
+
 /* Inter residual add moved to c64avc_itrans_add_inter_mb() in c64avc_itrans.c */
 
 /*
@@ -810,7 +864,21 @@ C64_HOT static void recon_mb_batch(c64avc_dec_t *dec, uint32_t mb_x0, uint32_t m
 void c64avc_reconstruct_mb_batch(c64avc_dec_t *dec, uint32_t mb_x0, uint32_t mb_y, uint32_t n,
                                  int has_pref0, const c64avc_mc_job_t *job0)
 {
-    uint32_t t0 = PROF_NOW(), t1;
+    uint32_t t0, t1;
+#if C64AVC_PROF >= 2
+    uint32_t i;
+    const c64avc_mb_t *mb = dec->scr->mb;
+    for (i = 0u; i < n; i++, mb++) {
+        uint32_t k = mb->mb_type <= MB_I_PCM ? C64AVC_MBC_INTRA : mb->mb_type == MB_P_SKIP ? C64AVC_MBC_SKIP
+                   : mb->mb_type == MB_P_16x16 ? C64AVC_MBC_P16 : C64AVC_MBC_SPLIT;
+        c64avc_mbc[k]++;
+        c64avc_mbc[C64AVC_MBC_QP] += mb->qp_y;
+        c64avc_mbc[C64AVC_MBC_T8] += mb->transform_8x8 ? 1u : 0u;
+    }
+    if (dec->sh.wp_active)
+        c64avc_mbc[C64AVC_MBC_WP] += n;
+#endif
+    t0 = PROF_NOW();
     recon_mb_batch(dec, mb_x0, mb_y, n, has_pref0, job0);
     t1 = PROF_NOW();
     PROF_ADD(C64AVC_PROF_RECON, t0, t1);
