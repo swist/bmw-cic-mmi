@@ -38,6 +38,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -201,7 +202,9 @@ def exe(name):
     return name + '.exe' if os.name == 'nt' else name
 
 
-TOOL_TIMEOUT = 300   # the slowest file takes well under a minute
+# Seconds a tool gets before it is stopped and tried again: most files take a few, so a tool that hangs is found soon, and
+# a file that does need long gets it in the end.
+TOOL_TIMEOUTS = (40, 40, 80, 160, 300, 300)
 
 
 class Tool:
@@ -215,33 +218,91 @@ class Tool:
             raise SystemExit(f'QNX SH toolchain not found in {self.bin}')
         self.env = os.environ.copy()
         self.env['PATH'] = str(self.bin) + os.pathsep + self.env['PATH']
+        self.direct = None if os.name == 'nt' else False   # None: not known yet (compile)
 
     def run(self, tool, args):
         cmd = [str(self.bin / exe(tool))] + [str(a) for a in args]
         # The old cygwin toolchain fails transiently on fork, on current Windows for most of its launches.
-        # A failed fork can also leave it waiting for ever: stopped after TOOL_TIMEOUT seconds and tried again.
+        # A failed fork can also leave it waiting for ever: stopped after a while (TOOL_TIMEOUTS) and tried again.
         hung = 0
         for _ in range(60 if os.name == 'nt' else 10):
-            rc, text = self.once(cmd)
+            rc, text = self.once(cmd, TOOL_TIMEOUTS[hung])
             if rc == 0:
                 return text
             if rc is None:
+                print(f'  no answer in {TOOL_TIMEOUTS[hung]} s, stopped: {tool} {args[-1]}', flush=True)
                 hung += 1
-                print(f'  no answer in {TOOL_TIMEOUT} s, stopped: {tool} {args[-1]}', flush=True)
-                if hung == 5:
+                if hung == len(TOOL_TIMEOUTS):
                     break
             elif not any(k in text for k in ('fork', 'heap allocated', 'died')):
                 break
             time.sleep(0.3)
         raise SystemExit(f'FAILED: {" ".join(cmd)}\n{text}')
 
-    def once(self, cmd):
-        """Exit status (None: stopped after TOOL_TIMEOUT) and output. The output goes to a file: a pipe would stay open,
+    def compile(self, tool, args, o):
+        """Compiles or assembles one file to the object o. On Windows without the compiler driver's fork, which is what
+        fails there: the driver only says which commands it would run (-###), and they are run from here. The first
+        object is made both ways, and only if the two are the same are the others made like this."""
+        args = args + ['-o', o]
+        if self.direct is False:
+            self.run(tool, args)
+            return
+        why = self.stages(tool, args, Path(o))
+        if self.direct and not why:
+            return
+        if why:
+            # Also the way to a real error in a source file: the driver says it as ever.
+            print(f'  {why}: the compiler driver does ' + ('this one' if self.direct else 'it'), flush=True)
+            self.run(tool, args)
+            self.direct = bool(self.direct)   # not even the first one: no more tries
+            return
+        mine = Path(o).read_bytes()
+        self.run(tool, args)
+        self.direct = Path(o).read_bytes() == mine
+        print('  the compiler is run without its driver from here on (checked: same object)' if self.direct else
+              '  the compiler without its driver makes another object: the driver does them all', flush=True)
+
+    def stages(self, tool, args, o):
+        """Runs what the driver would run for args. None, or why it did not work."""
+        rc, text = self.once([str(self.bin / exe(tool)), '-###'] + [str(a) for a in args], TOOL_TIMEOUTS[0])
+        try:
+            cmds = [shlex.split(line) for line in text.splitlines() if line.startswith(' ')]
+        except ValueError:
+            cmds = []
+        if rc != 0 or len(cmds) != 2 or any('-o' not in c[:-1] for c in cmds):
+            return 'no two commands from -###'
+        # cc1 (or cc1plus, or the preprocessor for .S) writes a temporary file that as reads: here one beside the object
+        temp, s = cmds[0][cmds[0].index('-o') + 1], o.with_suffix('.s')
+        if temp not in cmds[1]:
+            return 'no temporary file in -###'
+        try:
+            for cmd in cmds:
+                prog = self.program(cmd[0])
+                if not prog:
+                    return f'{cmd[0]} not found'
+                rc, text = self.once([prog] + [str(s) if a == temp else a for a in cmd[1:]], TOOL_TIMEOUTS[-1])
+                if rc != 0:
+                    return f'{Path(prog).name} ' + ('hung' if rc is None else f'ended with {rc}')
+        finally:
+            s.unlink(missing_ok=True)
+        return None if o.is_file() else 'no object'
+
+    def program(self, name):
+        """The file of a program as the driver names it, perhaps by its cygwin path (/cygdrive/c/..., /c/...)."""
+        m = re.match(r'(?:/cygdrive|/)?/([A-Za-z])/(.*)', name)
+        for p in [name] + ([f'{m[1]}:/{m[2]}'] if m else []):
+            for q in (Path(p), Path(p + '.exe')):
+                if (q.is_absolute() or p.startswith('/')) and q.is_file():
+                    return str(q.resolve())
+        return None
+
+    def once(self, cmd, timeout):
+        """Exit status (None: stopped after timeout seconds) and output. The output goes to a file: a pipe would stay open,
         and be waited for, as long as a child of a stopped tool has it."""
         with tempfile.TemporaryFile() as f:
             p = subprocess.Popen(cmd, env=self.env, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=f, stderr=f)
             try:
-                rc = p.wait(TOOL_TIMEOUT)
+                rc = p.wait(timeout)
             except subprocess.TimeoutExpired:
                 rc = None
                 if os.name == 'nt':
@@ -274,11 +335,33 @@ def package_version(b, lib, ver):
     return ['-include', rel(h)]
 
 
-def newest_header():
-    """Time of the last change to a header under src/ or third_party/: objects older than it are built again."""
-    if not hasattr(newest_header, 'time'):
-        newest_header.time = max(h.stat().st_mtime for d in (SRC, ROOT / 'third_party') for h in d.rglob('*.h'))
-    return newest_header.time
+def newest_include(f):
+    """Time of the last change to a file under src/ or third_party/ that f includes, itself or through others: an object
+    older than it is built again. Files are told apart by name only, so there may be one too many, never one too few; an
+    #include of a macro counts as all headers."""
+    m = newest_include
+    if not hasattr(m, 'files'):
+        m.files, m.names = {}, {}
+        for d in (SRC, ROOT / 'third_party'):
+            for h in d.rglob('*'):
+                if h.suffix in ('.h', '.c', '.cpp', '.S', '.inc'):
+                    m.files.setdefault(h.name, []).append(h)
+        m.all = [h for hs in m.files.values() for h in hs if h.suffix == '.h']
+    seen, todo = set(), [f]
+    while todo:
+        g = todo.pop()
+        if g in seen:
+            continue
+        seen.add(g)
+        if g not in m.names:
+            text = g.read_text(encoding='latin-1')
+            m.names[g] = (re.findall(r'^[ \t]*#[ \t]*include[ \t]*["<](?:[^">\n]*/)?([^">/\n]+)[">]', text, re.M),
+                          re.search(r'^[ \t]*#[ \t]*include[ \t]*[A-Za-z_]', text, re.M))
+        names, macro = m.names[g]
+        if macro:
+            return max(h.stat().st_mtime for h in m.all)
+        todo += [h for n in names for h in m.files.get(n, ())]
+    return max(g.stat().st_mtime for g in seen)
 
 
 def compile_all(t, srcs, obj, flags, deps=()):
@@ -297,10 +380,10 @@ def compile_all(t, srcs, obj, flags, deps=()):
         ours = f.is_relative_to(ROOT)
         made = ok.is_file() and ok.read_text() == key or stamp.exists() and not ours
         if (not made or not o.exists()
-                or o.stat().st_mtime < max(f.stat().st_mtime, newest_dep, newest_header() if ours else 0)):
+                or o.stat().st_mtime < max(f.stat().st_mtime, newest_dep, newest_include(f) if ours else 0)):
             print(f'  {obj.name} {n}/{len(srcs)} {f.name}', flush=True)
             ok.unlink(missing_ok=True)
-            t.run('ntosh-gcc-3.3.5', flags + ['-c', rel(f), '-o', o])
+            t.compile('ntosh-gcc-3.3.5', flags + ['-c', rel(f)], o)
             ok.write_text(key)
         objs.append(o)
     stamp.touch()
@@ -450,9 +533,9 @@ def build_libcicplay(t, b, mbedtls):
                         + sorted((SRC / 'cic').glob('aec_sse_*_sh4.S')),
                         b / 'obj/cicplay', ['-m4', '-ml', '-fPIC'])
     hmi_o = b / 'obj/cicplay/plugin_cpl_hmi.o'
-    t.run('ntosh-g++-3.3.5', ['-m4', '-ml', '-D_QNX_SOURCE', '-fPIC', '-Os', '-fno-exceptions', '-fno-rtti',
+    t.compile('ntosh-g++-3.3.5', ['-m4', '-ml', '-D_QNX_SOURCE', '-fPIC', '-Os', '-fno-exceptions', '-fno-rtti',
                               '-I' + rel(SRC / 'cic'), '-I' + rel(SRC / 'plugin'),
-                              '-c', rel(SRC / 'plugin/cpl_hmi.cpp'), '-o', hmi_o])
+                              '-c', rel(SRC / 'plugin/cpl_hmi.cpp')], hmi_o)
     objs.append(hmi_o)
     objs += libgcc_sfuncs(t, b)
     lib = b / 'libcicplay.so'
@@ -472,8 +555,8 @@ def build_plugin(t, b):
     stubs = b / 'stubs'
     stubs.mkdir(parents=True, exist_ok=True)
     o = b / 'CPPlugin.o'
-    t.run('ntosh-g++-3.3.5', ['-m4', '-ml', '-fPIC', '-Os', '-fno-exceptions', '-fno-rtti', '-fcheck-new',
-                              '-I' + rel(SRC / 'cic'), '-c', rel(SRC / 'plugin/CPPlugin.cpp'), '-o', o])
+    t.compile('ntosh-g++-3.3.5', ['-m4', '-ml', '-fPIC', '-Os', '-fno-exceptions', '-fno-rtti', '-fcheck-new',
+                              '-I' + rel(SRC / 'cic'), '-c', rel(SRC / 'plugin/CPPlugin.cpp')], o)
     libs = []
     for p in json.loads((ROOT / 'tools/link_providers.json').read_text()):
         if p['soname'] == 'libc.so.2':
@@ -492,9 +575,8 @@ def build_plugin(t, b):
 
 def build_auxsrc(t, b):
     o = b / 'auxsrc.o'
-    t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', '-std=gnu99', '-D_QNX_SOURCE', '-Os', '-Wall', '-fno-strict-aliasing',
-                              '-I' + rel(SRC / 'cic'), '-I' + rel(SRC / 'auxsrc'), '-c', rel(SRC / 'auxsrc/auxsrc.c'),
-                              '-o', o])
+    t.compile('ntosh-gcc-3.3.5', ['-m4', '-ml', '-std=gnu99', '-D_QNX_SOURCE', '-Os', '-Wall', '-fno-strict-aliasing',
+                              '-I' + rel(SRC / 'cic'), '-I' + rel(SRC / 'auxsrc'), '-c', rel(SRC / 'auxsrc/auxsrc.c')], o)
     out = b / 'auxsrc'
     t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', o, '-o', out])
     t.run('ntosh-strip', [out])
@@ -516,8 +598,8 @@ def build_cicaalive(t, b):
     names = json.loads((DSP_SRC / 'libdspipc_symbols.json').read_text())
     dspipc = stub_lib(t, stubs, 'libdspipc.so', names)
     o = b / 'cicaalive.o'
-    t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', '-std=gnu99', '-D_QNX_SOURCE', '-Os', '-Wall',
-                              '-I' + rel(DSP_SRC / 'include'), '-c', rel(DSP_SRC / 'cicaalive/cicaalive.c'), '-o', o])
+    t.compile('ntosh-gcc-3.3.5', ['-m4', '-ml', '-std=gnu99', '-D_QNX_SOURCE', '-Os', '-Wall',
+                              '-I' + rel(DSP_SRC / 'include'), '-c', rel(DSP_SRC / 'cicaalive/cicaalive.c')], o)
     out = b / 'cicaalive'
     t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', o, dspipc, '-o', out])
     t.run('ntosh-strip', [out])
@@ -526,8 +608,8 @@ def build_cicaalive(t, b):
 
 def build_dspload(t, b):
     o = b / 'dspload.o'
-    t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', '-std=c99', '-D_QNX_SOURCE', '-Os', '-Wall',
-                              '-I' + rel(DSP_SRC / 'include'), '-c', rel(DSP_SRC / 'dspload/dspload.c'), '-o', o])
+    t.compile('ntosh-gcc-3.3.5', ['-m4', '-ml', '-std=c99', '-D_QNX_SOURCE', '-Os', '-Wall',
+                              '-I' + rel(DSP_SRC / 'include'), '-c', rel(DSP_SRC / 'dspload/dspload.c')], o)
     out = b / 'dspload'
     t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', o, '-o', out])
     t.run('ntosh-strip', [out])
