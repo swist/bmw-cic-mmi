@@ -4464,13 +4464,14 @@ static void radio_leave() {
     if (!hmi_post(JOB_SRC_APP)) clog("RADIO: the radio's application not read (HMI executor not usable)");
 }
 /* The same key with keeppic.on: the page loss that follows hides the picture. Just after the picture came on that loss is
- * not taken as the user leaving (page_left), and page_watch would open CarPlay's page over the radio's: left here then. */
+ * not taken as the user leaving (page_left), and page_watch would open CarPlay's page over the radio's: left here then.
+ * Also when page 410 is not in front (page_watch still tries to open it): no page loss follows then. */
 static void keeppic_radio_leave() {
-    if ((unsigned long)(mono_ms() - g_live_disp_ms) > (unsigned long)CPL_PAGE_GRACE_MS) return;
+    if (g_page_vis > 0 && (unsigned long)(mono_ms() - g_live_disp_ms) > (unsigned long)CPL_PAGE_GRACE_MS) return;
     tilt_release("RADIO");
     tui_keys_release("RADIO");
     g_live_user = 0; g_focus_left = 1; screen_visible_sync();
-    clog("keeppic: KEY radio just after the picture came on -> leave CarPlay display, picture hidden");
+    clog("keeppic: KEY radio, no page loss to follow -> leave CarPlay display, picture hidden");
 }
 /* HMI job after RADIO: the application the stock handler switched to. */
 static void src_app_job() {
