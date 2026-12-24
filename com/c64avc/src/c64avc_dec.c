@@ -820,6 +820,18 @@ static void dec_bs_advance_base(dec_bs_stream_t *bs, uint32_t rbsp_skip)
     uint32_t i = bs->base_nal_pos;
     uint32_t zeros = bs->base_zeros;
 
+    /* As many bytes in the window as read for it: no EPB in it, nothing to look for (idea: maxiumpro). The zeros at
+     * the new base are counted in the NAL: the window may be gone after a yield. */
+    if (bs->nal_pos - i == bs->len && rbsp_skip <= bs->len) {
+        uint32_t end = i + rbsp_skip, p = end;
+        while (p > i && nal[p - 1u] == 0u) {
+            p--;
+        }
+        bs->base_zeros = (end - p) + (p == i ? zeros : 0u);
+        bs->base_nal_pos = end;
+        return;
+    }
+
     while (rbsp_skip >= 4u && i + 4u <= nal_len) {
         uint32_t w;
 #ifdef _TMS320C6X
@@ -1440,15 +1452,45 @@ int c64avc_decode_nal(c64avc_dec_t *dec, const uint8_t *nal, uint32_t nal_len,
     return C64AVC_OK;
 }
 
-/* Locate next Annex-B 3-byte start code 00 00 01 at or after pos. Returns len if not found. */
+/* Do two zero bytes in a row start at one of p[0..63]? Reads p[0..64]. A loop without exits, for the pipeline. */
+static int zero_pair64(const uint8_t *p)
+{
+    uint32_t hit = 0u;
+    int k;
+    for (k = 0; k < 8; k++) {
+#ifdef _TMS320C6X
+        double a = _memd8_const(p), b = _memd8_const(p + 1);
+        hit |= _cmpeq4((int)(_lo(a) | _lo(b)), 0) | _cmpeq4((int)(_hi(a) | _hi(b)), 0);
+#else
+        uint32_t n;
+        for (n = 0u; n < 8u; n++) {
+            hit |= (uint32_t)((p[n] | p[n + 1u]) == 0);
+        }
+#endif
+        p += 8;
+    }
+    return hit != 0u;
+}
+
+/* Locate next Annex-B 3-byte start code 00 00 01 at or after pos. Returns len if not found.
+ * This reads every byte of the picture: 64 at a time, one by one only where two zeros are close. */
 static uint32_t find_start_code(const uint8_t *buf, uint32_t len, uint32_t pos)
 {
     uint32_t i = pos;
     while (i + 2u < len) {
-        if (buf[i] == 0u && buf[i + 1u] == 0u && buf[i + 2u] == 1u) {
-            return i;
+        uint32_t stop;
+        if (i + 65u <= len && !zero_pair64(buf + i)) {
+            i += 64u;
+            continue;
         }
-        i++;
+        stop = i + 64u;
+        while (i < stop && i + 2u < len) {
+            uint8_t last = buf[i + 2u];
+            if (last == 1u && buf[i] == 0u && buf[i + 1u] == 0u) {
+                return i;
+            }
+            i += last != 0u ? 3u : 1u;   /* a nonzero byte is in no later 00 00 */
+        }
     }
     return len;
 }
