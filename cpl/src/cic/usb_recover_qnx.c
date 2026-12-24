@@ -31,6 +31,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <process.h>
+#include <pthread.h>
 #include <sched.h>
 #include <signal.h>
 #include <spawn.h>
@@ -43,6 +44,7 @@
 #include <sys/mman.h>
 #include <sys/procfs.h>
 #include <sys/syspage.h>
+#include <sys/wait.h>
 
 #include <hw/pci.h>
 
@@ -108,6 +110,7 @@ static int wait_gone(int pid, int ms)
 {
     int t;
     for (t = 0; t < ms; t += 50) {
+        waitpid(pid, NULL, WNOHANG);     /* spawn_plain()'s io-usb is this process's child: its status is reaped */
         if (access(CPL_IO_USB, F_OK) != 0 &&
             ((kill(pid, 0) != 0 && errno == ESRCH) || (t % 1000 == 950 && io_usb_pid() == 0)))
             return 1;
@@ -494,6 +497,33 @@ int cp_iousb_stop(void)
     return rc;
 }
 
+/* io-usb started the way the plugin's helpers are with spawnl(), and those do start: no scheduling, session or signal
+ * settings and HmiMain's environment, but /dev/null as its three files. The priority is starter.cfg's, set on this
+ * thread for the moment and inherited. On every CIC that has logged a restart so far (0920E, 0947B and one more), the
+ * spawn() in cp_iousb_start() failed with errno 2 on all its paths, although the CIC starts /sbin/io-usb itself. */
+static int spawn_plain(char *argv[], int fds[3])
+{
+    extern char **environ;
+    struct inheritance in;
+    struct sched_param was, p;
+    int policy, set, pid, err;
+    memset(&in, 0, sizeof(in));
+    set = pthread_getschedparam(pthread_self(), &policy, &was) == 0;
+    if (set) {
+        p = was;
+        p.sched_priority = 10;
+        set = pthread_setschedparam(pthread_self(), SCHED_RR, &p) == 0;
+    }
+    pid = spawn(argv[0], 3, fds, &in, argv, environ);
+    err = errno;
+    if (set)
+        pthread_setschedparam(pthread_self(), policy, &was);
+    if (pid == -1)
+        LOGE(TAG, "plain spawn %s (HmiMain's environment): errno %d (access: %s)", argv[0], err,
+             access(argv[0], X_OK) == 0 ? "ok" : strerror(errno));
+    return pid;
+}
+
 int cp_iousb_start(void)
 {
     /* starter.cfg's process 36. */
@@ -538,13 +568,24 @@ int cp_iousb_start(void)
                 break;
         }
     }
+    if (pid == -1) {
+        argv[0] = IO_USB;
+        pid = spawn_plain(argv, fds);
+        used = IO_USB ", plain spawn";
+    }
     close(null);
     if (pid == -1)
         return -1;
     for (t = 0; t < 80; t++) {
+        int st, ended = waitpid(pid, &st, WNOHANG) == pid;  /* exit 0: procmgr_daemon(), it goes on running */
         if (access(CPL_IO_USB, F_OK) == 0) {
             LOGI(TAG, "io-usb started (%s, pid %d), up after %d ms", used, pid, t * 100);
             return 0;
+        }
+        if (ended && !(WIFEXITED(st) && WEXITSTATUS(st) == 0)) {
+            LOGE(TAG, "io-usb (pid %d) ended before its name was there: %s %d", pid,
+                 WIFSIGNALED(st) ? "signal" : "exit", WIFSIGNALED(st) ? WTERMSIG(st) : WEXITSTATUS(st));
+            return -1;
         }
         sleep_ms(100);
     }
