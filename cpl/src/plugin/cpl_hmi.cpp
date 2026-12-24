@@ -1279,6 +1279,7 @@ static void cam_give_back() {
  * and until it has, rgb_show does not bring the picture back. */
 static void cam_leave(const char* why) { g_cam_left = 1; g_live_user = 0; g_focus_left = 1; screen_visible_sync(); clog(why); }
 /* HMI thread, every tick before rgb_tick / menu_hold: 1 a view has the screen. */
+static const char* session_over();
 static int cam_tick() {
     if (!g_cam_b || !g_iba_mgr) return 0;
     if (!g_iba_layer) { g_cam = 0; return 0; }   /* no display: nothing to guard */
@@ -1289,8 +1290,10 @@ static int cam_tick() {
         clog_val("camera guard: libcicplay saw the view first, application then", g_cam_seen_app);
         g_cam_seen = 0;
     }
-    /* The view came and went between two jobs: libcicplay gave the screen back, so it is taken up again as after any view. */
-    if (!v && g_rgb_shown && g_live_user && g_cp_l1_state && g_cp_l1_state() == CPL_L1ST_GIVEN) {
+    /* The view came and went between two jobs: libcicplay gave the screen back, so it is taken up again as after any view.
+       Not after the session's end (Disconnect, ignition off), which gives it back too: taken for a view, that held back
+       the stop's page event, and page 410 stayed in front with an empty window. */
+    if (!v && g_rgb_shown && g_live_user && !session_over() && g_cp_l1_state && g_cp_l1_state() == CPL_L1ST_GIVEN) {
         clog("camera guard: the view is over already"); v = 1;
     }
     if (v) {
@@ -1534,12 +1537,13 @@ enum { CPL_LEAVE_HOLD_MS = 2000, CPL_LEAVE_SETTLE_MS = 150 };
  * focus loss alone does not tell: it is also the first sign of a view. So either a key of the user's took them away or
  * another application is active already, and every sign of a view must be readable and off. Memory only, any thread. */
 static int left_no_view() {
-    if (!g_cam_b || g_cam || g_cam_left || !user_left()) return 0;
+    int ended = g_bye && g_live_disp && g_live_user;   /* Disconnect or ignition off under our picture: no focus was lost */
+    if (!g_cam_b || g_cam || g_cam_left || !(ended || user_left())) return 0;
     long t = g_leave_ms;
-    if (!t || (unsigned long)(mono_ms() - t) > 2UL * CPL_LEAVE_HOLD_MS) return 0;
+    if (!ended && (!t || (unsigned long)(mono_ms() - t) > 2UL * CPL_LEAVE_HOLD_MS)) return 0;
     int app = cam_app();
     if (app < 0 || cam_view_mem() || *(volatile unsigned long*)iba_a(0x091fda28UL) != 0) return 0;
-    return g_leave_key || (g_leave_app >= 0 && app != g_leave_app);
+    return ended || g_leave_key || (g_leave_app >= 0 && app != g_leave_app);
 }
 /* 1 while our picture stays up after the user has left (above). Any sign of a view, or not being sure of none, ends it
  * at once. Memory only, any thread. */
