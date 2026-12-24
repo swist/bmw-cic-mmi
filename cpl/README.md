@@ -172,7 +172,7 @@ the ticked ones; offered all three, it took AAC-LC every time (tried in a car). 
 Disconnect, then Connect. The cable is not affected: music is LPCM there.
 
 - **AAC** (default on): AAC-LC, what the iPhone uses for music over Wi-Fi.
-- **ALAC** (default off): lossless. There is no decoder yet: if the iPhone picks it, there is no music.
+- **ALAC** (default off): lossless, 16 bit, decoded on the CIC's main CPU, which AAC is not. Not tried in a car yet. To hear it, untick AAC.
 - **LPCM** (default on): uncompressed. With LPCM alone the iPhone is known to set up no music stream. LPCM is not put back in
   order or held like AAC-LC is, so if it does play it may stutter.
 
@@ -180,8 +180,8 @@ At least one stays ticked: unticking the last one ticks AAC. Calls, Siri and pro
 From the stick: an empty `wifi_pcm.on` (no AAC), `wifi_alac.on` (ALAC) or `wifi_lpcm.off` (no LPCM) in `CPLSET/`, then install; an
 install removes the ones the stick does not have.
 
-The answer is in the log (`logs.on`), `CPLOGS/` on the stick after the next install: `audio stream type=102 ... codec=LPCM` (or
-`AAC_LC`), `the phone picked ALAC`, or no `type=102` line at all (the iPhone set up no music stream).
+The answer is in the log (`logs.on`), `CPLOGS/` on the stick after the next install: `audio stream type=102 ... codec=ALAC` (or
+`AAC_LC`, `LPCM`), or no `type=102` line at all (the iPhone set up no music stream).
 
 ## Languages
 

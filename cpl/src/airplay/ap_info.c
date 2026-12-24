@@ -215,7 +215,7 @@ static struct ap_pl *audio_format(int type, const char *audio_type, uint64_t out
  * 16-bit PCM 0x4 / 0x8 8 kHz mono / stereo, 0x10 / 0x20 16 kHz, 0x40 / 0x80
  * 24 kHz, 0x100 / 0x200 32 kHz, 0x400 / 0x800 44.1 kHz, 0x4000 / 0x8000 48 kHz;
  * 0x40000 / 0x80000 are ALAC 44.1 kHz stereo 16 / 24 bit, 0x100000 / 0x200000
- * the same at 48 kHz (only the 16-bit ones are offered, by main_high_alac_probe),
+ * the same at 48 kHz (only the 16-bit ones are offered, by main_high_alac),
  * 0x400000 / 0x800000 are AAC-LC 44.1 / 48 kHz stereo and
  * 0x10000000 / 0x20000000 / 0x40000000 are Opus 16 / 24 / 48 kHz mono. The
  * masks are DiPlay's, with its Opus bits only when voice_opus is set (wireless
@@ -302,7 +302,7 @@ void ap_audio_format_from_bits(uint64_t bits, struct airplay_audio_format *fmt)
         fmt->codec = AIRPLAY_AUDIO_ALAC;
         fmt->sample_rate = (bits & 0x300000) ? 48000 : 44100;
         fmt->channels = 2;
-        fmt->samples_per_frame = 352;
+        fmt->samples_per_frame = 352;   /* AirPlay's; SETUP's spf goes before it (ap_audio_open) */
         return;
     }
     fmt->codec = AIRPLAY_AUDIO_LPCM;
@@ -459,7 +459,7 @@ struct ap_pl *ap_info_build(const struct airplay_server *server)
     ap_pl_set(info, "audioLatencies", audio_latencies(cfg->media_output_latency_us));
     ap_pl_set(info, "audioFormats",
               audio_formats(cfg->entertainment_sample_rate, cfg->microphone, cfg->main_buffered,
-                            cfg->main_high_aac, cfg->main_high_alac_probe, cfg->main_high_no_lpcm,
+                            cfg->main_high_aac, cfg->main_high_alac, cfg->main_high_no_lpcm,
                             cfg->voice_opus));
     struct ap_pl *extended = ap_pl_array();
     ap_pl_append(extended, ap_pl_str("vocoderInfo"));

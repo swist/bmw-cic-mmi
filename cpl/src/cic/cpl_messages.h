@@ -44,7 +44,7 @@
 /* The page of what music is offered in over Wi-Fi, the same in every language */
 #define CPL_MSG_S_CODECS "Wi-Fi codecs"
 #define CPL_MSG_CODEC_AAC "AAC"
-#define CPL_MSG_CODEC_ALAC "ALAC (no decoder yet)"
+#define CPL_MSG_CODEC_ALAC "ALAC (lossless)"
 #define CPL_MSG_CODEC_LPCM "LPCM"
 #define CPL_MSG_S_NOT_SAVED "Not saved"
 /* Why auto-open does not run, after its name: "Auto-open (crash)" */

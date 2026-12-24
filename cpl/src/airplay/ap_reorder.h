@@ -10,7 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define AP_REORDER_SLOTS 64u           /* a power of two; 1365 ms of AAC-LC at 48 kHz */
+#define AP_REORDER_SLOTS 128u          /* a power of two; 2.7 s of AAC-LC, 0.94 s of ALAC (352 a packet) at 48 kHz */
 #define AP_REORDER_MAX_PAYLOAD 4096u
 
 struct ap_reorder;
@@ -70,7 +70,7 @@ const struct ap_reorder_stats *ap_reorder_stats(const struct ap_reorder *r);
  *     the time, so the release follows the phone's clock, not ours.
  *   - Lost units (ap_reorder's lost) keep their place: reported when their release time comes.
  * One thread; the callbacks run inside put, lost and poll. */
-#define AP_PLAYOUT_SLOTS 256u          /* a power of two; 5.5 s of AAC-LC at 48 kHz */
+#define AP_PLAYOUT_SLOTS 256u          /* a power of two; 5.5 s of AAC-LC, 1.9 s of ALAC at 48 kHz */
 #define AP_PLAYOUT_LEAD_MAX_MS 4000    /* what the lead may grow to by late units */
 #define AP_PLAYOUT_JUMP_MS 2000        /* a unit this far beyond the lead is a timestamp jump */
 #define AP_PLAYOUT_TRACK_MS 10000      /* drift tracking: one step per this much time with units */

@@ -112,10 +112,9 @@ struct airplay_config {
      * phone uses for media over Wi-Fi. Off by default: over the cable LPCM is
      * lossless and needs no decoder. */
     bool main_high_aac;
-    /* Experiment: offer 16-bit stereo ALAC on MainHighAudio (stream 102) too, to
-     * learn whether the phone picks it. There is no decoder: its SETUP is logged
-     * and declined. Off by default. */
-    bool main_high_alac_probe;
+    /* Offer 16-bit stereo ALAC on MainHighAudio (stream 102) too: lossless music
+     * over Wi-Fi, if the phone picks it. Off by default. */
+    bool main_high_alac;
     /* Leave LPCM out of the MainHighAudio offer (AAC-LC or ALAC must be in it then). */
     bool main_high_no_lpcm;
     /* Offer Opus in addition to LPCM for the low-latency audio: streams 100

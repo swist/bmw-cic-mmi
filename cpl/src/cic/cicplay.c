@@ -148,7 +148,7 @@ struct audio_slot {
     int voice;                     /* goes to voice_qnx (FABSDS), never the DSP */
     struct voice_stream *vs;       /* NULL if the voice output did not take it */
     enum audio_codec codec;
-    int rate, channels;
+    int rate, channels, unit_frames;
     char label[32];
 };
 
@@ -309,13 +309,12 @@ static void status(const char *s)
  * stream 103 is left disabled (untested on hardware; stream 102 is sufficient). Siri, calls, prompts and the
  * microphone are offered as Opus over Wi-Fi (voice_qnx.c).
  * Over Wi-Fi the set for music is the user's (cpl_wifi_codecs.h, Settings' "Wi-Fi codecs"); voice keeps Opus whatever is
- * ticked. What the phone took is in ap_audio.c's "audio stream type=102" line, or its "declined" line for ALAC, which has
- * no decoder here: then there is no music. */
+ * ticked. ALAC is decoded here (alac_dec.c). What the phone took is in ap_audio.c's "audio stream type=102" line. */
 static void offer_codecs(struct airplay_config *ac, int wireless)
 {
     const int set = wireless ? cpl_codecs_read() : CPL_CODEC_LPCM;
     ac->main_high_aac = (set & CPL_CODEC_AAC) != 0;
-    ac->main_high_alac_probe = (set & CPL_CODEC_ALAC) != 0;
+    ac->main_high_alac = (set & CPL_CODEC_ALAC) != 0;
     ac->main_high_no_lpcm = !(set & CPL_CODEC_LPCM);
     ac->voice_opus = wireless != 0;
     ac->main_buffered = false;
@@ -325,8 +324,6 @@ static void offer_codecs(struct airplay_config *ac, int wireless)
              set & CPL_CODEC_AAC ? " AAC-LC" : "", set & CPL_CODEC_ALAC ? " ALAC" : "");
     else
         LOGI(TAG, "audio offered as LPCM only (cable)");
-    if (set & CPL_CODEC_ALAC)
-        LOGW(TAG, "ALAC is offered for music; if the phone picks it there is no music (no decoder)");
 }
 
 /* ---------------- media backends (caller holds g_audio_lock / g_video_lock) ---------------- */
@@ -335,7 +332,7 @@ static void media_open_stream(struct session *s, int i)
     struct audio_slot *a = &s->slots[i];
     audio_stream_close(s->audio_streams[i]);
     s->audio_streams[i] = a->open && !a->voice && s->audio
-                              ? audio_stream_open(s->audio, a->label, a->codec, a->rate, a->channels)
+                              ? audio_stream_open(s->audio, a->label, a->codec, a->rate, a->channels, a->unit_frames)
                               : NULL;
 }
 
@@ -346,7 +343,7 @@ static void media_open_mirror_audio(struct session *s)
     audio_stream_close(s->mirror_audio);
     s->mirror_audio = s->mirror_audio_open && s->audio
                           ? audio_stream_open(s->audio, MIRROR_AUDIO_LABEL, AUDIO_AAC_ELD, s->mirror_audio_rate,
-                                              s->mirror_audio_channels)
+                                              s->mirror_audio_channels, 0)
                           : NULL;
 }
 
@@ -1055,8 +1052,10 @@ static void on_audio_open(void *user, int type, const struct airplay_audio_forma
     struct audio_slot *a = &s->slots[i];
     a->open = 1;
     a->codec = fmt->codec == AIRPLAY_AUDIO_AAC_LC ? AUDIO_AAC_LC :
-               fmt->codec == AIRPLAY_AUDIO_OPUS ? AUDIO_OPUS : AUDIO_LPCM;
+               fmt->codec == AIRPLAY_AUDIO_OPUS ? AUDIO_OPUS :
+               fmt->codec == AIRPLAY_AUDIO_ALAC ? AUDIO_ALAC : AUDIO_LPCM;
     a->rate = fmt->sample_rate;
+    a->unit_frames = fmt->samples_per_frame;
     a->channels = fmt->channels;
     snprintf(a->label, sizeof(a->label), "stream %d %s", type, fmt->audio_type ? fmt->audio_type : "?");
     voice_stream_close(a->vs);     /* a SETUP without TEARDOWN: the old one plays out */
@@ -1092,7 +1091,7 @@ static void on_audio_packet(void *user, int type, const uint8_t *data, size_t le
         voice_stream_packet(vs, data, len);
 }
 
-/* Packets of an AAC-LC (102) or Opus (100, 101) stream that will not come: same thread as on_audio_packet. */
+/* Packets of an AAC-LC or ALAC (102) or Opus (100, 101) stream that will not come: same thread as on_audio_packet. */
 static void on_audio_lost(void *user, int type, unsigned count)
 {
     struct session *s = user;
