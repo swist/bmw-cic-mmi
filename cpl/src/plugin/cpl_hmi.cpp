@@ -15,6 +15,7 @@
 #ifndef CPL_HMI_HOST_TEST
 #include "cpl_paths.h"
 #include "cpl_hmi_api.h"
+#include "cpl_wifi_codecs.h"
 #ifdef __QNX__
 extern "C" {
 int open(const char*, int, ...);
@@ -5935,23 +5936,25 @@ static int ao_set(int on) {
     clog("Auto-open off");
     return 1;
 }
-/* ---------------- Settings button and its page (CPPlugin.xml 520..527, 550..567, 600..607) ---------------- */
+/* ---------------- Settings button and its page (CPPlugin.xml 90..94, 520..532, 550..570, 600..607) ---------------- */
 /* Main page: Settings (action 520) opens page 600 with its actionEvent (triggerEvent, as page 410 is): Logging (521)
- * and Auto-open (522), one press on or off, Radio with CarPlay (526, keeppic.on) and ALAC (527), the same, Dark mode (525,
+ * and Auto-open (522), one press on or off, Radio with CarPlay (526, keeppic.on), the same, Wi-Fi codecs (527, "Wi-Fi
+ * codecs: <the set>"), which opens the page with a checkbox for each (528..530), Dark mode (525,
  * "Dark mode: <choice>"), which opens the "Dark mode" page, and a note that is only there when a change could not be
  * saved. The rows that are on or off are BMW's checkboxes: model is a raBoolModel, the tick, textModel the text.
  * HmiMain does not move the tick on a press, it only shows the model, so the tick is what this code last sent: how the
  * setting really is. The page's title is its hmiState's textModel; its text= is the English one. Runs on the HMI thread
  * (CPPlugin.so's onSetting). */
 enum {
-    SET_ACTIONS = 6,                                                           /* 520..522, then 525..527 (CPPlugin.so's 3..5) */
+    SET_ACTIONS = 9,                                                           /* 520..522, then 525..530 (CPPlugin.so's 3..8) */
     SET_M_TITLE = 550, SET_M_LOGS = 551, SET_M_AUTO = 552, SET_M_NOTE = 553, SET_M_DARK = 554,
-    SET_M_RADIO = 555, SET_M_ALAC = 556,                                       /* texts */
-    SET_T_LOGS = 560, SET_T_AUTO = 561, SET_T_RADIO = 566, SET_T_ALAC = 567,   /* ticks */
+    SET_M_RADIO = 555, SET_M_CODECS = 556, SET_M_CODEC = 557, SET_M_CODEC_NOTE = 570,   /* texts; 557..559 */
+    SET_T_LOGS = 560, SET_T_AUTO = 561, SET_T_RADIO = 566, SET_T_CODEC = 567,   /* ticks; 567..569 */
+    SET_EV_CODECS = 532,                                                       /* -> hmiAction 531 -> page 90 */
     SET_EV_PAGE = 524                                                          /* actionEvent 524 -> hmiAction 523 -> page 600 */
 };
 static volatile int g_set_auto = 0;      /* auto-open's tick */
-static volatile int g_set_alac = 0;      /* over Wi-Fi AAC-LC is not offered for music, ALAC is */
+static volatile int g_set_codecs = CPL_CODEC_AAC | CPL_CODEC_LPCM;   /* the set music is offered in over Wi-Fi */
 static volatile int g_set_failed = 0;    /* the last change could not be saved */
 static volatile int g_set_shown = 0;     /* the page has been filled in once */
 
@@ -5968,6 +5971,7 @@ static unsigned set_auto_why(char* b, unsigned n, unsigned cap) {
     n = cpl_set_put(b, n, cap, w, g_lang);
     return put_cap(b, n, cap, ")");
 }
+static const char* const kCodecName[CPL_CODECS] = {"AAC", "ALAC", "LPCM"};
 static void set_send(void* app) {
     char b[200];
     b[cpl_word_put(b, 0, sizeof b, CPL_W_BTN_SETTINGS, g_lang)] = 0;
@@ -5982,9 +5986,14 @@ static void set_send(void* app) {
     n = set_tick(app, SET_T_RADIO, g_keeppic, b, sizeof b);
     b[cpl_set_put(b, n, sizeof b, CPL_S_RADIO, g_lang)] = 0;
     ui(app, SET_M_RADIO, b);
-    n = set_tick(app, SET_T_ALAC, g_set_alac, b, sizeof b);
-    b[put_cap(b, n, sizeof b, CPL_MSG_S_ALAC)] = 0;
-    ui(app, SET_M_ALAC, b);
+    n = put_cap(b, 0, sizeof b, CPL_MSG_S_CODECS);
+    for (int i = 0, any = 0; i < CPL_CODECS; ++i) {
+        if (!(g_set_codecs >> i & 1)) continue;
+        n = put_cap(b, n, sizeof b, any++ ? ", " : ": ");
+        n = put_cap(b, n, sizeof b, kCodecName[i]);
+    }
+    b[n] = 0;
+    ui(app, SET_M_CODECS, b);
     n = tr_append(b, 0, sizeof b, CPL_MSG_DARK_ROW);
     b[tr_append(b, n, sizeof b, kDarkText[g_dark_mode])] = 0;
     ui(app, SET_M_DARK, b);
@@ -6006,24 +6015,46 @@ static void set_auto_changed() {
     g_set_auto = !ao_is_off();
     set_show(g_app);
 }
-/* ALAC (Wi-Fi), for music: on, AAC-LC is hidden (CPL_WIFI_PCM_ON) and ALAC offered (CPL_WIFI_ALAC_ON); off, neither, the
- * default. offer_codecs (cicplay.c) reads both files at each Connect. The tick is CPL_WIFI_PCM_ON: with the other file
- * alone (a stick's) the iPhone still takes AAC-LC. Not saved in part: AAC-LC is offered again, so there is sound.
- * 1 ok; 0 the files could not be changed. */
-static int alac_set(int on) {
-    if (on) {
-        if (touch(CPL_WIFI_ALAC_ON, 1) && touch(CPL_WIFI_PCM_ON, 1)) return 1;
-        unlink(CPL_WIFI_PCM_ON);
-        return 0;
+/* ---- "Wi-Fi codecs" page, opened by Settings' row of that name: a checkbox for each codec music can be offered in, in
+ * CPL_CODEC_* bit order, and a line under them. HMI thread. ---- */
+static const char* const kCodecRow[CPL_CODECS] = {CPL_MSG_CODEC_AAC, CPL_MSG_CODEC_ALAC, CPL_MSG_CODEC_LPCM};
+static int codec_file(const char* path, int there) {
+    if (there) return file_exists(path) || touch(path, 1);
+    unlink(path);
+    return !file_exists(path);
+}
+/* 1 ok; 0 not all of it could be saved. AAC-LC last when it goes, first when it comes: half saved, it is still offered. */
+static int codecs_save(int set) {
+    int aac = (set & CPL_CODEC_AAC) != 0, ok = 1;
+    if (aac) ok = codec_file(CPL_WIFI_PCM_ON, 0);
+    if (!codec_file(CPL_WIFI_ALAC_ON, (set & CPL_CODEC_ALAC) != 0)) ok = 0;
+    if (!codec_file(CPL_WIFI_LPCM_OFF, !(set & CPL_CODEC_LPCM))) ok = 0;
+    if (!aac && ok) ok = codec_file(CPL_WIFI_PCM_ON, 1);
+    return ok;
+}
+static void codecs_page(void* app) {
+    char b[96];
+    for (int i = 0; i < CPL_CODECS; ++i) {
+        unsigned n = set_tick(app, SET_T_CODEC + i, g_set_codecs >> i & 1, b, sizeof b);
+        b[put_cap(b, n, sizeof b, kCodecRow[i])] = 0;
+        ui(app, SET_M_CODEC + i, b);
     }
-    unlink(CPL_WIFI_PCM_ON); unlink(CPL_WIFI_ALAC_ON);
-    return !file_exists(CPL_WIFI_PCM_ON) && !file_exists(CPL_WIFI_ALAC_ON);
+    b[g_set_failed ? cpl_set_put(b, 0, sizeof b, CPL_S_NOT_SAVED, g_lang) : tr_append(b, 0, sizeof b, CPL_MSG_DARK_NEXT)] = 0;
+    ui(app, SET_M_CODEC_NOTE, b);
+}
+/* One codec ticked or not. The last one cannot go: AAC-LC is ticked again in its place (cpl_codecs_fix). */
+static void codec_press(int i) {
+    int want = cpl_codecs_fix(g_set_codecs ^ (1 << i));
+    g_set_failed = !codecs_save(want);
+    g_set_codecs = cpl_codecs_read();
+    if (g_set_failed) clog("settings: Wi-Fi codecs NOT all saved");
+    clog_val("Wi-Fi codecs from the next Connect (1 AAC-LC + 2 ALAC + 4 LPCM)", g_set_codecs);
 }
 /* The page opens: what the files say now, should something else have changed them (CPPlugin.so does it for logging). */
 static void set_read() {
     g_logs = file_exists(CPL_LOGS_ON);
     g_keeppic = file_exists(CPL_KEEPPIC_ON);
-    g_set_alac = file_exists(CPL_WIFI_PCM_ON);
+    g_set_codecs = cpl_codecs_read();
     int off = file_exists(CPL_AUTO_OFF);
     if (off == g_ao_off) return;
     g_ao_off = off;
@@ -6052,7 +6083,7 @@ static void hmi_on_dark(void* app, int what) {
     dark_page(app);
     if (g_set_shown) set_show(app);   /* Settings' Dark mode row */
 }
-/* CPPlugin.so's onSetting: i 0..2 = action - 520, 3..5 = actions 525..527. Returns 1 when CPPlugin.so is to
+/* CPPlugin.so's onSetting: i 0..2 = action - 520, 3..8 = actions 525..530. Returns 1 when CPPlugin.so is to
  * switch logging (its file and flag). */
 static int set_action(void* app, int i) {
     if (i == 0) {
@@ -6079,13 +6110,12 @@ static int set_action(void* app, int i) {
         set_show(app);
         return 0;
     }
-    if (i == 5) {                 /* ALAC (Wi-Fi): from the next Connect */
-        int on = !g_set_alac;
-        g_set_failed = !alac_set(on);
-        g_set_alac = file_exists(CPL_WIFI_PCM_ON);
-        clog(g_set_failed ? "settings: ALAC over Wi-Fi NOT changed" :
-             on ? "ALAC over Wi-Fi on: no AAC from the next Connect" : "ALAC over Wi-Fi off: AAC from the next Connect");
-        set_show(app);
+    if (i >= 5) {                 /* Wi-Fi codecs: its page, then its rows */
+        if (i == 5) { g_set_failed = 0; g_set_codecs = cpl_codecs_read(); }
+        else codec_press(i - 6);
+        codecs_page(app);
+        set_show(app);            /* Settings' row names the set */
+        if (i == 5) host_trigger(app, SET_EV_CODECS);
         return 0;
     }
     g_set_failed = !ao_set(!g_set_auto);
@@ -6440,7 +6470,7 @@ extern "C" void cicplay_hmi_status(void* app, const char* en) {
     else status_remember(en);
 }
 
-/* The Settings button and its rows (CPPlugin.so's onSetting, HMI thread): i = action id - 520, 3..5 for 525..527.
+/* The Settings button and its rows (CPPlugin.so's onSetting, HMI thread): i = action id - 520, 3..8 for 525..530.
  * Returns 1 when CPPlugin.so is to switch logging on or off itself (it owns logs.on and its own flag). */
 extern "C" int cicplay_hmi_settings(void* app, int i) {
     return app && i >= 0 && i < SET_ACTIONS ? set_action(app, i) : 0;

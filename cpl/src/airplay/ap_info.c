@@ -234,7 +234,8 @@ static struct ap_pl *audio_format(int type, const char *audio_type, uint64_t out
  * to 4 kHz of bandwidth sounds thin on the CIC's 16 kHz navigation output.
  */
 static struct ap_pl *audio_formats(int entertainment_rate, bool microphone, bool main_buffered,
-                                   bool main_high_aac, bool main_high_alac, bool voice_opus)
+                                   bool main_high_aac, bool main_high_alac, bool main_high_no_lpcm,
+                                   bool voice_opus)
 {
     bool hi = entertainment_rate == 48000;
     uint64_t pcm_stereo_mono = hi ? 49152 : 3072;  /* 48k or 44.1k, mono + stereo */
@@ -263,7 +264,7 @@ static struct ap_pl *audio_formats(int entertainment_rate, bool microphone, bool
     /* MainHigh (102) media: LPCM stereo at the entertainment rate, plus AAC-LC
      * only when main_high_aac is set (over Wi-Fi, where the phone wants it). */
     ap_pl_append(list,
-                 audio_format(102, "media", (hi ? 32768 : 2048) | (main_high_aac ? aac : 0) |
+                 audio_format(102, "media", (main_high_no_lpcm ? 0 : hi ? 32768 : 2048) | (main_high_aac ? aac : 0) |
                                                 (main_high_alac ? alac : 0), 0));
     /* DiPlay's mainBuffered entry, last: media as AAC-LC over TCP (ap_buffered.c). */
     if (main_buffered)
@@ -458,7 +459,8 @@ struct ap_pl *ap_info_build(const struct airplay_server *server)
     ap_pl_set(info, "audioLatencies", audio_latencies(cfg->media_output_latency_us));
     ap_pl_set(info, "audioFormats",
               audio_formats(cfg->entertainment_sample_rate, cfg->microphone, cfg->main_buffered,
-                            cfg->main_high_aac, cfg->main_high_alac_probe, cfg->voice_opus));
+                            cfg->main_high_aac, cfg->main_high_alac_probe, cfg->main_high_no_lpcm,
+                            cfg->voice_opus));
     struct ap_pl *extended = ap_pl_array();
     ap_pl_append(extended, ap_pl_str("vocoderInfo"));
     ap_pl_append(extended, ap_pl_str("enhancedRequestCarUI"));
