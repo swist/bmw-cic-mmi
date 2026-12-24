@@ -176,6 +176,13 @@ Create the empty file in `CPLSET/` on the stick (with `logs.on`) and install; re
 The answer is in the log, `CPLOGS/` on the stick after the next install: `audio stream type=102 ... codec=LPCM` (or `AAC_LC`),
 `the phone picked ALAC`, or no `type=102` line at all (the iPhone set up no music stream).
 
+## Experiment: even picture pacing
+
+The iPhone sends its pictures evenly, but over Wi-Fi they can arrive in bursts. With an empty file `pace.on` in `CPLSET/`
+on the stick, a picture may wait up to 90 ms before it goes to the decoder, so that motion looks more even. After a turn
+or press of the knob nothing waits. It does not make decoding faster. Off by default and untested in a car; install the
+stick again without the file to turn it off. With logging on, `cicplay.log` has a `timing pace` line every 5 s.
+
 ## Languages
 
 The CarPlay page follows the language set on the CIC: the button labels, the settings page with its title and the

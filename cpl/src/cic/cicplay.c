@@ -616,12 +616,15 @@ static void on_video_frame(void *user, int stream_type, const uint8_t *data, siz
 }
 
 #if CPL_UI_PACE
+static int g_pace_on;   /* pace.on was there at this session's start; written before its AirPlay receiver runs */
+
 /* The input pacer (ui_pace.h) stands before on_video_frame: what it gives, now or some milliseconds later, goes that
  * same way with the same checks. Its locks come before g_video_lock: nothing of it is called with that one held. */
 static void on_video_frame_paced(void *user, int stream_type, const uint8_t *data, size_t len, uint64_t timestamp_ns)
 {
-    (void)user;
-    if (stream_type == AIRPLAY_STREAM_MAIN_SCREEN)
+    if (!g_pace_on)
+        on_video_frame(user, stream_type, data, len, timestamp_ns);
+    else if (stream_type == AIRPLAY_STREAM_MAIN_SCREEN)
         ui_pace_frame(data, len, timestamp_ns);
 }
 
@@ -1964,7 +1967,10 @@ static void *worker(void *arg)
     g_telephony_open = 0;
     g_alert_open = 0;
 #if CPL_UI_PACE
-    ui_pace_open(pace_give, &s, pace_thread_up);
+    g_pace_on = access(CPL_PACE_ON, F_OK) == 0;
+    LOGI(TAG, "input pacer: %s", g_pace_on ? "on (" CPL_PACE_ON ")" : "off");
+    if (g_pace_on)
+        ui_pace_open(pace_give, &s, pace_thread_up);
 #endif
     struct airplay_server *airplay = airplay_start(&ac, &acb, &s);
     cpl_oem_icon_free(&oem_icons);

@@ -1,4 +1,4 @@
-/* Input pacer of CarPlay's main screen (experimental: only built with CPL_UI_PACE, off by default).
+/* Input pacer of CarPlay's main screen (experimental: off unless the switch pace.on is there, CPL_PACE_ON).
  *
  * The phone sends its pictures evenly and they arrive unevenly. With this, a compressed access unit may wait some
  * milliseconds before it goes to the DSP, so that they leave as evenly as they were sent. After an input nothing waits.
@@ -11,7 +11,7 @@
 #define CIC_UI_PACE_H
 
 #ifndef CPL_UI_PACE
-#define CPL_UI_PACE 0
+#define CPL_UI_PACE 1
 #endif
 
 #if CPL_UI_PACE

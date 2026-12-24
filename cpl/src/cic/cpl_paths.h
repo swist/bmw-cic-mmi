@@ -281,6 +281,9 @@
  * replaces it. */
 #define CPL_FPS 10
 #define CPL_FPS_TXT CPL_DIR "/maxfps.txt"
+/* Switch (CPLSET on the stick): with pace.on the main screen's pictures may wait up to 90 ms before they go to the DSP,
+ * so that they leave as evenly as the phone sent them; not after an input (ui_pace.h). Read at each Connect. */
+#define CPL_PACE_ON CPL_DIR "/pace.on"
 /* outputLatencyMicros declared in /info for the media streams (100 "media",
  * 102). 0 as DiPlay and Apple's receiver SDK stub declare, although the DRA300
  * path adds its 200 ms FIFO, up to 147 ms with the DSP (pull) and the DSP's own
