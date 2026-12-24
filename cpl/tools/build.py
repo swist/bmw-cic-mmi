@@ -423,6 +423,7 @@ def build_libcicplay(t, b, mbedtls):
     # (ap_chacha_sh4.h); monocypher stays for X25519/Ed25519 and keeps
     # -finline-functions -fomit-frame-pointer so gcc 3.3.5 inlines its helpers.
     fast_srcs = {SRC / 'airplay/ap_crypto.c', SRC / 'airplay/ap_chacha_aead.c',
+                 SRC / 'cic/alac_dec.c',
                  ROOT / 'third_party/monocypher/src/monocypher.c'}
     lib_srcs = []
     for d in ('common', 'mfi', 'iap2', 'airplay', 'wired', 'net', 'bt', 'wireless', 'cic'):

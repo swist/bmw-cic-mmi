@@ -8,9 +8,9 @@
  *
  * sealed with the stream key, nonce = 4 zero bytes + the trailing 8, AAD = RTP
  * timestamp and SSRC (header bytes 4..11). The control socket only has to
- * exist; whatever arrives there is discarded. AAC-LC and Opus go through a reorder
+ * exist; whatever arrives there is discarded. AAC-LC, ALAC and Opus go through a reorder
  * buffer (ap_reorder.h): their decoders need the units in sequence order, and
- * over Wi-Fi they do not arrive so. AAC-LC whose SETUP audioLatencyMs is more than
+ * over Wi-Fi they do not arrive so. AAC-LC or ALAC whose SETUP audioLatencyMs is more than
  * the output's buffer (stream 102 over Wi-Fi asks 1000) then waits in the playout
  * hold (ap_reorder.h) and goes on at its RTP time: over Wi-Fi it comes in bursts.
  * The microphone uplink sends the same packet layout the other way, to the port
@@ -56,6 +56,7 @@
 /* An AAC-LC stream is held (ap_playout) when its audioLatencyMs leaves at least this much over the output's
  * buffer. Over the cable there is no AAC; LPCM is never held. */
 #define HOLD_MIN_MS 100
+#define ALAC_SPF_MAX 4096              /* alac_dec.h ALAC_DEC_FRAMES_MAX */
 
 struct ap_audio {
     struct ap_session *session;
@@ -70,8 +71,8 @@ struct ap_audio {
     atomic_bool closed;
     unsigned decrypted, auth_failures;
     unsigned unwanted, unwanted_run;   /* dropped undecrypted (audio_wanted 0): in all, in the current run */
-    struct ap_reorder *reorder;        /* AAC-LC and Opus, data thread */
-    struct ap_playout *hold;           /* AAC-LC with a long audioLatencyMs, after reorder; data thread */
+    struct ap_reorder *reorder;        /* AAC-LC, ALAC and Opus, data thread */
+    struct ap_playout *hold;           /* AAC-LC or ALAC with a long audioLatencyMs, after reorder; data thread */
     unsigned out_ms;                   /* the output's own buffer */
     /* Asking for lost packets again; data thread (which then reads control_fd, there is no control thread). */
     bool resend, resend_off;           /* resend_off: no more requests, the phone does not answer */
@@ -430,6 +431,12 @@ static void lower(char *dst, size_t dst_len, const char *src)
     dst[i] = 0;
 }
 
+/* The compressed music of stream 102: put in order, held to its RTP time, lost packets asked for again. */
+static bool is_music_codec(enum airplay_audio_codec codec)
+{
+    return codec == AIRPLAY_AUDIO_AAC_LC || codec == AIRPLAY_AUDIO_ALAC;
+}
+
 static const char *codec_name(enum airplay_audio_codec codec)
 {
     return codec == AIRPLAY_AUDIO_AAC_LC ? "AAC_LC" : codec == AIRPLAY_AUDIO_OPUS ? "OPUS" :
@@ -478,7 +485,7 @@ struct ap_audio *ap_audio_open(struct ap_session *s, int type, const struct ap_p
                                struct ap_pl **reply)
 {
     struct airplay_server *server = s->server;
-    uint64_t connection_id = 0, bits = 0, latency = 0;
+    uint64_t connection_id = 0, bits = 0, latency = 0, spf = 0;
     int data_port = 0, control_port = 0;
     *reply = NULL;
 
@@ -501,19 +508,16 @@ struct ap_audio *ap_audio_open(struct ap_session *s, int type, const struct ap_p
     ap_audio_format_from_bits(bits, &a->fmt);
     a->fmt.audio_type = a->audio_type;
     a->fmt.latency_ms = (int)latency;
-    if (a->fmt.codec == AIRPLAY_AUDIO_ALAC) {
-        LOGW(TAG, "audio stream type=%d audioType=%s: the phone picked ALAC, rate=%d formatBits=0x%llx latencyMs=%d "
-                  "(offered: %d); no decoder, declined",
-             type, a->audio_type, a->fmt.sample_rate, (unsigned long long)bits, a->fmt.latency_ms,
-             server->cfg.main_high_alac_probe);
-        free(a);
-        return NULL;
-    }
+    /* A compressed stream's samples per packet, as the phone says it (AAC-LC: always 1024). */
+    if (a->fmt.codec == AIRPLAY_AUDIO_ALAC && ap_pl_get_uint(request, "spf", &spf) && spf > 0 && spf <= ALAC_SPF_MAX)
+        a->fmt.samples_per_frame = (int)spf;
     if ((a->fmt.codec == AIRPLAY_AUDIO_OPUS &&
          (!server->cfg.voice_opus || type == AIRPLAY_STREAM_MAIN_HIGH_AUDIO ||
           strcmp(a->audio_type, "media") == 0 || strcmp(a->audio_type, "compatibility") == 0)) ||
         (a->fmt.codec == AIRPLAY_AUDIO_AAC_LC &&
-         (type != AIRPLAY_STREAM_MAIN_HIGH_AUDIO || !server->cfg.main_high_aac))) {
+         (type != AIRPLAY_STREAM_MAIN_HIGH_AUDIO || !server->cfg.main_high_aac)) ||
+        (a->fmt.codec == AIRPLAY_AUDIO_ALAC &&
+         (type != AIRPLAY_STREAM_MAIN_HIGH_AUDIO || !server->cfg.main_high_alac))) {
         LOGW(TAG,
              "audio stream type=%d audioType=%s codec=%s formatBits=0x%llx not offered; declined",
              type, a->audio_type, codec_name(a->fmt.codec), (unsigned long long)bits);
@@ -530,7 +534,7 @@ struct ap_audio *ap_audio_open(struct ap_session *s, int type, const struct ap_p
     uint64_t peer_control = 0;
     ap_pl_get_uint(request, "controlPort", &peer_control);
     a->out_ms = server->cfg.buffered_lead_ms > 0 ? (unsigned)server->cfg.buffered_lead_ms : OUTPUT_BUFFER_MS;
-    if (a->fmt.codec == AIRPLAY_AUDIO_AAC_LC && a->fmt.latency_ms >= (int)a->out_ms + HOLD_MIN_MS) {
+    if (is_music_codec(a->fmt.codec) && a->fmt.latency_ms >= (int)a->out_ms + HOLD_MIN_MS) {
         a->hold = ap_playout_new(&HOLD_OPS, a, type, a->fmt.sample_rate,
                                  a->fmt.samples_per_frame > 0 ? (unsigned)a->fmt.samples_per_frame : 1024u,
                                  (unsigned)a->fmt.latency_ms - a->out_ms, a->out_ms);
@@ -551,10 +555,10 @@ struct ap_audio *ap_audio_open(struct ap_session *s, int type, const struct ap_p
     ap_net_set_rcvbuf(a->data_fd, RECEIVE_BUFFER_BYTES);
     pthread_mutex_init(&a->lock, NULL);
     LOGI(TAG,
-         "audio stream type=%d audioType=%s codec=%s rate=%d channels=%d formatBits=0x%llx "
+         "audio stream type=%d audioType=%s codec=%s rate=%d channels=%d spf=%d formatBits=0x%llx "
          "latencyMs=%d connectionID=%llu dataPort=%d controlPort=%d",
          type, a->audio_type, codec_name(a->fmt.codec), a->fmt.sample_rate, a->fmt.channels,
-         (unsigned long long)bits, a->fmt.latency_ms, (unsigned long long)connection_id, data_port,
+         a->fmt.samples_per_frame, (unsigned long long)bits, a->fmt.latency_ms, (unsigned long long)connection_id, data_port,
          control_port);
     if (a->resend)
         LOGI(TAG, "audio stream type=%d lost packets are asked for again at the phone's control port %d (a gap is waited "
@@ -564,7 +568,7 @@ struct ap_audio *ap_audio_open(struct ap_session *s, int type, const struct ap_p
         LOGI(TAG, "audio stream type=%d playout hold: units go on at their RTP time, the first %u ms after it came "
                   "(latencyMs %d less the output's %u ms buffer), not as they come (over Wi-Fi: in bursts)",
              type, (unsigned)a->fmt.latency_ms - a->out_ms, a->fmt.latency_ms, a->out_ms);
-    else if (a->fmt.codec == AIRPLAY_AUDIO_AAC_LC)
+    else if (is_music_codec(a->fmt.codec))
         LOGI(TAG, "audio stream type=%d no playout hold: latencyMs %d leaves less than %d ms over the output's %u ms "
                   "buffer; units go on as they come",
              type, a->fmt.latency_ms, HOLD_MIN_MS, a->out_ms);

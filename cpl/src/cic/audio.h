@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum audio_codec { AUDIO_AAC_LC, AUDIO_OPUS, AUDIO_LPCM, AUDIO_AAC_ELD };
+enum audio_codec { AUDIO_AAC_LC, AUDIO_OPUS, AUDIO_LPCM, AUDIO_AAC_ELD, AUDIO_ALAC };
 
 struct audio;
 struct audio_stream;
@@ -19,11 +19,11 @@ struct audio *audio_start(const struct dra_out_cfg *cfg);
 void audio_stop(struct audio *a);
 
 /* Adds a stream. Streams overlap, each with its own codec and rate; one owns the output at a time
- * (audio_dsp.c). label names the stream in the log. */
+ * (audio_dsp.c). label names the stream in the log. unit_frames: ALAC's PCM frames per packet, 0 for its default. */
 struct audio_stream *audio_stream_open(struct audio *a, const char *label, enum audio_codec codec,
-                                       int sample_rate, int channels);
+                                       int sample_rate, int channels, int unit_frames);
 /* Queues one packet as the stream delivers it: interleaved signed 16-bit
- * big-endian PCM, or one raw AAC-LC or AAC-ELD access unit, in sequence order (other
+ * big-endian PCM, or one raw AAC-LC or AAC-ELD access unit or ALAC packet, in sequence order (other
  * codecs are dropped at the open). An access unit is decoded in this call
  * (about 2 ms on the SH4, estimated). Never blocks: when the FIFO is full its
  * oldest frames are dropped. */
