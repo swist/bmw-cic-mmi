@@ -62,7 +62,8 @@ static int room(size_t len, uint32_t *off)
     if (!pace_kept(&Q.p))
         return 1;
     end = (b->off + b->len + 7u) & ~7u;    /* each starts aligned, as the receive buffer does */
-    if (b->off < a->off) {                 /* already gone round */
+    /* Already gone round. At the same place too: an empty one ended up right where the oldest one starts. */
+    if (b->off < a->off || (b != a && b->off == a->off)) {
         *off = end;
         return end <= a->off && len <= a->off - end;
     }

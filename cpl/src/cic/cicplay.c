@@ -630,6 +630,7 @@ static void pace_thread_up(void)
 {
     static struct screen_prio low;
     low.set = 0;                    /* a new thread each session, maybe with the last one's id */
+    LOGI(TAG, "input pacer: its own thread takes the screen thread's priority too:");
     screen_prio(&low);
 }
 #endif
