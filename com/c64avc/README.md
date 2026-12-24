@@ -45,9 +45,13 @@ The stick's build runs this for every image (`DSP_BUILD`, `TI_CGT`, `STOCK_IMAGE
 to the `avc: dk` ones (cicaalive.log, with `logs.on`), one per size class (0: < 3 KB, 1: 3-8, 2: 8-30, 3: >= 30 KB):
 
 ```
-avc: prof3 n 235 kb 45 us 40500 | parse P rec R dbk D conv C flush F
+avc: prof3 n 235 kb 45 parse P rec R dbk D conv C flush F
 ```
 
 Averages in microseconds per picture: `parse` CABAC and motion vectors (what the others leave of the call), `rec` motion
 compensation, intra prediction and transforms, `dbk` deblocking, `conv` the 4:2:2 conversion of the rows, `flush` writing
 them to SDRAM. Without the define the decoder's code is unchanged.
+
+`-DC64AVC_PROF=2` also splits `rec` (`avc: rec` lines: waiting for the reference pixels, motion compensation, inverse
+transforms, intra macroblocks) and counts the macroblocks (`avc: mb` lines: average QP x 10, intra, skipped, 16x16,
+split, 8x8 transform, weighted prediction). Its extra clock reads slow the reconstruction down a little.

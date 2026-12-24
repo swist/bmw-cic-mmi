@@ -709,11 +709,14 @@ static void pool_leave(void)
 static const uint32_t dk_lim[3] = { 3000u, 8000u, 30000u };
 static struct { uint32_t n, sum, max; } DK[4];
 #ifdef C64AVC_PROF
-/* -DC64AVC_PROF: the decoder's stage times (c64avc_internal.h) by the same size classes */
+/* -DC64AVC_PROF: the decoder's stage times (c64avc_internal.h) by the same size classes; =2: more of them */
 #define PROF_N 4u
+#define PROF_ALL 8u
+#define MBC_N  7u
 extern uint32_t (*c64avc_prof_clock)(void);
-extern uint32_t c64avc_prof[PROF_N];      /* reconstruction, deblocking, row callback, flush to SDRAM */
-static struct { uint32_t n, kb, all, s[PROF_N]; } PF[4];
+extern uint32_t c64avc_prof[PROF_ALL];    /* reconstruction, deblocking, row callback, flush | wait, mc, idct, intra */
+extern uint32_t c64avc_mbc[MBC_N];
+static struct { uint32_t n, kb, all, s[PROF_ALL], m[MBC_N]; } PF[4];
 static uint32_t prof_htime(void) { return HTIME(); }
 static void prof_note(uint32_t k, uint32_t bytes, uint32_t t)
 {
@@ -721,24 +724,35 @@ static void prof_note(uint32_t k, uint32_t bytes, uint32_t t)
     PF[k].n++;
     PF[k].kb += (bytes + 512u) / 1024u;
     PF[k].all += t;
-    for (i = 0; i < PROF_N; i++)
+    for (i = 0; i < PROF_ALL; i++)
         PF[k].s[i] += c64avc_prof[i];
+    for (i = 0; i < MBC_N; i++)
+        PF[k].m[i] += c64avc_mbc[i];
 }
+/* lines of at most ~80 characters: the debug channel cuts longer ones */
 static void prof_log(void)
 {
-    uint32_t k, i, n, u[PROF_N], all, sum;
+    uint32_t k, i, n, u[PROF_ALL], all, sum;
     for (k = 0; k < 4u; k++) {
         n = PF[k].n;
         if (!n)
             continue;
-        for (i = 0, sum = 0; i < PROF_N; i++) {
+        for (i = 0, sum = 0; i < PROF_ALL; i++) {
             u[i] = ht_us(PF[k].s[i] / n);
-            sum += u[i];
+            if (i < PROF_N)
+                sum += u[i];
         }
         all = ht_us(PF[k].all / n);
         /* us per picture; parse = the rest of the call (CABAC, motion vectors, per-picture work) */
-        LOG((L, "avc: prof%d n %d kb %d us %d | parse %d rec %d dbk %d conv %d flush %d", k, n, PF[k].kb / n, all,
+        LOG((L, "avc: prof%d n %d kb %d parse %d rec %d dbk %d conv %d flush %d", k, n, PF[k].kb / n,
              all > sum ? all - sum : 0u, u[0], u[1], u[2], u[3]));
+#if C64AVC_PROF >= 2
+        LOG((L, "avc: rec%d n %d wait %d mc %d idct %d intra %d", k, n, u[4], u[5], u[6], u[7]));
+        i = PF[k].m[1] + PF[k].m[2] + PF[k].m[3] + PF[k].m[4];
+        /* average QP in tenths; the rest are macroblocks per picture */
+        LOG((L, "avc: mb%d n %d qp %d i %d sk %d p16 %d split %d t8 %d wp %d", k, n, i ? PF[k].m[0] * 10u / i : 0u,
+             PF[k].m[1] / n, PF[k].m[2] / n, PF[k].m[3] / n, PF[k].m[4] / n, PF[k].m[5] / n, PF[k].m[6] / n));
+#endif
     }
     memset(PF, 0, sizeof(PF));
 }
@@ -876,6 +890,7 @@ static void decode_raw(shim_inst_t *s, const uint8_t *buf, uint32_t len, int is_
     if (is_pic && depth == 0) {
         c64avc_prof_clock = prof_htime;
         memset(c64avc_prof, 0, sizeof(c64avc_prof));
+        memset(c64avc_mbc, 0, sizeof(c64avc_mbc));
     }
 #endif
     while (done < len) {

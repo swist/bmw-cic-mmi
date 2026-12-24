@@ -430,7 +430,14 @@ extern const uint16_t c64avc_cab_tr[128];
 /* Clock counts per stage of the picture being decoded: added up by the decoder, read and cleared by the caller
  * (shim.c). What is left of the decode call is the parsing (CABAC, motion vectors) and the per-picture work. */
 #ifdef C64AVC_PROF
-enum { C64AVC_PROF_RECON, C64AVC_PROF_DEBLOCK, C64AVC_PROF_ROWCB, C64AVC_PROF_FLUSH, C64AVC_PROF_N };
+enum { C64AVC_PROF_RECON, C64AVC_PROF_DEBLOCK, C64AVC_PROF_ROWCB, C64AVC_PROF_FLUSH,
+       /* -DC64AVC_PROF=2: parts of RECON, which the clock reads make slower themselves */
+       C64AVC_PROF_WAIT, C64AVC_PROF_MC, C64AVC_PROF_IDCT, C64AVC_PROF_INTRA, C64AVC_PROF_N };
+/* -DC64AVC_PROF=2, sums over the picture's macroblocks: QP; how many are intra, skipped, 16x16, split, with the 8x8
+ * transform, predicted with weights */
+enum { C64AVC_MBC_QP, C64AVC_MBC_INTRA, C64AVC_MBC_SKIP, C64AVC_MBC_P16, C64AVC_MBC_SPLIT, C64AVC_MBC_T8,
+       C64AVC_MBC_WP, C64AVC_MBC_N };
+extern uint32_t c64avc_mbc[C64AVC_MBC_N];
 extern uint32_t (*c64avc_prof_clock)(void);
 extern uint32_t c64avc_prof[C64AVC_PROF_N];
 #define PROF_NOW() (c64avc_prof_clock ? c64avc_prof_clock() : 0u)

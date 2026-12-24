@@ -12,6 +12,7 @@
 #ifdef C64AVC_PROF
 uint32_t (*c64avc_prof_clock)(void) = NULL;
 uint32_t c64avc_prof[C64AVC_PROF_N];
+uint32_t c64avc_mbc[C64AVC_MBC_N];
 #endif
 
 #define C64AVC_MAGIC     0x43363441u /* 'C64A' */
