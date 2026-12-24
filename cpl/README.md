@@ -119,7 +119,7 @@ touches; if it cannot be written, the mark stays on the choice before.
 ## Settings on the CIC (Settings button)
 
 The CarPlay page has four buttons, Connect, Disconnect, Phones and **Settings**, then a blank line and the status line
-("Waiting" while there is nothing else to say). Settings opens a page with three rows, each with BMW's own checkbox, and
+("Waiting" while there is nothing else to say). Settings opens a page with four rows, each with BMW's own checkbox, and
 the **Dark mode** row (see [Dark mode](#dark-mode)): pushing a checkbox row switches it on or off, and the page stays
 open. Back goes to the CarPlay page:
 
@@ -128,12 +128,13 @@ open. Back goes to the CarPlay page:
 | Logging | `logs.on` (on) | `plugin.log` at once, the session's logs (`cicplay.log` and the rest) from the next Connect |
 | Auto-open | `autostart.off` (off) | at once |
 | Radio with CarPlay | `keeppic.on` (on) | at once (see [Radio with CarPlay](#radio-with-carplay)) |
+| ALAC (Wi-Fi) | `wifi_pcm.on` and `wifi_alac.on` (on) | from the next Connect (see [the experiments](#experiments-lossless-music-over-wi-fi)) |
 
 The tick is how the setting really is: if its file cannot be written or removed, the setting and its tick stay as they
 were and the line under the rows says "Not saved". If auto-open cannot run, its row says why: "Auto-open (crash)",
 "(noHMI)", "(noUSB)" or "(pause)"; after a crash and while paused its tick is off. Auto-open is the
 same switch as **Auto-open** in the install menu's **Config**. Everything else is set from the stick (the install menu or
-`CPLSET/`). A stick installed later also sets these three: `autostart.off` and `keeppic.on` as the stick has them,
+`CPLSET/`). A stick installed later also sets these: `autostart.off`, `keeppic.on`, `wifi_pcm.on` and `wifi_alac.on` as the stick has them,
 `logs.on` only when the stick has it.
 
 The page is a plain RHMI state. Its rows are `checkbox` components: `model` is a `raBoolModel` (the tick, sent with
@@ -168,6 +169,10 @@ Off, none of this runs and nothing of HmiMain is hooked.
 Over Wi-Fi the iPhone picks AAC-LC for music although LPCM is offered too. Two switches change the offer to find out what
 else it takes. They are off by default, untested in a car, and do nothing over the cable, where music is LPCM anyway.
 Create the empty file in `CPLSET/` on the stick (with `logs.on`) and install; remove it and install again to undo it.
+
+**Settings > ALAC (Wi-Fi)** on the CIC does it without the stick, off by default: on, it writes both files, so ALAC is offered
+and AAC-LC is not; off, it removes both, so the iPhone gets AAC-LC again. Either way, press Disconnect and then Connect.
+With it on, expect no music if the iPhone picks ALAC. Its tick stands for `wifi_pcm.on`: `wifi_alac.on` alone leaves AAC-LC on offer.
 
 - `wifi_pcm.on`: AAC-LC is not offered for music, only LPCM. Voice keeps Opus. There may be no sound at all. LPCM is not
   put back in order or held like AAC-LC is, so if it does play it may stutter.
