@@ -701,12 +701,13 @@ static void key_event(int focus, const unsigned* values, unsigned valid) {
 static void visible_event(int vis) {
     if (g_logs) clog_val("page 410 visible (-1 not known)", vis);
     if (vis < 0) return;
+    int hidden_now = g_page_vis > 0 && !vis;   /* it was in front: a real leave, however soon after the picture came on */
     g_page_vis = vis;
     g_leave_gone_ms = vis ? 0 : mono_ms();
     if (!vis) { tilt_release("page hidden"); tui_keys_release("page hidden"); }
     if (cam_page_event(vis, 1)) return;
     if (g_live_disp) {
-        if (!vis && page_left("page 410 hidden")) { leave_mark(0); g_leave_gone_ms = mono_ms(); g_live_user = 0; g_focus_left = 1; screen_visible_sync(); clog("page 410 hidden -> leave CarPlay display"); }
+        if (!vis && (hidden_now || page_left("page 410 hidden"))) { leave_mark(0); g_leave_gone_ms = mono_ms(); g_live_user = 0; g_focus_left = 1; screen_visible_sync(); clog("page 410 hidden -> leave CarPlay display"); }
         return;
     }
     if (vis && g_focus_left && g_cp_polling) {
@@ -2542,8 +2543,9 @@ static void display_begin(NativeBackend& b, long now) {
     g_iba.audio_later = 1; clog("display start while 0x31 is in use: picture first, audio 0x80 after it");
 }
 /* HMI thread, every tick while the player plays: the picture is on, but page 410 is not in front, so the iDrive keys go
- * to the page of HmiMain's under our picture and nothing seems to work. That happens when HmiMain changes the page just
- * after the picture came on (page_left ignores it) or when our open of page 410 was lost in the CIC's start-up load.
+ * to the page of HmiMain's under our picture and nothing seems to work. That happens when the focus is lost just after
+ * the picture came on (page_left ignores it; page 410 hidden after it was in front is a leave at once: visible_event)
+ * or when our open of page 410 was lost in the CIC's start-up load.
  * (Seen on 9283417A: an automatic start 44 s after the CIC's boot, no event of page 410 at all and no key for 195 s,
  * until the user picked the radio. HmiMain's executor held jobs for up to 38 s then, so one more try may be lost too.)
  *  - after CPL_PAGE_GRACE_MS, and still so CPL_PAGE_SETTLE_MS later (a leave event sets g_page_vis a moment before
