@@ -97,10 +97,10 @@ T2UB Nano. Other RTL8821CU Wi-Fi + Bluetooth dongles should work but are unteste
 
 See [`CPLSET/buttons.txt`](stick/CPLSET/buttons.txt) on the USB stick. Defaults:
 
-- **iDrive controller** (active while CarPlay is on screen and not under camera/PDC): `menu` (default `home`), `option` (`cic_home`), `media` / `cd` (`now_playing`), `radio` (`stock`), `tel` (`phone`), `nav` (`maps`), `back` (`back`), `knob` (turned: `knob`), `knob_press` (`select`), `tilt_up` / `tilt_down` / `tilt_left` / `tilt_right` (`pan`).
+- **iDrive controller** (active while CarPlay is on screen and not under camera/PDC): `menu` (default `home`), `option` (`cic_home`), `media` / `cd` (`now_playing`), `radio` (`stock`), `tel` (`phone`), `nav` (`maps`), `back` (`back`), `knob` (turned: `knob`), `knob_press` (`select`), `tilt_up` / `tilt_down` (`pan`), `tilt_left` / `tilt_right` (`split`: `pan`, except beside the open split screen).
 - **Steering wheel / center stack**: `mfl_voice` / `ptt` (`siri`), `mfl_tel` (`call`), `mfl_skip` (`skip`), `panel_skip` (`skip`), and on F-series wheels `mfl_wheel` / `wheel` (scroll wheel turned: `skip`, one track a flick), `mfl_wheel_press` / `wheel_press` (short push: `play_pause`), `mfl_wheel_hold` / `wheel_hold` (held 0.7 s or longer, sent on the release: `stock`, nothing).
 - **Two-way inputs** (`mfl_skip`, `panel_skip`, `mfl_wheel`, `knob`) take `skip`, `knob` (CarPlay's knob, to scroll through lists and icons) or `stock`. `mfl_wheel_inverted=1` (default `0`) turns the scroll wheel the other way round (`skip`: up = next, down = previous; `knob`: the knob turns the other way); `mfl_wheel_up` / `mfl_wheel_down` set on their own are not swapped. Each direction can also have a single action of its own: `mfl_skip_next`, `mfl_skip_prev`, `panel_skip_next`, `panel_skip_prev`, `mfl_wheel_up`, `mfl_wheel_down`, `knob_left`, `knob_right`.
-- **Single actions**: `stock` (pass through to CIC; nothing at all for `back`, `knob`, `knob_press`, `tilt_*`, `mfl_wheel_hold` and for one direction of an input CarPlay uses), `home`, `back`, `select` (the knob's push), `knob_left` / `knob_right` (one step), `pan` (`tilt_*` only), `cic_home` (leave CarPlay to CIC Main Menu), `maps`, `now_playing`, `phone`, `music`, `siri`, `play_pause`, `play`, `pause`, `next`, `prev`, `call` (answer/end active call even when hidden, else CarPlay Phone), `call_only` (answer/end calls, else stock CIC), `call_accept`, `call_end`, `mute`.
+- **Single actions**: `stock` (pass through to CIC; nothing at all for `back`, `knob`, `knob_press`, `tilt_*`, `mfl_wheel_hold` and for one direction of an input CarPlay uses), `home`, `back`, `select` (the knob's push), `knob_left` / `knob_right` (one step), `pan` (`tilt_*` only), `split` (`tilt_*` only, see [The split screen beside CarPlay](#the-split-screen-beside-carplay)), `cic_home` (leave CarPlay to CIC Main Menu), `maps`, `now_playing`, `phone`, `music`, `siri`, `play_pause`, `play`, `pause`, `next`, `prev`, `call` (answer/end active call even when hidden, else CarPlay Phone), `call_only` (answer/end calls, else stock CIC), `call_accept`, `call_end`, `mute`.
 
 The skip keys and the scroll wheel are CarPlay's alone while it can act on their actions (the car does not react to them then), and the car's otherwise: `skip` and the other media actions need CarPlay audio to be the source, `knob` and most others need CarPlay on screen.
 
@@ -187,6 +187,31 @@ fills the whole screen. Off by default.
 
 To turn it on, tick **CIC messages** in CarPlay's [Settings](#settings-on-the-cic-settings-button), or put an empty file
 `popups.on` in `CPLSET/` on the stick before installing.
+
+Where the plugin cannot take the CIC's own side panels away (an untried HmiMain build), the switch does nothing: CarPlay
+runs as without it, and `plugin.log` says `no popups over CarPlay`.
+
+## The split screen beside CarPlay
+
+With an empty file `split.on` in `CPLSET/` on the stick, the CIC's own split screen can stay open beside CarPlay:
+CarPlay on the left, the pane (map, trip computer, entertainment details...) on the right. Off by default; a stick
+without the file turns it off again. It includes the CIC messages above, whatever their tick in Settings says. The CIC
+opens and closes the pane itself, with OPTION > **Split screen** on any page of its own, or on the CarPlay page and in
+CarPlay with `option=stock` in `buttons.txt`. OPTION over CarPlay opens the CIC's Options without leaving CarPlay.
+
+`tilt_right=split` and `tilt_left=split` in `buttons.txt` move the knob's focus as on the CIC's own pages: right goes
+into the pane, left comes back to CarPlay, and CarPlay stays in view meanwhile. While the split screen is closed they
+do what `pan` does.
+
+While it is open, CarPlay is told to lay itself out in the 760 pixels left of the pane, as a second view area of the
+same display, and gets the whole display back when it is closed. `CPLSET/split_width.txt` sets that width: `760` (the
+default) ends where the pane's arc begins and leaves a black strip beside it, `800` or `840` go on under the arc. It
+takes effect at the next Connect. That second view area is there only in the picture mode Sharp ([Picture](#picture)): in the
+other two CarPlay keeps the whole display, and the pane covers its right part.
+
+On a CIC whose software is not as expected, `split.on` shows the CIC's messages only (`popups only` in `plugin.log`). The
+split screen was tried in a car on B1107-501-1121A; HmiMain is laid out the same in B1107-501-1123C, B1107-501-1123S,
+B1203-490-1135A and B1203-490-1215A.
 
 ## Wi-Fi codecs (lossless music over Wi-Fi)
 
