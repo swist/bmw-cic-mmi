@@ -7,7 +7,7 @@
 #   back            iDrive BACK (while CarPlay is shown)
 #   knob_press      iDrive knob, pushed (while CarPlay is shown)
 #   tilt_up tilt_down tilt_left tilt_right
-#                   iDrive knob, pushed sideways (while CarPlay is shown; also: pan)
+#                   iDrive knob, pushed sideways (while CarPlay is shown; also: pan, split)
 #   mfl_voice       Steering-wheel voice / PTT button
 #   mfl_tel         Steering-wheel telephone button
 #   mfl_wheel_press Steering-wheel scroll wheel, short push (F-series)
@@ -40,6 +40,8 @@
 #   knob_left    One step of CarPlay's knob to the left
 #   knob_right   One step of CarPlay's knob to the right
 #   pan          Pan the map while held (tilt_* only)
+#   split        Beside the CIC's split screen: right = into it, left = back to CarPlay; else as pan
+#                (tilt_* only; the split screen shows beside CarPlay with split.on)
 #   cic_home     Leave CarPlay display to CIC Main Menu (keeps background audio)
 #   maps         Open CarPlay Maps
 #   now_playing  Open CarPlay Now Playing

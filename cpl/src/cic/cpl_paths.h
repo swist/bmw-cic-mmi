@@ -274,7 +274,9 @@
 #define CPL_MANUFACTURER "bmw-cic-carplay"
 
 /* Screen offered to the phone (read at each Connect, cicplay.c): always
- * 1280x480 with one 1280x480 view area (CPL_WIDE_WIDTH), the native L1 route.
+ * 1280x480 with one 1280x480 view area (CPL_WIDE_WIDTH), the native L1 route;
+ * with split.on a second one, CPL_SPLIT_WIDTH (or CPL_SPLIT_TXT) wide, for
+ * beside the CIC's split screen (cpl_split.cpp).
  * CPL_WIDTH / CPL_UI_WIDTH are only the video ring header's nominal size
  * (video_dsp.c) and the offer's starting values, which cicplay.c replaces.
  * Physical size: the 8.8" 8:3 panel, 209 x 78 mm (computed from the diagonal:
@@ -284,6 +286,9 @@
 #define CPL_HEIGHT 480
 #define CPL_UI_WIDTH 720
 #define CPL_WIDE_WIDTH 1280
+#define CPL_SPLIT_WIDTH 760 /* what the CIC's split screen leaves: the arc of its pane starts at 764 at the top */
+/* 760, 800 or 840 in place of CPL_SPLIT_WIDTH: wider runs under the pane's arc instead of leaving black beside it */
+#define CPL_SPLIT_TXT CPL_DIR "/split_width.txt"
 #define CPL_WIDE_MM_W 209
 #define CPL_WIDE_MM_H 78
 /* maxFPS offered to the phone. 10 leaves headroom for the DM642 decoder so the
@@ -310,9 +315,12 @@
 /* Louder speech (Settings' "Speech volume", or CPLSET on the stick): dB added to prompts and Siri, 0, 3, 6 or 9; without
  * the file 6. Calls get none: it would add to the echo. Read when a phrase starts (voice_gain.h). */
 #define CPL_VOICEGAIN_TXT CPL_DIR "/voicegain.txt"
+/* Switch: popups.on, and the CIC's split screen may stay open beside CarPlay (cpl_split.cpp). The installer then takes
+ * CPPlugin-split.xml. */
+#define CPL_SPLIT_ON CPL_DIR "/split.on"
 
 /* Native 1280x480 route, the only CarPlay video route: the phone is offered
- * 1280x480 (one 1280x480 view area, CPL_WIDE_MM_W x CPL_WIDE_MM_H), and the DSP writes YCbCr 4:2:2 into surfaces of our own on
+ * 1280x480 (a 1280x480 view area, CPL_WIDE_MM_W x CPL_WIDE_MM_H), and the DSP writes YCbCr 4:2:2 into surfaces of our own on
  * hardware layer L1 (gf 6), which converts to RGB itself. A Connect is refused
  * when the mailbox or BAR2 is missing; when L1 or the DSP fails the display
  * stops with a status, the capture bound back. While the picture is shown the
