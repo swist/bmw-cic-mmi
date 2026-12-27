@@ -171,6 +171,13 @@ static const struct cpl_tr kCplTr[] = {
     {CPL_MSG_WL_HAS_ADDRESS, "CarPlay wird gesucht...|À la recherche de CarPlay...|Cerco CarPlay...|Localizando CarPlay...|Zoeken naar CarPlay...|À procura do CarPlay...|Szukam CarPlay...|Поиск CarPlay...|正在查找CarPlay..."},
     {CPL_MSG_WL_NOT_STARTED, "CarPlay ist nicht gestartet|CarPlay ne s'est pas lancé|CarPlay non è partito|CarPlay no arrancó|CarPlay is niet gestart|O CarPlay não arrancou|CarPlay nie wystartował|Не удалось запустить CarPlay|CarPlay未启动"},
     {CPL_MSG_WL_ASKING, "CarPlay auf dem iPhone wird gestartet...|Lancement de CarPlay sur l'iPhone...|Avvio CarPlay sull'iPhone...|Abriendo CarPlay en el iPhone...|CarPlay op de iPhone wordt gestart...|A abrir o CarPlay no iPhone...|Uruchamiam CarPlay na iPhonie...|Запуск CarPlay на iPhone...|正在iPhone上启动CarPlay..."},
+    /* the "Picture" row in Settings and its page */
+    {CPL_MSG_PIC_TITLE, "Bild|Image|Immagine|Imagen|Beeld|Imagem|Obraz|Изображение|画面"},
+    {CPL_MSG_PIC_ROW, "Bild: |Image : |Immagine: |Imagen: |Beeld: |Imagem: |Obraz: |Изображение: |画面："},
+    {CPL_MSG_PIC_SHARP, "Scharf|Nette|Nitida|Nítida|Scherp|Nítida|Ostry|Чёткое|清晰"},
+    {CPL_MSG_PIC_BALANCED, "Ausgewogen|Équilibrée|Bilanciata|Equilibrada|Gebalanceerd|Equilibrada|Zrównoważony|Сбалансированное|均衡"},
+    {CPL_MSG_PIC_SMOOTH, "Flüssig|Fluide|Fluida|Fluida|Vloeiend|Fluida|Płynny|Плавное|流畅"},
+    {CPL_MSG_PIC_NEXT, "Gilt ab der nächsten Verbindung|Dès la prochaine connexion|Dalla prossima connessione|Desde la próxima conexión|Vanaf de volgende verbinding|A partir da próxima ligação|Od następnego połączenia|Со следующего подключения|下次连接时生效"},
     /* why a session ended */
     {CPL_MSG_RESULT_NO_DSP_ROUTE, "DSP-Route fehlt|Route DSP absente|Percorso DSP assente|Falta la ruta DSP|DSP-route ontbreekt|Falta a rota DSP|Nie ma trasy DSP|Отсутствует путь через DSP|无DSP路由"},
     {CPL_MSG_RESULT_WL_DONGLE, "WLAN-Adapter ausgefallen|Adaptateur Wi-Fi en panne|Adattatore Wi-Fi guasto|Adaptador Wi-Fi averiado|Wifi-adapter werkt niet|Adaptador Wi-Fi avariado|Awaria adaptera Wi-Fi|Сбой Wi-Fi-адаптера|Wi-Fi适配器故障"},

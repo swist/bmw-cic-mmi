@@ -38,6 +38,7 @@
 #include "rgbout.h"
 #include "pcim.h"
 #include "clkpub.h"
+#include "hup.h"
 #include "shim.h"
 #include "shim_image.h"
 
@@ -99,7 +100,7 @@ const uint8_t *rgbout_host_stage(uint32_t *bytes)
 #define HT_PER_MS 62500u           /* htime counts per ms (inferred, shim_image.h) */
 #define CACHE_PIECE 0x20000u       /* cache_wb_range covers at most 65535 words per call (shim.c) */
 
-/* host block words (+0x30 sent, +0x34 flags: not read, +0x38 third displayable buffer) */
+/* host block words (+0x30 sent, +0x34 flags: RGBOUT_HF_*, read by shim.c, +0x38 third displayable buffer) */
 enum { H_MAGIC, H_VERSION, H_CFG, H_ENABLE, H_FMT, H_W, H_H, H_STRIDE, H_BUF0, H_BUF1, H_ACK, H_SESSION, H_SENT,
        H_FLAGS, H_BUF2, H_WORDS };
 /* DSP block words, at mailbox + 0x40 (+0x4c same, +0x70 decoded, +0x74 skipped, +0x78 ycc, +0x7c dsp_ver) */
@@ -128,6 +129,7 @@ typedef struct conv {
     const yuvpack_xform_t *x;      /* the transform into BT.601, from the stream's colour and lim */
     uint32_t layout;               /* yuvpack layout (order | YUVPACK_SWAPC) */
     uint32_t ycc;                  /* the DSP block's ycc word for a picture converted so */
+    uint32_t st;                   /* the picture's width if it is widened to HUP_DST_W (RGBOUT_FMT_STRETCH, and it fits), else 0 */
 } conv_t;
 
 #ifdef _TMS320C6X
@@ -155,6 +157,7 @@ static struct {
     int stage_init;
     uint32_t newest, prev, stale[RGBOUT_STAGES][SW], geo_w, geo_ht;    /* prev: the frame that was the newest before */
     int geo_rot;               /* 1: geo_w x geo_ht holds 90-deg CCW rotated portrait frames */
+    uint32_t geo_st;           /* widened frames: from this width (conv_t st) */
     /* 4-row groups in which buffer k may differ from staging frame newest; the buffer of the newest output */
     uint32_t pend[RGBOUT_BUFS][QW];
     int have_out;
@@ -385,6 +388,7 @@ static int conv_setup(conv_t *c, uint32_t fmt, const yuvpack_stream_t *m)
     c->x = 0;
     c->layout = 0;
     c->ycc = 0;
+    c->st = 0;
     if (!RGBOUT_FMT_OK(fmt))
         return -1;
     c->x = yuvpack_xform(m->full != 0, m->bt709 != 0, (fmt & RGBOUT_FMT_LIM) != 0u, &fl);
@@ -393,6 +397,12 @@ static int conv_setup(conv_t *c, uint32_t fmt, const yuvpack_stream_t *m)
              ((R.vui_have ? R.vui_mc : 2u) & 0xffu) << RGBOUT_YCC_MC_SHIFT | (m->full ? RGBOUT_YCC_IN_FULL : 0u) |
              ((fl & YUVPACK_F_REMATRIX) ? RGBOUT_YCC_REMATRIX : 0u) | ((fl & YUVPACK_F_COMPRESS) ? RGBOUT_YCC_COMPRESS : 0u);
     return 0;
+}
+
+static void conv_stretch(conv_t *c, uint32_t sw)
+{
+    c->st = sw;
+    c->ycc |= RGBOUT_YCC_STRETCH;
 }
 
 void rgbout_vui(uint32_t matrix_coeffs)
@@ -577,6 +587,18 @@ static int host_ok(const uint32_t *h)
 {
     return h[H_MAGIC] == RGBOUT_HOST_MAGIC && h[H_VERSION] == RGBOUT_VERSION && h[H_SESSION] == R.session;
 }
+
+#ifdef _TMS320C6X
+uint32_t rgbout_host_flags(void)
+{
+    return R.have && host_ok(R.hb) && R.hb[H_ENABLE] ? R.hb[H_FLAGS] : 0u;
+}
+
+int rgbout_behind(void)
+{
+    return R.have && host_ok(R.hb) && R.hb[H_SENT] && (int32_t)(R.hb[H_SENT] - R.decoded) > 0;
+}
+#endif
 
 static void window_log(void)
 {
@@ -853,6 +875,37 @@ static void rot_fill_black(uint8_t *dst, uint32_t rb, uint32_t x0, uint32_t wc, 
     }
 }
 
+/* RGBOUT_FMT_STRETCH: rows (even) rows of the picture's columns [HUP_TILE_S(c->st) * k0, HUP_TILE_S(c->st) * k1) into output columns
+ * [HUP_TILE_D * k0, HUP_TILE_D * k1) of dst: tile by tile, two rows at a time, converted into tmp (HUP_TMP_BYTES, 8-byte
+ * aligned) and widened from there. sum: as yuvpack_rows_sum, or NULL (the tiles overlap: a sum is comparable only with
+ * those of the same tiles, RW.kl). */
+#define HUP_TMP_BYTES (2u * HUP_TMP_STRD)
+static void conv_wide(const uint8_t *y, const uint8_t *uv, uint32_t y_strd, uint32_t uv_strd, uint32_t k0, uint32_t k1,
+                      uint32_t rows, uint8_t *dst, uint32_t rb, const conv_t *c, uint32_t layout, uint8_t *tmp,
+                      uint32_t *sum)
+{
+    uint32_t r, k, x0, n, off;
+    for (r = 0; r < rows; r += 2u)
+        for (k = k0; k < k1; k++) {
+            const uint8_t *sy = y + r * y_strd, *suv = uv + (r / 2u) * uv_strd;
+            uint8_t *d = dst + r * rb + k * HUP_TILE_D * RGBOUT_BPP;
+            hup_span(c->st, k, &x0, &n, &off);
+            if (sum)
+                yuvpack_rows_sum(sy + x0, suv + x0, y_strd, uv_strd, n, 2u, tmp + off, HUP_TMP_STRD, c->x, layout, sum);
+            else
+                yuvpack_rows(sy + x0, suv + x0, y_strd, uv_strd, n, 2u, tmp + off, HUP_TMP_STRD, c->x, layout);
+            hup_tile(c->st, k, tmp, d);
+            hup_tile(c->st, k, tmp + HUP_TMP_STRD, d + rb);
+        }
+}
+
+#ifdef _TMS320C6X
+#pragma DATA_ALIGN(wide_tmp, 8)
+static uint8_t wide_tmp[HUP_TMP_BYTES];
+#else
+static uint8_t wide_tmp[HUP_TMP_BYTES] __attribute__((aligned(8)));
+#endif
+
 /* columns x0..x0+wc-1 of rows y..y+n-1 of a picture w wide into dst (rows of w * RGBOUT_BPP bytes, 8-byte
  * aligned; x0 a multiple of 4, so the columns' bytes are too) */
 static void conv_cols(const avcd_out_t *o, const conv_t *c, uint32_t w, uint32_t x0, uint32_t wc, uint32_t y,
@@ -877,6 +930,11 @@ static void conv_cols(const avcd_out_t *o, const conv_t *c, uint32_t w, uint32_t
                              d + x0 * RGBOUT_BPP, rb, c->x, c->layout | YUVPACK_SRC_L2);
             }
         }
+        return;
+    }
+    if (c->st) {                        /* (x0 and wc are whole tiles: refresh_qdma) */
+        conv_wide(o->src_y + y * o->src_y_strd, o->src_uv + (y / 2u) * o->src_uv_strd, o->src_y_strd, o->src_uv_strd,
+                  x0 / HUP_TILE_D, (x0 + wc) / HUP_TILE_D, n, dst, w * RGBOUT_BPP, c, c->layout, wide_tmp, NULL);
         return;
     }
     sy = o->src_y + y * o->src_y_strd + x0;
@@ -1170,7 +1228,7 @@ static int refresh_qdma(const avcd_out_t *o, const conv_t *c, uint32_t w, uint32
     uint32_t rb = w * RGBOUT_BPP, sb = RGBOUT_QDMA_ROWS * rb, y, y0, y1, yn, r, rn, k, seq, si, wk_y = 0, wk_n = 0;
     uint8_t *cb[2], *ob[2];
     int df, check = R.q_since_check >= RGBOUT_QDMA_CHECK_EVERY, rd_ok = !check, wr_ok = !check, bad = 0;
-    uint32_t wl = (w / 2u) & ~3u;                  /* the first half's columns (a multiple of 4: 8-byte aligned) */
+    uint32_t wl = c->st ? 2u * HUP_TILE_D : (w / 2u) & ~3u;    /* the first half's columns (a multiple of 4: 8-byte aligned) */
     cb[0] = scr;
     cb[1] = scr + sb;
     ob[0] = scr + 2u * sb + 8u;                     /* 8 bytes on: other L1D banks than cb (differ) */
@@ -1464,7 +1522,7 @@ static int rows_conv(const rgbout_rows_t *a, uint32_t n, uint32_t *sc)
     uint32_t k, seq = 0, t = 0;     /* t: the transfer outstanding: 0 none, 1 a write, 2 a read to compare */
     uint32_t lack = 0, plack = 0;   /* frame f lacked strip k (k - 1) */
     cb[0] = a->scr_main;
-    cb[1] = a->scr_main + sb;
+    cb[1] = a->scr_main + sb;               /* (widened: conv_wide's tmp behind it, rgbout_rows checked the room) */
     *(volatile uint32_t *)(io + IO_QDST) = 0u;      /* nothing of ours is outstanding here */
     R.q_used = 1;
     for (k = 0; k < ns; k++) {
@@ -1481,7 +1539,11 @@ static int rows_conv(const rgbout_rows_t *a, uint32_t n, uint32_t *sc)
             suv = a->uv_cur + ((r - a->n_top) / 2u) * a->stride;
         }
         h[0] = h[1] = h[2] = h[3] = 0u;
-        yuvpack_rows_sum(sy, suv, a->stride, a->stride, w, RGBOUT_QDMA_ROWS, b, rb, RW.cv.x, RW.cv.layout | YUVPACK_SRC_L2, h);
+        if (RW.cv.st)
+            conv_wide(sy, suv, a->stride, a->stride, 0u, HUP_TILES, RGBOUT_QDMA_ROWS, b, rb, &RW.cv,
+                      RW.cv.layout | YUVPACK_SRC_L2, a->scr_main + 2u * sb, h);
+        else
+            yuvpack_rows_sum(sy, suv, a->stride, a->stride, w, RGBOUT_QDMA_ROWS, b, rb, RW.cv.x, RW.cv.layout | YUVPACK_SRC_L2, h);
         v = (RW.valid[f][si >> 5] & bit) != 0u;
         lack = f != nw && (R.stale[f][si >> 5] & bit) != 0u;
         /* written for sure (nothing read): the frame holds frame newest's strip and the source is another; or it
@@ -1584,15 +1646,20 @@ void rgbout_rows(const rgbout_rows_t *a)
         /* only into frames set up for this size by a get-picture of this session and cfg, with QDMA, with L2 for two
          * strips and one read; not beside a conversion left open */
         if (!a->y_start && R.pcim_state > 0 && R.cfg_valid && R.fmt_buf && !R.qdma_off && !R.geo_rot && RW.w &&
-            RW.ht && !(RW.w & 7u) && a->width >= RW.w &&
+            RW.ht && !(RW.w & 7u) && (R.geo_st ? a->width == R.geo_st : a->width >= RW.w) &&
             !V.open &&
             a->io && a->io_bytes >= RGBOUT_IO_BYTES && a->scr_main && a->scr_ref &&
-            !(((uintptr_t)a->scr_main | (uintptr_t)a->scr_ref) & 7u) && a->main_bytes >= 2u * sb &&
+            !(((uintptr_t)a->scr_main | (uintptr_t)a->scr_ref) & 7u) &&
+            a->main_bytes >= 2u * sb + (R.geo_st ? HUP_TMP_BYTES : 0u) &&
             a->ref_bytes >= sb && !conv_setup(&RW.cv, R.fmt_buf, RW.m)) {
-            if (RW.kx != RW.cv.x || RW.kl != RW.cv.layout || RW.kw != RW.w) {
+            uint32_t kl;
+            if (R.geo_st)
+                conv_stretch(&RW.cv, R.geo_st);
+            kl = RW.cv.layout | RW.cv.st << 8;
+            if (RW.kx != RW.cv.x || RW.kl != kl || RW.kw != RW.w) {
                 memset(RW.valid, 0, sizeof(RW.valid));      /* other bytes for the same source: no sum holds */
                 RW.kx = RW.cv.x;
-                RW.kl = RW.cv.layout;
+                RW.kl = kl;
                 RW.kw = RW.w;
             }
             stage_begin();
@@ -1994,6 +2061,11 @@ int rgbout_picture(const avcd_out_t *o, uint8_t *io, uint32_t io_bytes, uint8_t 
         ht = (o->y_ht < h[H_H] ? o->y_ht : h[H_H]) & ~1u;
         if (w > YUVPACK_MAX_W)
             w = YUVPACK_MAX_W;
+        if ((cv.fmt & RGBOUT_FMT_STRETCH) && HUP_SRC_OK(o->y_wd & ~1u) && (o->y_ht & ~1u) == h[H_H] &&
+            h[H_W] == HUP_DST_W) {
+            conv_stretch(&cv, o->y_wd & ~1u);
+            w = HUP_DST_W;
+        }
     }
     stride = h[H_STRIDE];
     row_bytes = w * RGBOUT_BPP;
@@ -2009,7 +2081,7 @@ int rgbout_picture(const avcd_out_t *o, uint8_t *io, uint32_t io_bytes, uint8_t 
     }
 
     if (RW.live && (rot || w != RW.w || ht != RW.ht || R.cfg_seq != RW.cfg || cv.fmt != RW.cv.fmt || cv.x != RW.cv.x ||
-                    cv.layout != RW.cv.layout || cv.fmt != R.fmt_buf || w != R.geo_w || ht != R.geo_ht ||
+                    cv.layout != RW.cv.layout || cv.st != RW.cv.st || cv.fmt != R.fmt_buf || w != R.geo_w || ht != R.geo_ht ||
                     rot != R.geo_rot))
         rows_drop();                    /* converted for another size, format, rotation or cfg */
     rows = RW.live && V.open;
@@ -2018,7 +2090,7 @@ int rgbout_picture(const avcd_out_t *o, uint8_t *io, uint32_t io_bytes, uint8_t 
         all_dirty();
         R.fmt_buf = cv.fmt;
     }
-    if (w != R.geo_w || ht != R.geo_ht || rot != R.geo_rot) {
+    if (w != R.geo_w || ht != R.geo_ht || rot != R.geo_rot || cv.st != R.geo_st) {
         /* another picture size or orientation: the staging frames' rows lie elsewhere, so nothing in the other frames
          * or in the buffers counts as known (the newest frame is compared byte for byte as it is), and a picture that
          * waits is given up. A job that runs keeps its frame: the conversion below goes into another one. */
@@ -2029,6 +2101,7 @@ int rgbout_picture(const avcd_out_t *o, uint8_t *io, uint32_t io_bytes, uint8_t 
         R.geo_w = w;
         R.geo_ht = ht;
         R.geo_rot = rot;
+        R.geo_st = cv.st;
         for (i = 0; i < RGBOUT_STAGES; i++)
             if (i != R.newest)
                 memset(R.stale[i], 0xff, sizeof(R.stale[0]));

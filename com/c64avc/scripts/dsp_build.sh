@@ -56,7 +56,7 @@ SRCS=("$ROOT/src/c64avc_tables.c" "$ROOT/src/c64avc_bitstream.c" "$ROOT/src/c64a
       "$ROOT/src/c64avc_mc.c" "$ROOT/src/c64avc_itrans.c" "$ROOT/src/c64avc_deblk.c"
       "$ROOT/src/c64avc_dec.c"
       "$ROOT/shim/avc_pool.c" "$ROOT/shim/avcd_c64avc.c"
-      "$ROOT/shim/c64x/hscale.c" "$ROOT/shim/c64x/yuvpack.c" "$ROOT/shim/c64x/libc_min.c"
+      "$ROOT/shim/c64x/hscale.c" "$ROOT/shim/c64x/yuvpack.c" "$ROOT/shim/c64x/hup.c" "$ROOT/shim/c64x/libc_min.c"
       "$ROOT/shim/shim.c" "$ROOT/shim/rgbout.c" "$ROOT/shim/pcim.c" "$ROOT/shim/clkpub.c"
       "$ROOT/shim/blob/blob_init.c" "$ROOT/shim/blob/header.c")
 # the hand-written C64x assembly (and any linear assembly / C next to it)

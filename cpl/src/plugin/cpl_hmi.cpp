@@ -746,6 +746,7 @@ static void visible_event(int vis) {
 #include "ptt_stock.h"
 #include "mfl_roller.h"
 #include "dark_mode.h"
+#include "cpl_plan.h"
 #include "tui_key_scan.h"
 #include "cpl_buttons.h"
 #include "hsct_resolve.h"
@@ -6391,24 +6392,29 @@ static int ao_set(int on) {
     clog("Auto-open off");
     return 1;
 }
-/* ---------------- Settings button and its page (CPPlugin.xml 90..94, 520..534, 550..573, 600..609) ---------------- */
+/* ---------------- Settings button and its page (CPPlugin.xml 90..94, 520..534, 550..573, 600..609, 612; Picture 680..702) ---------------- */
 /* Main page: Settings (action 520) opens page 600 with its actionEvent (triggerEvent, as page 410 is): Logging (521)
  * and Auto-open (522), one press on or off, Radio with CarPlay (531, keeppic.on) and CIC messages (526, popups.on), the same, Wi-Fi codecs (527, "Wi-Fi
  * codecs: <the set>"), which opens the page with a checkbox for each (528..530), Speech volume (534, "Speech volume:
  * +6 dB"), each press the next step, Dark mode (525,
- * "Dark mode: <choice>"), which opens the "Dark mode" page, and a note that is only there when a change could not be
+ * "Dark mode: <choice>"), which opens the "Dark mode" page, Picture (686, "Picture: <choice>"), which opens the "Picture"
+ * page, and a note that is only there when a change could not be
  * saved. The rows that are on or off are BMW's checkboxes: model is a raBoolModel, the tick, textModel the text.
  * HmiMain does not move the tick on a press, it only shows the model, so the tick is what this code last sent: how the
  * setting really is. The page's title is its hmiState's textModel; its text= is the English one. Runs on the HMI thread
  * (CPPlugin.so's onSetting). */
 enum {
-    SET_ACTIONS = 11,                                                          /* 520..522, 525..531 (CPPlugin.so's 3..9), 534 (10) */
+    SET_PIC = 11, SET_PIC_FIRST = 12, SET_PIC_SHOW = SET_PIC_FIRST + CPL_PICS, /* 686, 687..689, the "Picture" page is shown */
+    SET_ACTIONS = SET_PIC_SHOW + 1,                                            /* 520..522, 525..531 (CPPlugin.so's 3..9), 534 (10), then those */
+    PIC_M_ROW = 692, PIC_M_TEXT = 693, PIC_M_LINE = 696, PIC_M_TITLE = 697, PIC_T_FIRST = 700,
+    PIC_EV_PAGE = 691,                                                         /* actionEvent 691 -> hmiAction 690 -> page 680 */
     SET_M_TITLE = 550, SET_M_LOGS = 551, SET_M_AUTO = 552, SET_M_NOTE = 553, SET_M_DARK = 554,
     SET_M_POPUPS = 555, SET_M_RADIO = 571, SET_M_CODECS = 556, SET_M_CODEC = 557, SET_M_CODEC_NOTE = 570, SET_M_SPEECH = 573,   /* texts; 557..559 */
     SET_T_LOGS = 560, SET_T_AUTO = 561, SET_T_POPUPS = 566, SET_T_RADIO = 572, SET_T_CODEC = 567,   /* ticks; 567..569 */
     SET_EV_CODECS = 532,                                                       /* -> hmiAction 533 -> page 90 */
     SET_EV_PAGE = 524                                                          /* actionEvent 524 -> hmiAction 523 -> page 600 */
 };
+static const char* const kPicText[CPL_PICS] = {CPL_MSG_PIC_SHARP, CPL_MSG_PIC_BALANCED, CPL_MSG_PIC_SMOOTH};
 static volatile int g_set_auto = 0;      /* auto-open's tick */
 static volatile int g_set_codecs = CPL_CODEC_AAC | CPL_CODEC_LPCM;   /* the set music is offered in over Wi-Fi */
 static volatile int g_set_failed = 0;    /* the last change could not be saved */
@@ -6466,6 +6472,9 @@ static void set_send(void* app) {
     n = tr_append(b, 0, sizeof b, CPL_MSG_DARK_ROW);
     b[tr_append(b, n, sizeof b, kDarkText[g_dark_mode])] = 0;
     ui(app, SET_M_DARK, b);
+    n = tr_append(b, 0, sizeof b, CPL_MSG_PIC_ROW);
+    b[tr_append(b, n, sizeof b, kPicText[cpl_picture_file()])] = 0;
+    ui(app, PIC_M_ROW, b);
     b[g_set_failed ? cpl_set_put(b, 0, sizeof b, CPL_S_NOT_SAVED, g_lang) : put_cap(b, 0, sizeof b, " ")] = 0;
     ui(app, SET_M_NOTE, b);
 }
@@ -6552,6 +6561,29 @@ static void hmi_on_dark(void* app, int what) {
     dark_page(app);
     if (g_set_shown) set_show(app);   /* Settings' Dark mode row */
 }
+/* ---- "Picture" page, opened by Settings' Picture row: made as the "Dark mode" page is. The mode is taken when a session
+ * starts (cpl_plan.c), so the line says that; or that the last choice could not be saved. HMI thread. ---- */
+static int g_pic_failed = 0;
+static void pic_page(void* app) {
+    char b[96];
+    int now = cpl_picture_file();
+    b[tr_append(b, 0, sizeof b, CPL_MSG_PIC_TITLE)] = 0;
+    ui(app, PIC_M_TITLE, b);
+    for (int m = 0; m < CPL_PICS; ++m) {
+        unsigned n = set_tick(app, PIC_T_FIRST + m, m == now, b, sizeof b);
+        b[tr_append(b, n, sizeof b, kPicText[m])] = 0;
+        ui(app, PIC_M_TEXT + m, b);
+    }
+    b[g_pic_failed ? cpl_set_put(b, 0, sizeof b, CPL_S_NOT_SAVED, g_lang) : tr_append(b, 0, sizeof b, CPL_MSG_PIC_NEXT)] = 0;
+    ui(app, PIC_M_LINE, b);
+}
+static void pic_choose(void* app, int m) {
+    g_pic_failed = !cpl_picture_save(m);
+    clog_val("picture mode chosen, from the next Connect (0 sharp, 1 balanced, 2 smooth)", m);
+    if (g_pic_failed) clog("picture mode: could not be saved");
+    pic_page(app);
+    set_show(app);                /* Settings' Picture row */
+}
 /* CIC messages: popups.on made or removed. It is read each time CarPlay's picture is shown, which it is not while the
  * Settings page is, so a session that is running follows when CarPlay is back on screen. 1 ok, 0 it stays as it is. */
 static int popups_set(int on) {
@@ -6572,7 +6604,7 @@ static int speech_next() {
     clog_val("Speech volume, dB added to prompts and Siri", db);
     return 1;
 }
-/* CPPlugin.so's onSetting: i 0..2 = action - 520, 3..9 = actions 525..531, 10 = 534. Returns 1 when CPPlugin.so is to
+/* CPPlugin.so's onSetting: i 0..2 = action - 520, 3..9 = actions 525..531, 10 = 534, 11.. = SET_PIC*. Returns 1 when CPPlugin.so is to
  * switch logging (its file and flag). */
 static int set_action(void* app, int i) {
     if (i == 0) {
@@ -6583,6 +6615,7 @@ static int set_action(void* app, int i) {
         host_trigger(app, SET_EV_PAGE);
         return 0;
     }
+    if (i == SET_PIC_SHOW) { pic_page(app); return 0; }
     if (!g_set_shown) return 0;   /* a row of a page CPPlugin's 520 never filled in */
     if (i == 1) return 1;         /* then hmi_on_logs */
     if (i == 3) {                 /* Dark mode: its page */
@@ -6613,6 +6646,13 @@ static int set_action(void* app, int i) {
         set_show(app);
         return 0;
     }
+    if (i == SET_PIC) {           /* Picture: its page */
+        g_pic_failed = 0;
+        pic_page(app);
+        host_trigger(app, PIC_EV_PAGE);
+        return 0;
+    }
+    if (i >= SET_PIC_FIRST) { pic_choose(app, i - SET_PIC_FIRST); return 0; }
     if (i == 4) {                 /* CIC messages */
         g_set_failed = !popups_set(!file_exists(CPL_POPUPS_ON));
         if (g_set_failed) clog("settings: popups.on NOT written");
@@ -6973,8 +7013,8 @@ extern "C" void cicplay_hmi_status(void* app, const char* en) {
     else status_remember(en);
 }
 
-/* The Settings button and its rows (CPPlugin.so's onSetting, HMI thread): i = action id - 520, 3..9 for 525..531.
- * Returns 1 when CPPlugin.so is to switch logging on or off itself (it owns logs.on and its own flag). */
+/* The Settings button and its rows (CPPlugin.so's onSetting, HMI thread): i = action id - 520, 3..9 for 525..531, 10 for 534,
+ * 11..14 for 686..689, 15 when the "Picture" page is shown. Returns 1 when CPPlugin.so is to switch logging on or off itself (it owns logs.on and its own flag). */
 extern "C" int cicplay_hmi_settings(void* app, int i) {
     return app && i >= 0 && i < SET_ACTIONS ? set_action(app, i) : 0;
 }

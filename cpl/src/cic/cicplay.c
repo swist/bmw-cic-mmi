@@ -61,6 +61,7 @@
 #include "cpl_messages.h"
 #include "cpl_paths.h"
 #include "cpl_wifi_codecs.h"
+#include "cpl_plan.h"
 #include "../plugin/dark_mode.h"
 #include "dsp_hooks.h"
 #include "file_writer.h"
@@ -68,6 +69,7 @@
 #include "input_latency.h"
 #include "cpl_name.h"
 #include "cpl_oem_icon.h"
+#include "l1_layer.h"
 #include "iap2/iap2.h"
 #include "cpl_meta_iap2.h"
 #include "nav_align.h"
@@ -397,6 +399,7 @@ static void media_apply(struct session *s)
     if (want) {
         LOGI(TAG, "video route ours: DSP output on");
         pthread_mutex_lock(&g_video_lock);
+        l1_set_mirror(g_mirror_live);
         s->video = video_open(NULL, NULL);
         if (!s->video)
             LOGE(TAG, "video backend did not open");
@@ -833,6 +836,7 @@ static void on_mirror_stream(void *user, int on)
     gop_clear();
     if (s->video) {
         video_close(s->video);
+        l1_set_mirror(on);
         s->video = video_open(NULL, NULL);
         if (!s->video)
             LOGE(TAG, "[cicplay.mirror.video] the video backend did not open again: no picture until the route "
@@ -992,9 +996,9 @@ static int mirror_start(struct session *s, const struct airplay_config *ac, stru
     mc.listen_address = ac->listen_address;
     /* Offer a square 1040x1040 box (above iOS's 720p floor) so 19.5:9 phones fit to 1040x480 in landscape
      * and 480x1040 in portrait (which the DSP rotates 90 deg CCW to 1040x480), filling full 480px height. */
-    mc.width_px = ac->width_px >= 1040 ? 1040 : ac->width_px;
+    mc.width_px = 1040;                  /* the same in every picture mode */
     mc.height_px = 1040;
-    mc.max_fps = ac->max_fps;
+    mc.max_fps = cpl_plan()->fps ? CPL_PIC_TVO_FPS : ac->max_fps;
     g_mirror_live = 0;
     g_mirror_ready = 0;
     g_mirror = ap_mirror_start(&mc, &mcb, s);
@@ -2059,6 +2063,7 @@ static void *worker(void *arg)
     g_route_on = 0;
     video_dsp_set_key_frame_request(on_key_frame_request, NULL);
 
+    const struct cpl_picture *plan = cpl_plan();
     struct airplay_config ac;
     memset(&ac, 0, sizeof(ac));
     ac.name = car_name();
@@ -2079,7 +2084,12 @@ static void *worker(void *arg)
             g_night = -1;          /* what an earlier session was told is not for this one */
         LOGI(TAG, "dark mode: %s", ac.automatic_look ? "on" : "never");
     }
-    {
+    LOGI(TAG, "picture mode: %s, %dx%d%s%s", plan->name, plan->w, plan->h, plan->stretch ? ", stretched" : "",
+         plan->tvofree ? ", tvofree" : "");
+    if (plan->fps) {
+        ac.max_fps = plan->fps;
+        LOGI(TAG, "maxFPS offered: %d (the picture mode's)", ac.max_fps);
+    } else {
         FILE *f = fopen(CPL_FPS_TXT, "r");
         int v = 0;
         if (f) {
@@ -2107,11 +2117,14 @@ static void *worker(void *arg)
         status(CPL_MSG_NO_DSP_ROUTE);
         goto out;
     }
+    /* The picture mode's size, one view area. The physical size stays the panel's, so the phone lays out for that. Before
+     * the plugin may set up the route (g_rgb_offered). */
+    ac.width_px = ac.view_areas[0].width = plan->w;
+    ac.height_px = ac.view_areas[0].height = plan->h;
+    l1_quad_offer((unsigned)plan->w, (unsigned)plan->h, (unsigned)ac.max_fps, plan->stretch);
+    cpr_set_tvofree(plan->tvofree);
     g_rgb_offered = 1;
     cpr_set_stream_on(g_rgb_offered);
-    /* The phone lays out for the 1280x480 panel. */
-    ac.width_px = CPL_WIDE_WIDTH;
-    ac.view_areas[0].width = CPL_WIDE_WIDTH;
     ac.width_mm = CPL_WIDE_MM_W;
     ac.height_mm = CPL_WIDE_MM_H;
     LOGI(TAG, "display offered %dx%d (native, L1), view area %dx%d, %dx%d mm", ac.width_px, ac.height_px,
@@ -2587,6 +2600,7 @@ int cicplay_start(void)
     pthread_mutex_unlock(&g_ui_lock);
     if (busy)
         return 1;
+    cpl_plan_take();                     /* not in the worker: the plugin may ask for the display as soon as this returns */
     g_stop = 0;
     g_closed = 0;
     g_recall_off = 0;

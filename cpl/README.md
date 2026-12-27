@@ -122,12 +122,28 @@ touches; if it cannot be written, the mark stays on the choice before.
 
 "With lights on" and "At night" need the car's signals. The line under the choices shows what the car says now.
 
+## Picture
+
+**Apple CarPlay > Settings > Picture** trades sharpness for a smoother picture. The two smaller ones are stretched to the
+full screen. A choice is taken at the next Connect and kept in `/mnt/hbdebug/cpl/picture.txt` (`sharp`, `balanced` or
+`smooth`), which the installer never changes; if it cannot be saved the line under the choices says "Not saved".
+
+| Choice | From the iPhone | Pictures a second offered |
+| --- | --- | --- |
+| Sharp (default) | 1280x480 | `maxfps.txt`, else 10 |
+| Balanced | 800x320 | 30 with the DSP image of 2,363,004 bytes, else 25 |
+| Smooth | 720x240 | as Balanced |
+
+If the stretch cannot be had, the picture is shown small, in the middle. If the graphics chip hangs, the screen can stay as it
+is until the CIC restarts; the stretch then stays off for that start (`stretch.hang` in `/mnt/hbdebug/cpl`). Host test:
+`python3 cpl/tools/test_picture_modes.py`.
+
 ## Settings on the CIC (Settings button)
 
 The CarPlay page has four buttons, Connect, Disconnect, Phones and **Settings**, then a blank line and the status line
 ("Waiting" while there is nothing else to say). Settings opens a page with four rows, each with BMW's own checkbox, the
-**Speech volume** row (see [below](#speech-volume)), and the **Wi-Fi codecs** and **Dark mode** rows, which open a page (see [the codecs](#wi-fi-codecs-lossless-music-over-wi-fi) and
-[Dark mode](#dark-mode)): pushing a checkbox row switches it on or off, and the page stays
+**Speech volume** row (see [below](#speech-volume)), and the **Wi-Fi codecs**, **Dark mode** and **Picture** rows, which open a page (see [the codecs](#wi-fi-codecs-lossless-music-over-wi-fi),
+[Dark mode](#dark-mode) and [Picture](#picture)): pushing a checkbox row switches it on or off, and the page stays
 open. Back goes to the CarPlay page:
 
 | Row | File in `/mnt/hbdebug/cpl` | Takes effect |

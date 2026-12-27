@@ -43,9 +43,16 @@
 #define CPR_FMT_ORDER(o) (((uint32_t)(o) & 3u) << 8)
 #define CPR_FMT_SWAPC    0x400u
 #define CPR_FMT_LIM      0x1000u
+/* The stretch (l1_quad.h): the DSP writes a picture 720 or 800 wide and exactly height high 1280 wide, and says so in its ycc
+ * word (CPR_YCC_STRETCH); any other picture as without the bit. Order 0 only. */
+#define CPR_FMT_STRETCH  0x2000u
+/* Host block +0x34 (CPR_H_FLAGS): the picture mode's tvofree (common/cpl_picture.h; the DSP's
+ * RGBOUT_HF_TVOFREE). */
+#define CPR_HF_TVOFREE   0x1000u
 /* DSP block +0x78 (CPR_D_YCC), the YCbCr parameters of the picture of done_seq: */
 #define CPR_YCC_VALID    0x80000000u
 #define CPR_YCC_FULL     0x1u            /* output samples full range (else limited) */
+#define CPR_YCC_STRETCH  0x2u            /* widened to 1280 (CPR_FMT_STRETCH) */
 #define CPR_YCC_MC(w)    (((w) >> 8) & 0xffu)   /* the stream's matrix_coefficients (2 when absent) */
 #define CPR_YCC_SFULL    0x10000u        /* the stream's video_full_range_flag */
 #define CPR_YCC_REMAT    0x20000u        /* re-matrixed BT.709 -> BT.601 */
@@ -65,7 +72,7 @@ enum {
      * per frame record (cpr_frame_sent); the DSP reads the block twice until both reads
      * agree, and skips the output while sent - decoded >= 2. */
     CPR_H_SENT,
-    /* +0x34: DSP flags, always 0 (the DSP does not read them). */
+    /* +0x34: DSP flags (CPR_HF_*), written at each session's start; 0 in the default picture mode. */
     CPR_H_FLAGS,
     /* +0x38: buf_bus[2]. At a configuration it is the buffer on the layer (the front,
      * if any): the DSP reaches it third, which needs an ack beyond the configuration's. */
@@ -143,6 +150,8 @@ uint32_t cpr_mailbox_bus(void);
 /* Worker: whether this Connect offered the RGB route (video_dsp.c sends the SEI only then). */
 void cpr_set_stream_on(int on);
 int cpr_stream_on(void);
+/* Worker, at each Connect: whether the sessions from here on set CPR_HF_TVOFREE. */
+void cpr_set_tvofree(int on);
 
 /* video_open (a new /cpl_live stream): a new session id (never 0, never the last one),
  * written to the host block's session word. Returns it, or 0 when the route is off. */

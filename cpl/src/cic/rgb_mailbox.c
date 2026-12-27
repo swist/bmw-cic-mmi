@@ -33,6 +33,7 @@ static uint32_t g_phys;
 static struct cpr_bar g_bar;
 static struct cpr_bar g_bar3;            /* Carmine's registers (l1_layer.c sets L1M.L1C through them) */
 static int g_alloc_tried, g_bar_tried, g_stream_on;
+static volatile int g_tvofree;            /* cpr_set_tvofree */
 static uint32_t g_session, g_last_session;
 static unsigned g_session_gen;
 /* Host block's sent word of g_session (cpr_frame_sent): counting once the session's first
@@ -290,6 +291,8 @@ void cpr_set_stream_on(int on)
     pthread_mutex_unlock(&g_lock);
 }
 
+void cpr_set_tvofree(int on) { g_tvofree = on; }
+
 int cpr_stream_on(void)
 {
     int r;
@@ -323,7 +326,7 @@ static void clock_control(uint32_t s)
 uint32_t cpr_session_begin(void)
 {
     struct timespec t;
-    uint32_t s;
+    uint32_t s, flags;
     pthread_mutex_lock(&g_lock);
     if (!g_stream_on || !g_mb) {
         if (g_mb && g_clock_on)
@@ -362,12 +365,15 @@ uint32_t cpr_session_begin(void)
     g_sent = g_drop = g_drop_lo = 0;
     g_sent_on = 0;
     g_mb[CPR_H_SENT] = 0;
-    g_mb[CPR_H_FLAGS] = 0;
+    g_mb[CPR_H_FLAGS] = flags = g_tvofree ? CPR_HF_TVOFREE : 0;
     g_mb[CPR_H_SESSION] = s;
     clock_control(s);
     pthread_mutex_unlock(&g_lock);
     LOGI(TAG, "stream session 0x%08X (mailbox bus 0x%08X); DSP clock block control on, period %u ms",
          (unsigned)s, (unsigned)g_phys, (unsigned)CPC_PERIOD_MS);
+    if (flags)
+        LOGI(TAG, "tvofree: host flags 0x%x: the DSP withholds pictures from tvo while it has enough (its avc: vw lines)",
+             (unsigned)flags);
     return s;
 }
 

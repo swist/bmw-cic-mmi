@@ -104,6 +104,9 @@ enum { L1ST_OFF = 0, L1ST_READY = 1, L1ST_TAKEN = 2, L1ST_BLOCKED = 3, L1ST_PAUS
 int l1_setup(struct l1_surface s[L1_NSURF], const char **code);
 /* HMI thread, once the DSP is idle after a stop (hands back first if needed). */
 void l1_surfaces_free(void);
+/* The route starts with the surfaces of the last display: what of l1_setup() depends on the session's picture mode, and a
+ * stretch that was given up is tried again. */
+void l1_restart(void);
 /* The host block's fmt word for this route (0x10 | order << 8 | swapc << 10 | lim << 12): order L1_ORDER, no
  * swap, lim always set (BT.601 limited output), so fmt 0x1010. Order 0 (bytes Cb Y0 Cr Y1, Carmine manual §7.3.4)
  * gives true colours on both CarPlay and the reversing camera because gf_layer_set_surfaces is never called and
@@ -158,13 +161,31 @@ void l1_auto_back(const char *why);
 void l1_thread_connect(void);
 /* Plugin, right after a show list of its own on display 0. */
 void l1_assert(const char *why);
-/* Screen thread, when the phone's SPS gives a new picture width. The DSP writes a picture narrower than L1_W at
+/* Screen thread, when the phone's SPS gives a new picture size. The DSP writes a picture narrower than L1_W at
  * column 0 of the 1280x480 surfaces and never clears the columns to its right, so L1's window (L1WP / L1WS) is cut to
  * the picture's width and centred; the screen beside it stays black. 0 or L1_W (CarPlay) is the full screen, exactly
  * as before. The window is not written here: l1_flip writes it with each picture's surface, in the same register
  * update, from the width the DSP reports with that picture (CPR_YCC_W). This width stands in only when the DSP does
- * not report one. Takes no lock and never waits. */
-void l1_set_width(unsigned w);
+ * not report one. Takes no lock and never waits.
+ * The height h counts only in a stretched picture mode: for the stretch (l1_quad.h), and, for a picture shown
+ * unstretched all the same, to cut the window to its rows. 0, 0: not known. */
+void l1_set_size(unsigned w, unsigned h);
+/* Before the stream is opened: 1 for screen mirroring's, whose picture has the phone's shape and is never stretched. No
+ * lock either. */
+void l1_set_mirror(int on);
+/* Where the DSP is to write the pictures. commit (rgb_route.c configure(), the DSP idle and the flip thread paused): this
+ * is what it does from the next flip on. */
+struct l1_layout {
+    unsigned quad;                  /* > 0: 1280 x this into l1_quad.h's source surfaces, 0: as they are into L1's */
+};
+void l1_layout(struct l1_layout *l, int commit);
+/* cicplay's worker, at each Connect, before the phone or the plugin hears of the display: its size and maxFPS as offered,
+ * and whether its picture is to be stretched. Then that gets ready now and not when the picture comes (l1_quad_early). */
+void l1_quad_offer(unsigned w, unsigned h, unsigned fps, int stretch);
+/* 1: at most 30 pictures/s are offered: each stretched one stays for two vsyncs (rgb_route.c quad_pace). */
+int l1_quad_paced(void);
+/* 1: the picture to come is to be stretched, and that is not ready yet. */
+int l1_quad_pending(void);
 /* HmiMain's show lists on display 0 so far (through the hook; not the plugin's own, by dlsym, nor those
  * answered with ours after l1_take). The
  * plugin re-shows its list only when this count changes, since blindly re-showing blanks L1 each time. */
@@ -178,7 +199,8 @@ void l1_keep_list(int cid);
  * word (with CPR_YCC_W, the picture's width: L1's window, written in the same update as the surface). 0: done, and
  * the surface that was on screen before is off it (applied at a vsync, or L1 is not on screen): the DSP may be told
  * so (ack). L1_FLIP_LATE: written, but the hardware did not apply it (no vsync in the RUF wait):
- * the old front may still be scanned out, so no ack; called again at the next poll. L1_FLIP_TAKE_FAILED: the take
+ * the old front may still be scanned out, so no ack; called again at the next poll. idx L1_NSURF + i: l1_quad.h's
+ * destination i. L1_FLIP_TAKE_FAILED: the take
  * after a stall failed. Else gf_layer_update's rc (positive; 22 for an idx that is no surface). */
 #define L1_FLIP_TAKE_FAILED (-2)
 #define L1_FLIP_LATE (-3)

@@ -27,7 +27,8 @@
  *    write L1DA, L1DA2, L1M_OURS and DCM2 = 3 directly via BAR3 before vsync latches.
  *  - Register flips: after the take, a picture is flipped by L1DA, L1DA2, L1M_OURS and RUF alone, the VRAM offsets
  *    computed at surface_check() and verified once applied; the timer only checks the registers; the driver is called
- *    again only when L1 is no longer ours (disabled, capture mode) or for HmiMain's and our own lists. */
+ *    again only when L1 is no longer ours (disabled, capture mode) or for HmiMain's and our own lists.
+ *  - The stretch of a picture smaller than the panel: l1_quad.h. Here only its surfaces are flipped to. */
 #include <dlfcn.h>
 #include <errno.h>
 #include <pthread.h>
@@ -45,6 +46,7 @@
 #include "cp_log.h"
 #include "cpl_paths.h"
 #include "l1_layer.h"
+#include "l1_quad.h"
 #include "rgb_mailbox.h"
 
 #undef TAG
@@ -107,7 +109,7 @@ static struct {
     gf_handle dev, disp, layer, vcap;
     int objs;                        /* dev, display, layer, vcap made */
     const char *objs_fail;
-    struct l1_surface s[L1_NSURF];
+    struct l1_surface s[L1_NSURF + L1Q_NDST];   /* the last ones are l1_quad.c's: only the handle, set by l1_flip */
     int nsurf, zone;
     /* hook */
     int hook;                        /* 1 installed, -1 failed for good, 0 not tried */
@@ -156,14 +158,22 @@ static struct {
     /* register flips: L1's VRAM address per surface, verified at take */
     int regflip, regflip_logged, ruf_logged;
     int learn_left, learn_logged, applied_logged;   /* addresses computed, checked after a driver update */
-    uint32_t da[L1_NSURF];
-    /* L1's window: the width of the picture in the front surface, centred. l1_flip sets it with the surface it
+    uint32_t da[L1_NSURF + L1Q_NDST];
+    /* L1's window: the size of the picture in the front surface, centred. l1_flip sets it with the surface it
      * flips to, so l1c_locked and regs_put_locked write both in the same register update (one vsync). 0 / 0 is the
      * full screen (0 / 479 << 16 | 1280, the driver's own values for our 1279x479 viewports). */
     uint32_t win_wp, win_ws;
-    /* The stream's width from its SPS (l1_set_width, screen thread, one aligned store, no lock): used for the
-     * window only when the DSP does not report its pictures' width (CPR_YCC_W 0: a DSP build without it). */
-    volatile unsigned sps_w;
+    /* The stream's size from its SPS (l1_set_size, screen thread, one aligned store, no lock), width << 16 | height.
+     * The width is used for the window only when the DSP does not report its pictures' width (CPR_YCC_W 0: a DSP build
+     * without it); the height only in a stretched picture mode. */
+    volatile uint32_t sps_wh;
+    volatile int mirror;             /* the stream is screen mirroring's (l1_set_mirror): not stretched */
+    int offer_quad;                  /* the picture mode of the last Connect is a stretched one */
+    int quad;                        /* this display's */
+    unsigned quad_h;                 /* what the DSP was last configured for (l1_layout) */
+    uint32_t offer_wh;               /* the size offered to the phone: w << 16 | h, 0 not known */
+    volatile unsigned offer_fps;     /* and the rate */
+    unsigned quad_exp;               /* the height expected at the set-up, 0 not known */
     int ruf_late;                    /* the last RUF wait ended without the hardware applying the registers */
     unsigned long rflips, rflip_gf, reg_fixes, ruf_timeouts, stats_rflips, late_flips;
     double ruf_max_ms;
@@ -354,14 +364,16 @@ static int l1_ours_locked(void);
 static int regs_put_locked(int why);
 
 /* L1WS: height - 1 in bits 31-16, width in bits 15-0; L1WP: y in bits 31-16, x in bits 15-0 (even). A width of 0 or
- * over L1_W is the full screen. */
+ * over L1_W, a height of 0 or over L1_H are the full screen's. */
 #define L1_WS_FULL (((uint32_t)(L1_H - 1) << 16) | (uint32_t)L1_W)
-static void window_calc(unsigned w, uint32_t *wp, uint32_t *ws)
+static void window_calc(unsigned w, unsigned h, uint32_t *wp, uint32_t *ws)
 {
     if (w == 0 || w > L1_W)
         w = L1_W;
-    *ws = ((uint32_t)(L1_H - 1) << 16) | (uint32_t)w;
-    *wp = (uint32_t)((L1_W - w) / 2) & ~1u;
+    if (h == 0 || h > L1_H)
+        h = L1_H;
+    *ws = ((uint32_t)(h - 1) << 16) | (uint32_t)w;
+    *wp = ((uint32_t)((L1_H - h) / 2) << 16) | ((uint32_t)((L1_W - w) / 2) & ~1u);
 }
 
 /* The window as l1c_locked and regs_put_locked write it: the front surface's picture's (l1_flip), the full screen
@@ -375,6 +387,36 @@ static void window_get_locked(uint32_t *wp, uint32_t *ws)
     }
     *wp = L1S.win_wp;
     *ws = L1S.win_ws;
+}
+
+/* ---------------- the stretch: l1_quad.h (g_l1m held) ---------------- */
+/* A picture of w x h (the lowest bits do not count, nor what is above 16) is one that l1_quad.h stretches. */
+static int quad_fits(unsigned w, unsigned h)
+{
+    unsigned q = l1_quad_width(h & 0xfffeu);
+    return q && (w & 0xfffeu) == q;
+}
+
+/* The height of the pictures to come if they are of a size that l1_quad.h takes, as the stream or the size offered to the
+ * phone says; 0: not known, or of another size. */
+static unsigned quad_expect(void)
+{
+    uint32_t wh = L1S.sps_wh ? L1S.sps_wh : L1S.offer_wh;
+    return quad_fits(wh >> 16, wh) ? wh & 0xfffeu : 0;
+}
+
+/* Set-up, and a start with the surfaces of the last one. Never fails it. */
+static void quad_setup_locked(void)
+{
+    L1S.quad = L1S.offer_quad;
+    L1S.quad_h = 0;
+    if (!L1S.quad) {
+        l1_quad_unmark();
+        return;
+    }
+    L1S.quad_exp = quad_expect();
+    if (l1_quad_start())
+        L1S.quad_h = L1S.quad_exp;       /* from the first picture on, also before its SPS (l1_layout) */
 }
 
 /* After each of our gf_layer_update(NO_WAIT_VSYNC) calls: because gf_layer_set_surfaces is never called on L1,
@@ -757,8 +799,9 @@ static const int k_sigs[] = {SIGTERM, SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE};
 static struct sigaction g_old_sa[L1_NSIG];
 
 /* In a signal handler: no log line, no blocking (a thread of ours inside libgf holds g_l1m). */
-static void emergency_handback(void)
+static void emergency_handback(int sig)
 {
+    l1_quad_emergency(sig);
     if (pthread_mutex_trylock(&g_l1m) != 0)
         return;
     if (L1S.asserting || L1S.unbound) {
@@ -781,7 +824,7 @@ static void l1_signal(int sig, siginfo_t *si, void *uc)
         return;
     if (g_old_sa[i].sa_flags & SA_SIGINFO) {
         if (fatal)
-            emergency_handback();
+            emergency_handback(sig);
         if (g_old_sa[i].sa_sigaction)
             g_old_sa[i].sa_sigaction(sig, si, uc);
         return;
@@ -790,16 +833,20 @@ static void l1_signal(int sig, siginfo_t *si, void *uc)
         return;
     if (g_old_sa[i].sa_handler != SIG_DFL) {
         if (fatal)
-            emergency_handback();
+            emergency_handback(sig);
         g_old_sa[i].sa_handler(sig);
         return;
     }
-    emergency_handback();                /* the default ends the process */
+    emergency_handback(sig);             /* the default ends the process */
     sigaction(sig, &g_old_sa[i], NULL);
     raise(sig);
 }
 
-static void l1_atexit(void) { l1_handback("process exit"); }
+static void l1_atexit(void)
+{
+    l1_quad_emergency(0);
+    l1_handback("process exit");
+}
 
 static void handlers_install(void)
 {
@@ -1198,11 +1245,20 @@ int l1_setup(struct l1_surface s[L1_NSURF], const char **code)
     memcpy(L1S.stats_asserts, L1S.asserts, sizeof L1S.stats_asserts);
     L1S.stats_l1c = L1S.l1c_fixes;
     L1S.stats_rflips = L1S.rflips;
+    quad_setup_locked();
     handlers_install();
     rc = 0;
 out:
     pthread_mutex_unlock(&g_l1m);
     return rc;
+}
+
+void l1_restart(void)
+{
+    pthread_mutex_lock(&g_l1m);
+    if (L1S.mode_on)
+        quad_setup_locked();
+    pthread_mutex_unlock(&g_l1m);
 }
 
 void l1_surfaces_free(void)
@@ -1523,25 +1579,81 @@ void l1_assert(const char *why)
     pthread_mutex_unlock(&g_l1m);
 }
 
-void l1_set_width(unsigned w)
+void l1_set_size(unsigned w, unsigned h)
 {
-    if (L1S.sps_w == w)
+    unsigned was = L1S.sps_wh >> 16;
+    if (w > 0xffffu || h > 0xffffu)
+        w = h = 0;
+    L1S.sps_wh = (uint32_t)w << 16 | (uint32_t)h;    /* no lock, no register: the flip thread reads it at its next flip */
+    if (was == w)
         return;
-    L1S.sps_w = w;                       /* no lock, no register: the flip thread reads it at its next flip */
     LOGI(TAG, "stream SPS %u px wide: L1's window follows each picture's width as the DSP reports it (this width "
               "only if the DSP does not report one)", w);
 }
 
+void l1_set_mirror(int on) { L1S.mirror = on; }
+
+void l1_quad_offer(unsigned w, unsigned h, unsigned fps, int stretch)
+{
+    pthread_mutex_lock(&g_l1m);
+    L1S.sps_wh = 0;                      /* the last session's, which may have had another picture mode */
+    L1S.offer_wh = (uint32_t)w << 16 | (h & 0xffffu);
+    L1S.offer_fps = fps;
+    L1S.offer_quad = stretch;
+    if (stretch && quad_fits(w, h)) {
+        handlers_install();              /* before anything is drawn: l1_quad_emergency() */
+        l1_quad_early();
+    }
+    pthread_mutex_unlock(&g_l1m);
+}
+
+int l1_quad_paced(void) { return L1S.offer_fps && L1S.offer_fps <= 30; }
+
+int l1_quad_pending(void)
+{
+    int r;
+    pthread_mutex_lock(&g_l1m);
+    r = L1S.quad && !L1S.mirror && quad_expect() && l1_quad_preparing();
+    pthread_mutex_unlock(&g_l1m);
+    return r;
+}
+
+void l1_layout(struct l1_layout *l, int commit)
+{
+    uint32_t wh = L1S.sps_wh;
+    l->quad = 0;
+    pthread_mutex_lock(&g_l1m);
+    if (L1S.quad) {
+        unsigned w = (wh >> 16) & ~1u, h = wh & 0xfffeu;
+        if (!wh) {
+            /* a new stream before its SPS: as it is; none yet: as expected, if it was not ready at the set-up */
+            unsigned q = L1S.quad_h ? L1S.quad_h : L1S.nopic && !L1S.mirror ? L1S.quad_exp : 0;
+            l->quad = l1_quad_takes(q) ? q : 0;
+        } else if (!L1S.mirror && quad_fits(w, h)) {
+            if (l1_quad_takes(h))
+                l->quad = h;
+        }
+    }
+    if (commit)
+        L1S.quad_h = l->quad;
+    pthread_mutex_unlock(&g_l1m);
+}
+
 /* The window of the picture l1_flip is about to put on L1: its width as the DSP reports it with the picture
- * (CPR_YCC_W), else the stream's SPS width. Logged when it changes. */
-static void window_for_picture_locked(uint32_t ycc)
+ * (CPR_YCC_W), else the stream's SPS width. In a stretched picture mode also the height, for a picture that is shown as
+ * it is: the DSP does not write the rows below it. The DSP does not report a height, so it is that of the stream (or of
+ * the offer, before the SPS) if the width is, too. Logged when it changes. */
+static void window_for_picture_locked(int idx, uint32_t ycc)
 {
     unsigned w = (ycc & CPR_YCC_VALID) ? CPR_YCC_W(ycc) : 0u, from_dsp = w != 0;
-    uint32_t wp, ws;
+    uint32_t wp, ws, wh = L1S.sps_wh ? L1S.sps_wh : L1S.offer_wh;
+    unsigned h = 0;
     int was_cut = L1S.win_ws && (L1S.win_wp || L1S.win_ws != L1_WS_FULL);
     if (!w)
-        w = L1S.sps_w;
-    window_calc(w, &wp, &ws);
+        w = L1S.sps_wh >> 16;
+    if (L1S.quad && !L1S.mirror && idx < L1_NSURF && w == wh >> 16)
+        h = wh & 0xffffu;
+    window_calc(w, h, &wp, &ws);
     if (wp == L1S.win_wp && ws == L1S.win_ws)
         return;
     L1S.win_wp = wp;
@@ -1561,12 +1673,14 @@ static void window_for_picture_locked(uint32_t ycc)
 int l1_flip(int idx, uint32_t ycc)
 {
     int rc = 0;
-    if (idx < 0 || idx >= L1_NSURF)
+    if (idx < 0 || idx >= L1_NSURF + L1Q_NDST)
         return 22;                       /* not a surface of ours: nothing touched (rgb_route.c never passes one) */
     pthread_mutex_lock(&g_l1m);
+    if (idx >= L1_NSURF)
+        L1S.s[idx].h = l1_quad_dst(idx - L1_NSURF, &L1S.da[idx]);
     L1S.front = idx;
     /* the window goes with the surface: both are written below in one register update, applied at one vsync */
-    window_for_picture_locked(ycc);
+    window_for_picture_locked(idx, ycc);
     if ((ycc & CPR_YCC_VALID) && (ycc & ~CPR_YCC_W_MASK) != (L1S.ycc & ~CPR_YCC_W_MASK)) {
         LOGI(TAG, "colour: ycc 0x%08x: %s range out, stream matrix %u %s range%s%s -> L1 matrix BT.601 limited (reset)",
              (unsigned)ycc, (ycc & CPR_YCC_FULL) ? "full" : "limited", (unsigned)CPR_YCC_MC(ycc),
@@ -1741,7 +1855,8 @@ void l1_test_reset(void)
     L1S.nsurf = 0;
     L1S.ycc = 0;
     L1S.win_wp = L1S.win_ws = 0;
-    L1S.sps_w = 0;
+    L1S.sps_wh = 0;
+    L1S.mirror = 0;
     L1S.full_warned = 0;
     pthread_mutex_unlock(&g_l1m);
 }
