@@ -26,6 +26,7 @@ enum {
     HSCT_ROW_BYTES      = 16,
     HSCT_MAX_TABLE_ROWS = 256,
     HSCT_MAX_ENT_CONNS  = 256,
+    HSCT_CONN_CDC       = 0x20,   /* the CD changer (HmiMain's audio source 7, its status bar's CDC) */
     HSCT_CONN_ENT       = 0x80,
     HSCT_CONN_KNOB_MUTE = 0x08,   /* the volume knob pressed with Clamp R on (eSRC_MUTE) */
     HSCT_CONN_MUTE      = 0x12    /* the CIC's audio off (eSRC_AUDIO_OFF: car off / sleep, or the knob with Clamp R off) */
