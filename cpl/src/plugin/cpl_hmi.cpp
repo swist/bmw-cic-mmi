@@ -919,7 +919,8 @@ static void hsct_log(const char* why) {
 static void mute_pause_seen();
 static void ent_renew_seen();
 static void voice_hsct_seen();
-static void hsct_changed(void*, void*) { hsct_log("changed"); mute_pause_seen(); ent_renew_seen(); voice_hsct_seen(); }
+static void handover_seen();
+static void hsct_changed(void*, void*) { hsct_log("changed"); mute_pause_seen(); ent_renew_seen(); voice_hsct_seen(); handover_seen(); }
 
 /* ---- CarPlay's sound: entertainment source 0x80 on the DRA300's decoder 3 ----
  * Connection 0x80: AUX IN of the head unit (FBlock 24.01, HmiMain source 17, entertainment). Its default input is the
@@ -2266,6 +2267,7 @@ static int keep_ok() { return g_keeppic && (media_held() || g_foreign); }
 /* Leaving the page hides the picture (the player goes on) instead of stopping. */
 static int bg_keep_ok() { return bg_audio_ok() || keep_ok(); }
 static int tel_call_state();
+static void hmi_on_disconnect(void* app);
 static int np_playing();   /* the phone's Now Playing: 1 playing, 0 not, -1 not known (beside the mute's) */
 /* HMI thread, player playing: picture off, everything else kept. */
 static int disp_hide() {
@@ -2527,7 +2529,23 @@ static void foreign_tick(long now) {
     clog("keeppic: request audio 0x80 again");
     if (!voice_issue(V_MEDIA, CONN_ENT, now)) clog("keeppic: the 0x80 request was not sent");
 }
+/* ---------------- cdc_handover.on: the CD changer source is another CarPlay box ---------------- */
+#include "cpl_handover.h"
+static CplHandover g_handover;
+/* HMI thread: from the table's listener, and each tick while the player plays (a pick is a change against the table seen
+ * before, and the listener is only called for changes). Ends the session as Disconnect does: the poll thread then stops the
+ * display and 0x80, voice_tick releases 0x31, and nothing connects by itself until the next Connect or drive. */
+static void handover_seen() {
+    static const unsigned short kCdc[] = {HSCT_CONN_CDC};
+    int session = g_cp_polling && !g_bye && g_session_shown && g_cp_busy && g_cp_busy();
+    if (!cpl_handover_seen(&g_handover, hsct_has(kCdc, 1, 0), ent_listed(), session)) return;
+    int call = tel_call_state() != CPL_CALL_IDLE;
+    if (!file_exists(CPL_CDC_HANDOVER_ON)) { clog_val("CD changer picked, no cdc_handover.on: CarPlay stays connected; in a call", call); return; }
+    clog_val("[cpl.handover] CD changer picked -> CarPlay disconnects for the other box; in a call", call);
+    hmi_on_disconnect(g_app);
+}
 static void bg_tick(void* app, NativeBackend& b, long now) {
+    if (g_auto_player.phase == AUTO_PLAYING) handover_seen();
     if (g_auto_player.phase == AUTO_STARTING && ent_listed() == 1) g_ent_seen = 1;
     if (g_auto_player.phase != AUTO_PLAYING) { g_show_pending = 0; return; }
     if (g_foreign) foreign_tick(now);
