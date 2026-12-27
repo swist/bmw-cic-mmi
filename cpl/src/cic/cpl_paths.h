@@ -306,9 +306,6 @@
  * media is paused. A display start leaves a source that plays alone too. Playback started in CarPlay takes the sound
  * (cpl_keep.h). Read at each display start; the settings row acts at once. */
 #define CPL_KEEPPIC_ON CPL_DIR "/keeppic.on"
-/* Switch (CPLSET on the stick): with cdc_handover.on, picking the CD changer source in the CIC disconnects CarPlay, also
- * during a call, for another CarPlay box that shows itself as a CD changer (cpl_handover.h). Read at each pick. */
-#define CPL_CDC_HANDOVER_ON CPL_DIR "/cdc_handover.on"
 
 /* Native 1280x480 route, the only CarPlay video route: the phone is offered
  * 1280x480 (one 1280x480 view area, CPL_WIDE_MM_W x CPL_WIDE_MM_H), and the DSP writes YCbCr 4:2:2 into surfaces of our own on

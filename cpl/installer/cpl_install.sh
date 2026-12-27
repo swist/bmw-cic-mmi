@@ -26,8 +26,7 @@
 # the install menu's Config, whose choice a stick without it keeps.
 CPL_SET_ONLY="logs.on name.txt drive.txt buttons.txt offdelay.txt popups.on apnnav.on"
 # The Wi-Fi codecs (README, "Wi-Fi codecs"), as the stick has them.
-# cdc_handover.on: the CD changer source is another CarPlay box (README, "Another CarPlay box").
-CPL_SWITCHES="nosvs.on wifi_pcm.on wifi_alac.on wifi_lpcm.off cdc_handover.on"
+CPL_SWITCHES="nosvs.on wifi_pcm.on wifi_alac.on wifi_lpcm.off"
 [ -f "$USB/CPLSET/switches.list" ] && CPL_SWITCHES="$CPL_SWITCHES $(cat "$USB/CPLSET/switches.list")"
 
 cpl_switches() {

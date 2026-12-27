@@ -250,16 +250,6 @@ CarPlay** ticked:
 The row writes `keeppic.on`. An empty file of that name in `CPLSET/` on the USB stick turns it on at the install; a
 stick without it turns it off.
 
-## Another CarPlay box as the CD changer
-
-For cars that also have a box such as Mr12Volt's, which the CIC sees as a CD changer. Off by default; an empty file
-`cdc_handover.on` in `CPLSET/` on the USB stick turns it on at the install, a stick without it turns it off.
-
-With it on, picking the CD changer source on the CIC disconnects this CarPlay, as **Disconnect** does: picture, sound,
-microphone and phone are let go, so the box can connect the phone. **A call is not held back**: it leaves the car's
-speakers and goes on where the phone puts it. **Connect** brings CarPlay back. The box switches the screen itself; this
-plugin cannot do that for it. A CD changer source that was already playing when CarPlay connected changes nothing.
-
 ## Troubleshooting
 
 - **No call or Siri audio (voice connection refused):** open an issue with `CPLINSTALL.TXT` from the stick.
