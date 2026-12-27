@@ -1,4 +1,4 @@
-/* Full screen from a 720 or 800 px wide CarPlay picture by Carmine's 2D engine (the picture modes Balanced and
+/* Full screen from a 640 or 840 px wide CarPlay picture by Carmine's 2D engine (the picture modes Balanced and
  * Smooth of common/cpl_picture.h). The capture unit has no part in it.
  *
  *   DSP      widens each row to 1280 (com/c64avc/shim/c64x/hup.h, CPR_FMT_STRETCH) and writes the picture into one of
@@ -29,10 +29,10 @@
 #define L1Q_NDST 2
 #define L1Q_STRIDE 4096u            /* of the source surfaces */
 #define L1Q_H_MAX 320u
-/* The pictures taken, 720x240 and 800x320: the width of those of h lines, 0: none is taken. */
+/* The pictures taken, 640x240 and 840x320: the width of those of h lines, 0: none is taken. */
 static inline unsigned l1_quad_width(unsigned h)
 {
-    return h == L1Q_H_MAX ? 800u : h == 240u ? 720u : 0u;
+    return h == L1Q_H_MAX ? 840u : h == 240u ? 640u : 0u;
 }
 
 /* The car's calls (dlsym'd; the host test fills them). Arguments as libgf's bodies read them. */

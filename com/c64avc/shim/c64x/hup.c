@@ -1,5 +1,5 @@
 /*
- * hup: 720 or 800 -> 1280 pixels across (definition in hup.h).
+ * hup: 640, 720, 800 or 840 -> 1280 pixels across (definition in hup.h).
  * One table entry of 16 bytes per output pair of a tile (128, 2 KB): the two luma weight words, the chroma weight word
  * and the three byte offsets of the taps in the tile's input row. Per pair: two aligned 8-byte loads (the entry), three
  * unaligned ones (the taps), PACKH4 / PACKL4 to pick luma / chroma, four dot products, SPACKU4.
@@ -46,8 +46,8 @@ static uint32_t cubic_word(int32_t f)
 
 /* The definition's position of output pixel X (pair J), in 1/32 of an input pixel (1/64 of a pair): STEP X - OFFS (2 STEP
  * J - OFFS) */
-#define STEP(sw) ((sw) == 800u ? 20 : 18)
-#define OFFS(sw) ((sw) == 800u ? 6 : 7)
+#define STEP(sw) ((int32_t)((sw) / 40u))
+#define OFFS(sw) ((32 - STEP(sw)) / 2)
 /* i and f of the definition for a position p >= -64 */
 #define POS(p, one, i, f) do { (i) = ((p) + 64) / (one) - 64 / (one); (f) = (p) - (i) * (one); } while (0)
 

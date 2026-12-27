@@ -131,9 +131,10 @@ full screen. A choice is taken at the next Connect and kept in `/mnt/hbdebug/cpl
 | Choice | From the iPhone | Pictures a second offered |
 | --- | --- | --- |
 | Sharp (default) | 1280x480 | `maxfps.txt`, else 10 |
-| Balanced | 800x320 | 30 with the DSP image of 2,363,004 bytes, else 25 |
-| Smooth | 720x240 | as Balanced |
+| Balanced | 840x320 | 30 with the DSP image of 2,363,004 bytes, else 25 |
+| Smooth | 640x240 | as Balanced |
 
+The two smaller modes need the decoder (`h264blob*.bin`) of the same sources: an older one shows them small, in the middle.
 If the stretch cannot be had, the picture is shown small, in the middle. If the graphics chip hangs, the screen can stay as it
 is until the CIC restarts; the stretch then stays off for that start (`stretch.hang` in `/mnt/hbdebug/cpl`). Host test:
 `python3 cpl/tools/test_picture_modes.py`.

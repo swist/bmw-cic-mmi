@@ -4,7 +4,7 @@ the plan by DSP image and by picture.txt, and the video route with the stretch, 
 
 Usage:  python3 cpl/tools/test_picture_modes.py            (needs a C compiler: CC, else cc)
         python3 cpl/tools/test_picture_modes.py render W H IN OUT
-            IN: a packed Cb Y Cr Y 4:2:2 picture of 1280x480, 800x320 or 720x240; OUT: 1280x480, as the screen shows it
+            IN: a packed Cb Y Cr Y 4:2:2 picture of 1280x480, 840x320 or 640x240; OUT: 1280x480, as the screen shows it
 """
 import os
 import subprocess

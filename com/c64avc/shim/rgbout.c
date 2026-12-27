@@ -1646,7 +1646,7 @@ void rgbout_rows(const rgbout_rows_t *a)
         /* only into frames set up for this size by a get-picture of this session and cfg, with QDMA, with L2 for two
          * strips and one read; not beside a conversion left open */
         if (!a->y_start && R.pcim_state > 0 && R.cfg_valid && R.fmt_buf && !R.qdma_off && !R.geo_rot && RW.w &&
-            RW.ht && !(RW.w & 7u) && (R.geo_st ? a->width == R.geo_st : a->width >= RW.w) &&
+            RW.ht && !(RW.w & 7u) && (R.geo_st ? a->width == ((R.geo_st + 15u) & ~15u) : a->width >= RW.w) &&
             !V.open &&
             a->io && a->io_bytes >= RGBOUT_IO_BYTES && a->scr_main && a->scr_ref &&
             !(((uintptr_t)a->scr_main | (uintptr_t)a->scr_ref) & 7u) &&

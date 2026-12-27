@@ -43,7 +43,7 @@
 #define CPR_FMT_ORDER(o) (((uint32_t)(o) & 3u) << 8)
 #define CPR_FMT_SWAPC    0x400u
 #define CPR_FMT_LIM      0x1000u
-/* The stretch (l1_quad.h): the DSP writes a picture 720 or 800 wide and exactly height high 1280 wide, and says so in its ycc
+/* The stretch (l1_quad.h): the DSP writes a picture 640, 720, 800 or 840 wide and exactly height high 1280 wide, and says so in its ycc
  * word (CPR_YCC_STRETCH); any other picture as without the bit. Order 0 only. */
 #define CPR_FMT_STRETCH  0x2000u
 /* Host block +0x34 (CPR_H_FLAGS): the picture mode's tvofree (common/cpl_picture.h; the DSP's

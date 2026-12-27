@@ -42,7 +42,7 @@
 #define RGBOUT_FMT_ORDER(f) (((f) >> 8) & 3u)
 #define RGBOUT_FMT_SWAPC   0x400u
 #define RGBOUT_FMT_LIM     0x1000u
-/* The stretch: a picture 720 or 800 wide (HUP_SRC_OK) and exactly the host's height is written HUP_DST_W (1280) wide
+/* The stretch: a picture of a width that hup.h takes (HUP_SRC_OK) and exactly the host's height is written HUP_DST_W (1280) wide
  * (hup.h), and says so in the ycc word (RGBOUT_YCC_STRETCH); any other picture as without the bit. Order 0 only. */
 #define RGBOUT_FMT_STRETCH 0x2000u
 #define RGBOUT_FMT_YCC_ANY (RGBOUT_FMT_YCC422 | 0x300u | RGBOUT_FMT_SWAPC | RGBOUT_FMT_LIM)

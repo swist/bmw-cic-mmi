@@ -42,7 +42,7 @@ static int lim(int v, int hi) { return v < 0 ? 0 : v > hi ? hi : v; }
 
 static void hup_ref(int sw, const uint8_t *s, uint8_t *d)
 {
-    int x, k, st = sw == 800 ? 20 : 18, of = sw == 800 ? 6 : 7;
+    int x, k, st = sw / 40, of = sw == 640 ? 8 : sw == 720 ? 7 : sw == 800 ? 6 : 5;
     for (x = 0; x < 1280; x++) {
         double t, c[4];
         int p = st * x - of, i = (int)floor(p / 32.0), w[4], sum = 0, acc = 32;
@@ -82,10 +82,11 @@ static void hup_row(unsigned sw, const uint8_t *s, uint8_t *d)
 
 static void test_hup(void)
 {
-    static uint8_t s[1600], a[2560], b[2560];
+    static const unsigned widths[4] = {640, 720, 800, 840};
+    static uint8_t s[1680], a[2560], b[2560];
     unsigned sw, r, i;
-    for (r = 0; r < 4000; r++) {
-        sw = r & 1 ? 800 : 720;
+    for (r = 0; r < 8000; r++) {
+        sw = widths[r & 3];
         for (i = 0; i < 2 * sw; i++)
             s[i] = (uint8_t)(r < 8 ? r * 36 : r < 1000 ? (rand() & 1) * 255 : rand());
         hup_row(sw, s, a);
@@ -580,9 +581,9 @@ static void test_hang_early(void)
 {
     car();
     g_eng = ENG_HANGS;
-    connect_mode(CPL_PIC_BALANCED, 800, 320);
+    connect_mode(CPL_PIC_BALANCED, 840, 320);
     CHECK(run(5500) == CPL_RGBST_SHOWING);
-    shows(0, 800, 320);
+    shows(0, 840, 320);
     CHECK(access(l1q_test_mark, F_OK) == 0 && quad_surfs() == 5);
 }
 
@@ -590,12 +591,12 @@ static void test_hang_early(void)
 static void test_hang(void)
 {
     car();
-    connect_mode(CPL_PIC_BALANCED, 800, 320);
+    connect_mode(CPL_PIC_BALANCED, 840, 320);
     CHECK(run(1000) == CPL_RGBST_SHOWING);
     shows(1, 1280, 480);
     g_eng = ENG_HANGS;
     CHECK(run(5500) == CPL_RGBST_SHOWING);
-    shows(0, 800, 320);
+    shows(0, 840, 320);
     CHECK(access(l1q_test_mark, F_OK) == 0 && g_st->off && quad_surfs() == 5);
     l1_quad_unmark();                            /* another mode now: kept for the next start */
     CHECK(access(l1q_test_mark, F_OK) == 0);
@@ -604,11 +605,11 @@ static void test_hang(void)
 static void test_after_hang(int start)
 {
     car();
-    connect_mode(CPL_PIC_BALANCED, 800, 320);
+    connect_mode(CPL_PIC_BALANCED, 840, 320);
     CHECK(run(1000) == CPL_RGBST_SHOWING);
     CHECK(access(l1q_test_mark, F_OK) != 0);
     if (start == 1)
-        shows(0, 800, 320);
+        shows(0, 840, 320);
     else
         shows(1, 1280, 480);
 }
@@ -617,7 +618,7 @@ static void test_after_hang(int start)
 static void test_mirror(void)
 {
     car();
-    connect_mode(CPL_PIC_SMOOTH, 720, 240);
+    connect_mode(CPL_PIC_SMOOTH, 640, 240);
     CHECK(run(1000) == CPL_RGBST_SHOWING);
     shows(1, 1280, 480);
     g_pw = 1040;
