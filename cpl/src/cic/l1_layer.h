@@ -131,6 +131,7 @@ void l1_handback(const char *why);
  *    through the menu until HmiMain's own list comes).
  *  - Until then, a list of HmiMain's on display 0 without cid 28 is answered at once, in the hook on HmiMain's thread:
  *    fn(CPL_L1AUTO_MAY) 1 shows ours over it again, 0 gives the screen back (no list: HmiMain's is up).
+ *    From l1_take on too (1 only; 0 is left to the question every auto_ms): the plugin's job after it can wait as long.
  *  - Until then too, once the flip thread has given the screen back (fn said 0, or a cid 28 list came), fn(CPL_L1AUTO_MAY)
  *    is asked on every auto_ms while L1 is not blocked; when it has said 1 for again_ms without a 0 in between, our list
  *    and L1 come back as at the first picture. A show given back again within 2 s doubles that wait (up to 3 s).
@@ -164,7 +165,8 @@ void l1_assert(const char *why);
  * update, from the width the DSP reports with that picture (CPR_YCC_W). This width stands in only when the DSP does
  * not report one. Takes no lock and never waits. */
 void l1_set_width(unsigned w);
-/* HmiMain's show lists on display 0 so far (through the hook; the plugin's own, by dlsym, are not counted). The
+/* HmiMain's show lists on display 0 so far (through the hook; not the plugin's own, by dlsym, nor those
+ * answered with ours after l1_take). The
  * plugin re-shows its list only when this count changes, since blindly re-showing blanks L1 each time. */
 unsigned long l1_hmi_shows(void);
 /* Plugin, before l1_take: its list over L1 is kept (cid of its menu layer; 0 off, as after l1_handback). While L1 is

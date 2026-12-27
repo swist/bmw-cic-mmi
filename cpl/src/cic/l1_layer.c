@@ -144,6 +144,7 @@ static struct {
     long long again_yes_ms, auto_up_ms;
     unsigned again_hold;
     unsigned long agains, answers, answer_fails;   /* shown again from AUTO_BACK; HmiMain's lists answered with ours */
+    unsigned long held_answers;          /* of the answers, those after the plugin's take: l1_hmi_shows leaves them out */
     int menu_off;                        /* HmiMain's menu surface has alpha 0 for the plugin's list (l1_take .. l1_handback) */
     int keep_cid;                        /* l1_keep_list: the plugin's menu layer over L1, HmiMain's lists not shown */
     unsigned long kept;                  /* HmiMain's lists not shown for it */
@@ -896,8 +897,8 @@ static int l1_show_hook(int *cids, int n, int display)
         L1S.last_no28_ms = l1_now_ms();
         L1S.last_list_28 = 0;
         L1S.hmi_shows++;
-        if (L1S.autost == AUTO_SHOWN && L1S.asserting && !L1S.blocked)
-            auto_answer_locked();        /* the flip thread's own show: no job of the plugin's puts ours back soon */
+        if ((L1S.autost == AUTO_SHOWN || L1S.autost == AUTO_HELD) && L1S.asserting && !L1S.blocked)
+            auto_answer_locked();        /* the plugin's next job would, but it can wait seconds in HmiMain's executor */
         if (L1S.asserting)
             assert_locked(A_HMI);
         pthread_mutex_unlock(&g_l1m);
@@ -1422,16 +1423,19 @@ static int auto_show_locked(void)
     return 0;
 }
 
-/* The hook, on HmiMain's thread right after its own list (without cid 28) went over the flip thread's show: the
- * plugin's job would put ours back (show list, menu hold), but it can wait seconds in HmiMain's executor. Ours again at
- * once if the checks still say yes, else the screen back (no list: HmiMain's is up). */
+/* The hook, on HmiMain's thread right after its own list (without cid 28) went over ours, the flip thread's or since
+ * the plugin's take the plugin's: the plugin's job would put ours back (show list, menu hold), but it can wait seconds in
+ * HmiMain's executor (20 s seen while the CIC starts), CarPlay's picture under the frame of BMW's page all that time.
+ * Ours again at once if the checks still say yes, else the screen back (no list: HmiMain's is up; after the plugin's
+ * take auto_watch does that within auto_ms, as before). */
 static void auto_answer_locked(void)
 {
     static int cid = CPL_L1_CID_NONE;
-    int rc;
+    int rc, held = L1S.autost == AUTO_HELD;
     L1S.auto_ms = l1_now_ms();
     if (!L1S.auto_fn(CPL_L1AUTO_MAY)) {
-        auto_back_locked("HmiMain showed a list over ours and the plugin's checks say no", 1);
+        if (!held)
+            auto_back_locked("HmiMain showed a list over ours and the plugin's checks say no", 1);
         return;
     }
     rc = L1S.real_show(&cid, 1, 0);
@@ -1443,9 +1447,11 @@ static void auto_answer_locked(void)
     }
     L1S.auto_shows = L1S.hmi_shows;
     L1S.answers++;
+    if (held)
+        L1S.held_answers++;              /* menu_hold need not show ours once more: each list blanks L1 for a moment */
     if (L1S.answers <= 10 || L1S.answers % 100 == 0)
-        LOGI(TAG, "HmiMain showed a list over ours (no job of the plugin's yet): list {%d} again (%lu)", cid,
-             L1S.answers);
+        LOGI(TAG, "HmiMain showed a list over ours (%s): list {%d} again (%lu)",
+             held ? "after the plugin's take" : "no job of the plugin's yet", cid, L1S.answers);
 }
 
 /* Given back from the flip thread's own show (AUTO_BACK, again): ours up again, as at the first picture, once the
@@ -1503,7 +1509,7 @@ unsigned long l1_hmi_shows(void)
 {
     unsigned long n;
     pthread_mutex_lock(&g_l1m);
-    n = L1S.hmi_shows;
+    n = L1S.hmi_shows - L1S.held_answers;
     pthread_mutex_unlock(&g_l1m);
     return n;
 }
