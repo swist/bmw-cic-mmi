@@ -28,6 +28,7 @@
 
 #include "aec.h"
 #include "aec_delay.h"
+#include "aec_drift.h"
 #include "asn_program.h"
 #include "cpl_paths.h"
 #include "cp_log.h"
@@ -104,8 +105,10 @@
  * timeline of 16 kHz slots. The device's queue count anchors a timeline while it settles (TL_SETTLE_SLOTS after an
  * open or an xrun); after that it only counts samples until an xrun. io-audio's queue count is not a stable clock
  * (on B1107-501-1121A it swings widely against a continuous timeline, which would shift the echo under the
- * canceller's filter if trusted continuously). What remains off after locking drifts slowly (about -2 ms/s), and
- * the echo delay tracker (aec_delay.c) follows it so aec_run reads the reference at the right lag. */
+ * canceller's filter if trusted continuously). The two devices' clocks are not quite 16000 Hz, though, so the echo
+ * moves between the timelines by about -2 ms/s. That is measured over many seconds of the queue's answers
+ * (aec_drift.c) and taken out where the reference is read; the echo delay tracker (aec_delay.c) finds the rest, which
+ * is the audio path's and stays. Where the queue is no clock at all the tracker follows the drift too, as before. */
 #define TL_SETTLE_SLOTS VQ_RATE                /* 1 s */
 #define AEC_FRAME_MAX 1024
 #ifndef AEC_PREPARE_MS                        /* the host test has its own */
@@ -118,6 +121,8 @@
 #define ECHO_PRE_SAMPLES (AEC_RATE * 16 / 1000)
 #define ECHO_JUMP_SAMPLES (AEC_RATE * 40 / 1000)    /* a move this big is made at once (first lock, a placement) */
 #define ECHO_SLEW_SAMPLES 4                          /* smaller ones this many samples per mic block (~16 ms) */
+#define ECHO_HOLD_SAMPLES (AEC_RATE * 8 / 1000)      /* none for less than this while the drift is taken out: the echo is
+                                                        inside the filter, and a move only makes the filter start over */
 /* Siri does not go through the canceller: that costs about a quarter of the SH4, which a wireless Siri request does not
  * leave free. Siri would hear itself, so while its voice is heard in the car the phone is sent silence instead of the
  * microphone (siri_mute): talking over Siri is not heard, the voice key still interrupts it.
@@ -136,11 +141,13 @@ struct timeline {
     unsigned long xruns, resyncs;
     long err_min, err_max;                    /* the queue's slot minus the timeline's, once locked, since the report */
     unsigned long errs;
+    struct aec_drift drift;                   /* ... and how that moves */
 };
 
 static void tl_reset(struct timeline *t)
 {
     t->next = 0;
+    aec_drift_reset(&t->drift);
 }
 
 static void tl_report_reset(struct timeline *t)
@@ -161,6 +168,7 @@ static uint64_t tl_place(struct timeline *t, uint64_t est, int known, int n, uns
     uint64_t slot = est;
     if (t->next && xruns != t->xruns) {
         t->resyncs++;                         /* an xrun: the device skipped or dropped samples; settle again */
+        aec_drift_reset(&t->drift);
         t->since = known ? est : t->next;
         if (!known)
             slot = t->next;
@@ -174,6 +182,7 @@ static uint64_t tl_place(struct timeline *t, uint64_t est, int known, int n, uns
             if (!t->errs || err > t->err_max)
                 t->err_max = err;
             t->errs++;
+            (void)aec_drift_add(&t->drift, t->next, err);
         }
         slot = t->next;
     } else {
@@ -202,6 +211,11 @@ static void sleep_ms(int ms)
     t.tv_sec = ms / 1000;
     t.tv_nsec = (long)(ms % 1000) * 1000000L;
     nanosleep(&t, NULL);
+}
+
+static int16_t sat16(int32_t v)
+{
+    return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
 }
 
 /* ======================= pure helpers ======================= */
@@ -1343,6 +1357,36 @@ static struct {
     uint64_t from, to;             /* the last sound long enough to be speech; to = 0: none */
 } g_said = {.lock = PTHREAD_MUTEX_INITIALIZER};
 
+/* FABSDS's drift, from its playback thread to the capture thread. */
+static struct {
+    pthread_mutex_t lock;
+    uint64_t at;
+    float off, rate;
+    int steady;
+} g_ref_drift = {.lock = PTHREAD_MUTEX_INITIALIZER};
+
+static void ref_drift_put(const struct aec_drift *d)
+{
+    pthread_mutex_lock(&g_ref_drift.lock);
+    g_ref_drift.at = d->at;
+    g_ref_drift.off = d->off;
+    g_ref_drift.rate = d->rate;
+    g_ref_drift.steady = d->steady;
+    pthread_mutex_unlock(&g_ref_drift.lock);
+}
+
+static double ref_drift_at(uint64_t slot, int *steady)
+{
+    struct aec_drift d;
+    pthread_mutex_lock(&g_ref_drift.lock);
+    d.at = g_ref_drift.at;
+    d.off = g_ref_drift.off;
+    d.rate = g_ref_drift.rate;
+    *steady = g_ref_drift.steady;
+    pthread_mutex_unlock(&g_ref_drift.lock);
+    return aec_drift_at(&d, slot);
+}
+
 /* n samples that play from slot on. */
 static void said_put(uint64_t slot, const int16_t *s, int n)
 {
@@ -1593,7 +1637,10 @@ static void *play_main(void *arg)
                 uint64_t ns = aec_slot(now_us());
                 uint64_t slot = tl_place(&ref_tl, ns + (uint64_t)(q > frag_n ? q - frag_n : 0), q >= 0, frag_n,
                                          dev.xruns);
-                aec_ref_put(slot, frag, frag_n, ns);
+                ref_drift_put(&ref_tl.drift);
+                /* now on this timeline: it runs ahead of the clock, by a second after 40 minutes */
+                aec_ref_put(slot, frag, frag_n,
+                            (uint64_t)((int64_t)ns - (int64_t)aec_drift_at(&ref_tl.drift, slot)));
                 said_put(slot, frag, frag_n);
                 if (sv.call) {
                     struct vq_qstat qs;
@@ -1673,6 +1720,10 @@ static void *play_main(void *arg)
 
 /* ======================= capture thread ======================= */
 
+#define REF_TAPS 8                 /* the reference read between two samples: a windowed sinc this long, */
+#define REF_PHASES 64              /* at so many places between them */
+#define REF_BLOCK_MAX (16384 / 2 / VQ_CAPTURE_VOICES)      /* cap_main's largest block, samples */
+
 struct mic_state {
     int gen, active, rate, channels, spp;
     struct cp_opus_encoder *enc;   /* NULL: LPCM */
@@ -1696,7 +1747,14 @@ struct mic_state {
     struct timeline cap_tl;        /* where each FACBMIC block was captured (cap_main) */
     struct aec_delay *dt;          /* where the echo is (aec_delay.h): fed the raw mic and the reference as placed */
     int16_t *ref_raw;              /* the reference as placed, for the tracker */
-    int ref_shift;                 /* samples the reference is read earlier than placed (negative: later) */
+    int ref_shift;                 /* samples the reference is read earlier than placed (negative: later), beside the
+                                      clocks' drift */
+    double ref_lag;                /* ... with the drift, at the end of the last block */
+    int ref_lag_ok;
+    float drift_ms;                /* the drift taken out so far, for the log */
+    int drift_out;                 /* both clocks' drift is known and taken out */
+    int moving;                    /* ref_shift is on its way to the tracker's word (ECHO_HOLD_SAMPLES) */
+    float (*sinc)[REF_TAPS];       /* the reference read between two samples (ref_read) */
     unsigned long shift_jumps;
     int mute;                      /* Siri without the canceller: silence while its speech is heard (SAID_MIN) */
     int muted;                     /* ... the last block was */
@@ -1706,14 +1764,16 @@ struct mic_state {
 /* The canceller used; the host tests put a fake one here. */
 static const struct aec_ops *g_aec_ops = &aec_sse_ops;
 
-/* Initial reference lag (ref_shift, samples) for a new call: seeded from the previous call's early echo delay
- * so libsse converges within a few seconds instead of waiting for the tracker to lock from 0 ms. The echo delay
- * drifts by about -2 ms/s during a call, so the early value (at the first 10 s stats tick or call end) is saved
- * in CPL_ECHO_MS_TXT for subsequent calls and restarts; before any call has measured it, ECHO_START_MS is used. */
+/* Initial reference lag (ref_shift, samples) for a new call: seeded from the previous call's echo delay
+ * so libsse converges within a few seconds instead of waiting for the tracker to lock from 0 ms. With the clocks'
+ * drift taken out the delay is the audio path's, the same in every call, and the last value of a call is kept. Without,
+ * it moves by about -2 ms/s during a call and the early value is kept (at the first 10 s stats tick or call end).
+ * It is saved in CPL_ECHO_MS_TXT for restarts; before any call has measured it, ECHO_START_MS is used. */
 #define ECHO_START_MS 425              /* initial seed (ms) before the first call measures the audio path's echo lag */
 #define ECHO_SAVED_MAX_MS 600          /* the tracker's range */
 static int g_echo_shift;
 static int g_echo_loaded;              /* 0: CPL_ECHO_MS_TXT not read yet */
+static int g_echo_measured;            /* g_echo_shift is a call's, not the built-in one */
 static const char *g_echo_from = "";
 static const char *g_echo_txt = CPL_ECHO_MS_TXT;   /* the host tests put another path here */
 
@@ -1731,6 +1791,7 @@ static void echo_load(void)
         return;
     if (fscanf(f, "%d", &ms) == 1 && ms >= -ECHO_SAVED_MAX_MS && ms <= ECHO_SAVED_MAX_MS) {
         g_echo_shift = ms * AEC_RATE / 1000 - ECHO_PRE_SAMPLES;
+        g_echo_measured = 1;
         g_echo_from = "where an earlier call's echo was, " CPL_ECHO_MS_TXT;
     } else {
         LOGW(TAG, "%s does not hold an echo delay of -%d..%d ms: not used", g_echo_txt, ECHO_SAVED_MAX_MS,
@@ -1739,15 +1800,17 @@ static void echo_load(void)
     fclose(f);
 }
 
-/* This call's echo, once the tracker is sure of it, for the next call (once a call). */
+/* This call's echo, once the tracker is sure of it, for the next call: once a call, or its last while the drift is
+ * taken out. */
 static void echo_keep(struct mic_state *m)
 {
     struct aec_delay_est e;
-    if (!m->dt || m->echo_kept)
+    if (!m->dt || (m->echo_kept && !m->drift_out))
         return;
     aec_delay_get(m->dt, &e);
     if (!e.locked)
         return;
+    g_echo_measured = 1;
     g_echo_shift = m->ref_shift;
     g_echo_loaded = 1;
     g_echo_from = "where the last call's echo was";
@@ -1783,6 +1846,8 @@ static void aec_stop(struct mic_state *m)
     free(m->aec_out);
     free(m->ref_blk);
     free(m->ref_raw);
+    free(m->sinc);
+    m->sinc = NULL;
     aec_delay_free(m->dt);
     m->dt = NULL;
     m->aec_mic = m->aec_ref = m->aec_out = m->ref_blk = m->ref_raw = NULL;
@@ -1793,6 +1858,53 @@ static void aec_stats_reset(struct mic_state *m)
     m->aec_frames = m->aec_far = m->ref_samples = m->ref_got = 0;
     m->aec_e_mic = m->aec_e_out = 0;
     m->aec_us = 0;
+}
+
+/* ref_read's table: a Hann-windowed sinc for each place between two samples, unity gain at DC. */
+static void sinc_fill(float (*h)[REF_TAPS])
+{
+    int p, i;
+    for (p = 0; p < REF_PHASES; p++) {
+        double sum = 0, v[REF_TAPS];
+        for (i = 0; i < REF_TAPS; i++) {
+            double x = i - (REF_TAPS / 2 - 1) - (double)p / REF_PHASES;
+            v[i] = (x == 0 ? 1.0 : sin(M_PI * x) / (M_PI * x)) * (0.5 + 0.5 * cos(2 * M_PI * x / (REF_TAPS + 1)));
+            sum += v[i];
+        }
+        for (i = 0; i < REF_TAPS; i++)
+            h[p][i] = (float)(v[i] / sum);
+    }
+}
+
+/* The reference for n mic samples captured from slot on, read lag samples earlier: the last block's lag at the first
+ * sample, this one's after the last, between two samples where that falls. So the drift is followed without a step,
+ * and the echo keeps its place in the canceller's filter to a fraction of a sample. */
+static void ref_read(struct mic_state *m, uint64_t slot, double lag, int n)
+{
+    int16_t s[REF_BLOCK_MAX + REF_TAPS + 32];
+    double from = m->ref_lag_ok ? m->ref_lag : lag, at, step;
+    uint64_t base;
+    int32_t pos, inc;              /* 1/65536 sample from base */
+    int i, j;
+    if (from - lag > 16 || from - lag < -16)
+        from = lag;                /* a jump (echo_follow), or a timeline placed again */
+    m->ref_lag = lag;
+    m->ref_lag_ok = 1;
+    at = (double)(int64_t)slot - from;
+    step = 1.0 - (lag - from) / n;
+    base = (uint64_t)at;
+    pos = (int32_t)((at - (double)base) * 65536.0);
+    inc = (int32_t)(step * 65536.0 + 0.5);
+    m->ref_got += (unsigned long)aec_ref_get(base - (REF_TAPS / 2 - 1), s, n + REF_TAPS + 17) * (unsigned long)n /
+                  (unsigned long)(n + REF_TAPS + 17);
+    for (i = 0; i < n; i++, pos += inc) {
+        const int16_t *x = s + (pos >> 16);
+        const float *h = m->sinc[(pos & 0xffff) * REF_PHASES >> 16];
+        float y = 0;
+        for (j = 0; j < REF_TAPS; j++)
+            y += h[j] * x[j];
+        m->ref_blk[i] = sat16((int32_t)(y < 0 ? y - 0.5f : y + 0.5f));
+    }
 }
 
 /* At the start of an uplink; siri: not a call, no canceller (siri_mute). */
@@ -1806,6 +1918,7 @@ static void aec_start(struct mic_state *m, int siri)
     m->ref_shift = g_echo_shift;
     m->shift_jumps = 0;
     m->echo_kept = 0;
+    m->ref_lag_ok = m->drift_out = m->moving = 0;
     tl_report_reset(&m->cap_tl);
     if (siri) {
         m->mute = 1;
@@ -1824,13 +1937,17 @@ static void aec_start(struct mic_state *m, int siri)
     m->aec_out = calloc((size_t)AEC_FRAME_MAX * 2 + 16384 / VQ_CAPTURE_VOICES, sizeof(int16_t));
     m->ref_blk = malloc(16384 / VQ_CAPTURE_VOICES);
     m->ref_raw = malloc(16384 / VQ_CAPTURE_VOICES);
+    m->sinc = malloc(sizeof(*m->sinc) * REF_PHASES);
     m->dt = aec_delay_new();
     if (m->aec_frame < 1 || m->aec_frame > AEC_FRAME_MAX || !m->aec_mic || !m->aec_ref || !m->aec_out || !m->ref_blk ||
-        !m->ref_raw || !m->dt) {
+        !m->ref_raw || !m->sinc || !m->dt) {
         LOGE(TAG, "echo canceller %s: frame of %d samples (or no memory): not used", g_aec_ops->name, m->aec_frame);
         aec_stop(m);
         return;
     }
+    sinc_fill(m->sinc);
+    if (g_echo_measured)
+        aec_delay_hint(m->dt, g_echo_shift + ECHO_PRE_SAMPLES);
     m->aec_in = 0;
     m->aec_outn = m->aec_frame;    /* one frame of silence first: the output lags by a frame */
     LOGI(TAG, "echo canceller %s on: %d Hz, %d samples per frame, opened in %lu ms; reference read %+d ms (%s)",
@@ -1848,7 +1965,7 @@ static double energy(const int16_t *s, int n)
 }
 
 /* The tracker's word on where the echo is, and the reference moved there: at once for a big move, else a few samples
- * a block so the canceller follows a drift without starting over. */
+ * a block so the canceller follows a drift without starting over, and not at all for a small one that is no drift. */
 static void echo_follow(struct mic_state *m)
 {
     struct aec_delay_est e;
@@ -1861,13 +1978,17 @@ static void echo_follow(struct mic_state *m)
     if (diff > ECHO_JUMP_SAMPLES || diff < -ECHO_JUMP_SAMPLES) {
         m->ref_shift = target;
         m->shift_jumps++;
+        m->moving = 0;
         LOGI(TAG, "echo canceller: the echo is %+d ms after the reference (confidence %.1f): reference read %+d ms "
                   "(move %lu)", e.delay * 1000 / AEC_RATE, e.conf, -m->ref_shift * 1000 / AEC_RATE, m->shift_jumps);
+    } else if (m->drift_out && !m->moving && diff < ECHO_HOLD_SAMPLES && diff > -ECHO_HOLD_SAMPLES) {
+        return;
     } else if (diff > 0) {
         m->ref_shift += diff < ECHO_SLEW_SAMPLES ? diff : ECHO_SLEW_SAMPLES;
     } else if (diff < 0) {
         m->ref_shift += diff > -ECHO_SLEW_SAMPLES ? diff : -ECHO_SLEW_SAMPLES;
     }
+    m->moving = m->ref_shift != target;
 }
 
 static void echo_text(struct mic_state *m, char *buf, int cap)
@@ -1889,10 +2010,15 @@ static void aec_run(struct mic_state *m, int16_t *mono, int n, uint64_t slot)
 {
     int i = 0, F = m->aec_frame;
     if (slot) {
-        (void)aec_ref_get(slot, m->ref_raw, n);
+        /* how much later than at the start the echo is, between the two timelines, for the clocks alone */
+        int steady;
+        double drift = ref_drift_at(slot + (uint64_t)n, &steady) - aec_drift_at(&m->cap_tl.drift, slot + (uint64_t)n);
+        m->drift_out = steady && m->cap_tl.drift.steady;
+        m->drift_ms = (float)(drift * 1000 / AEC_RATE);
+        (void)aec_ref_get((uint64_t)((int64_t)slot - (int64_t)drift), m->ref_raw, n);
         (void)aec_delay_push(m->dt, mono, m->ref_raw, n);
         echo_follow(m);
-        m->ref_got += (unsigned long)aec_ref_get((uint64_t)((int64_t)slot - (int64_t)m->ref_shift), m->ref_blk, n);
+        ref_read(m, slot, m->ref_shift + drift, n);
     }
     else
         memset(m->ref_blk, 0, sizeof(int16_t) * (size_t)n);
@@ -1943,7 +2069,7 @@ static void siri_mute(struct mic_state *m, int16_t *mono, int n, uint64_t slot)
 
 static void aec_log(struct mic_state *m)
 {
-    char extra[160], delay[256];
+    char extra[160], delay[256], drift[96];
     double db = 0;
     if (!m->aec)
         return;
@@ -1954,11 +2080,13 @@ static void aec_log(struct mic_state *m)
     if (m->aec_e_out > 0 && m->aec_e_mic > 0)
         db = 10.0 * log10(m->aec_e_mic / m->aec_e_out);
     echo_text(m, delay, sizeof(delay));
+    snprintf(drift, sizeof(drift), "clock drift %+.1f ms %s (mic %+.2f ms/s)", m->drift_ms,
+             m->drift_out ? "taken out" : "so far, not steady", m->cap_tl.drift.rate * 1000);
     LOGI(TAG, "echo canceller %s: %lu frames (%lu us each), %lu with far-end sound: %.1f dB less on those; reference "
-              "%lu of %lu samples (FABSDS played); %s; %s; mic timeline placed again after %lu xruns (locked, the queue "
+              "%lu of %lu samples (FABSDS played); %s; %s; %s; mic timeline placed again after %lu xruns (locked, the queue "
               "said %+ld..%+ld ms from it)",
          g_aec_ops->name, m->aec_frames, m->aec_frames ? (unsigned long)(m->aec_us / m->aec_frames) : 0, m->aec_far, db,
-         m->ref_got, m->ref_samples, extra, delay, m->cap_tl.resyncs, slots_ms(m->cap_tl.err_min),
+         m->ref_got, m->ref_samples, extra, delay, drift, m->cap_tl.resyncs, slots_ms(m->cap_tl.err_min),
          slots_ms(m->cap_tl.err_max));
     aec_stats_reset(m);
     tl_report_reset(&m->cap_tl);

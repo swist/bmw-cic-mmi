@@ -5,7 +5,8 @@
  * Why: FABSDS playback buffering and the downstream audio/amplifier path put the echo hundreds of
  * milliseconds after the reference (~300..430 ms) with ~1..2 ms/s of playback/capture clock drift, while
  * the canceller's filter covers only 0..128 ms: without delay alignment the filter removes nothing of the
- * echo, whereas shifting the reference to match brings the echo inside the filter window. */
+ * echo, whereas shifting the reference to match brings the echo inside the filter window. The caller takes the
+ * clocks' drift out of the reference first where it could measure it (aec_drift.h): the echo then stays in one place. */
 #ifndef AEC_DELAY_H
 #define AEC_DELAY_H
 
@@ -15,6 +16,10 @@ struct aec_delay;
 
 struct aec_delay *aec_delay_new(void);
 void aec_delay_free(struct aec_delay *d);
+
+/* Where the echo should be, in samples at 16 kHz: an earlier call's. An estimate near it is believed at once, one far
+ * from it only when it lasts. */
+void aec_delay_hint(struct aec_delay *d, int delay);
 
 /* n samples at 16 kHz of the raw mic and of the reference as placed (not shifted), captured at the same slots.
  * Returns 1 when a new estimate was made (about once a second while the reference has sound; twice until found). */
