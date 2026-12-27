@@ -37,8 +37,12 @@
 #define AGREE 16                    /* 4 ms: two estimates this close agree */
 #define CONF_ONE 14.0f              /* not found yet: accept a single high-confidence estimate immediately rather than
                                        waiting several seconds for two agreeing ones while echo passes through */
-#define DRIFT_MAX 160               /* 40 ms: once trusted, a move this small is taken at once (drift); larger ones need
-                                       two estimates that agree (a timeline placed again after an xrun) */
+#define NEAR 160                    /* 40 ms: a move of the echo this small needs two estimates that agree (one within
+                                       AGREE is taken at once); a larger one, FAR_RUN of them or two above CONF_ONE.
+                                       Estimates share sound (2 s windows, a smoothed spectrum), so two weak ones in a
+                                       row say little: in a car's logs such pairs moved a good reference by 200..400 ms
+                                       in the middle of a call, and the echo passed until it was found again */
+#define FAR_RUN 4
 
 typedef struct {
     float re, im;
@@ -51,7 +55,10 @@ struct aec_delay {
     cpx *win;                       /* cache-line aligned ring of WIN decimated samples: (mic, reference) */
     int n_line, wpos, wq, wqc, filled, since;
     float ref_e[4];                 /* sum of ref^2 in each QWIN quarter of win */
-    int locked, delay4, prev4, have_prev, last4, have_s;
+    int locked, delay4, prev4, last4, have_s;
+    int run;                        /* estimates in a row that agree with the one before, this far (0: none yet) */
+    int strong;                     /* ... those of them above CONF_ONE */
+    int hint4, have_hint;           /* aec_delay_hint */
     float conf;
     unsigned long estimates, rejected, quiet;
     /* transform tables and work arrays */
@@ -159,6 +166,33 @@ void aec_delay_free(struct aec_delay *d)
 static int iabs(int v)
 {
     return v < 0 ? -v : v;
+}
+
+void aec_delay_hint(struct aec_delay *d, int delay)
+{
+    if (!d)
+        return;
+    d->hint4 = delay / DEC;
+    d->have_hint = 1;
+}
+
+/* An estimate that is sure enough to count: whether the echo is there. */
+static int believed(struct aec_delay *d, int at)
+{
+    const int known = d->locked || d->have_hint, off = known ? iabs(at - (d->locked ? d->delay4 : d->hint4)) : 0;
+    if (d->run && iabs(at - d->prev4) <= AGREE)
+        d->run++;
+    else
+        d->run = 1, d->strong = 0;
+    d->strong += d->conf >= CONF_ONE;
+    d->prev4 = at;
+    if (!known)
+        return d->run >= 2 || d->conf >= CONF_ONE;
+    if (off <= AGREE || (!d->locked && off <= NEAR))
+        return 1;
+    if (off <= NEAR)
+        return d->run >= 2;
+    return d->run >= FAR_RUN || d->strong >= 2;
 }
 
 /* Forward column step: win ring (oldest first, rows 8..15 zero) -> d->a (16 x RS), split at ring wrap and row 7 end. */
@@ -357,18 +391,12 @@ static int estimate(struct aec_delay *d)
     d->estimates++;
     if (d->conf < CONF_MIN) {
         d->rejected++;
+        d->run = d->strong = 0;
         return 1;
     }
-    if (d->locked && iabs(best - d->delay4) <= DRIFT_MAX) {
-        d->delay4 = best;
-        d->have_prev = 0;
-    } else if ((d->have_prev && iabs(best - d->prev4) <= AGREE) || (!d->locked && d->conf >= CONF_ONE)) {
+    if (believed(d, best)) {
         d->delay4 = best;
         d->locked = 1;
-        d->have_prev = 0;
-    } else {
-        d->prev4 = best;
-        d->have_prev = 1;
     }
     return 1;
 }
