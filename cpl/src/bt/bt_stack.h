@@ -53,21 +53,30 @@ const char *bt_stack_mac(const struct bt_stack *bt);
 void bt_stack_bd_addr(const struct bt_stack *bt, uint8_t out[6]);
 
 /* Initiates an outgoing ACL + Auth + Encrypt + SDP + RFCOMM connection to the
- * next phone in the calling order: picked by hand (bt_phones_ask) or the phone CarPlay ended with, main, the last ones
- * used, the rest (skipping any marked manually disconnected unless force=1). Returns 0 if paging started, -1 if no
- * eligible bonded phone or busy. */
+ * next phone in the calling order: picked by hand (bt_phones_ask), main, the last ones used, the rest (skipping any
+ * marked manually disconnected unless force=1). Returns 0 if paging started, -1 if no eligible bonded phone or busy. */
 int bt_stack_page_bonded(struct bt_stack *bt, int force);
 
 /* Drops the active RFCOMM/ACL connection (e.g. after AirPlay iAP2 tunnel is up). */
 void bt_stack_drop_link(struct bt_stack *bt);
+
+/* The phone that ran CarPlay left it (its Wi-Fi dropped, it walked away): call it back over Bluetooth, which is what
+ * makes an iPhone that is still or again on our Wi-Fi start CarPlay. peer_mac: that phone ("AA:BB:..."); only it is
+ * called, with the usual back-off when it does not answer, unless a phone was picked on the Phones page (that one
+ * then goes first, the order as usual). Unknown or NULL: the calling order. force 0 leaves a phone marked manually
+ * disconnected alone; force 1 (Connect pressed) clears those marks and the hold-off below. Nothing while a link is up,
+ * a call is out, "add a phone" runs, CarPlay holds a phone, a pairing code is on the screen, or calls are held off.
+ * 0 if a call is due now, -1 if not. */
+int bt_stack_recall(struct bt_stack *bt, const char *peer_mac, int force);
+/* off 1: no call goes out by itself (the car is being switched off) until off 0; one that falls due meanwhile waits. */
+void bt_stack_recall_hold(struct bt_stack *bt, int off);
 
 /* Reconnect policy: suppress auto-paging for peer_mac until cleared or reboot. */
 void bt_stack_mark_manual_disconnect(struct bt_stack *bt, const char *peer_mac);
 void bt_stack_clear_manual_disconnect(struct bt_stack *bt);
 int bt_stack_is_manually_disconnected(const struct bt_stack *bt, const char *peer_mac);
 
-/* CarPlay runs with this phone: no other may call in, and no call goes out. NULL: it ended; with no Bluetooth link up,
- * that phone is then called again first (not if it was disconnected by hand), and again like a call that failed. */
+/* CarPlay runs with this phone: no other may call in. NULL: it ended. */
 void bt_stack_hold(struct bt_stack *bt, const char *peer_mac);
 /* CarPlay ran with this phone: it is the last one used now. */
 void bt_stack_mark_used(struct bt_stack *bt, const char *peer_mac);

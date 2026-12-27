@@ -19,14 +19,22 @@ Clone with `--recurse-submodules` (or run `git submodule update --init --recursi
 
 ## Required CIC coding
 
-Code the CIC (`CIC` / `HU_CIC`, e.g. with NCS Expert on E-series or E-Sys / BimmerCode on F-series):
+Code the CIC, then the Combox or MULF2 if the car has one (e.g. with NCS Expert on E-series or E-Sys on F-series), and
+restart the CIC:
 
-| Parameter    | Value   | Why                                                                                                  |
-| ------------ | ------- | ---------------------------------------------------------------------------------------------------- |
-| `REMOTE_HMI` | `aktiv` | Required for HmiMain to load plugins (without it, installed plugins do not appear in Multimedia).    |
-| `SVS`        | `aktiv` | Required for voice/call audio and microphone. [Troubleshoot CarPlay](cpl/README.md#troubleshooting). |
+| Component             | Field           | Set to                                                                 |
+| --------------------- | --------------- | ---------------------------------------------------------------------- |
+| CIC (`CIC`/`HU_CIC`)  | `REMOTE_HMI`    | `aktiv`                                                                |
+| CIC                   | `SVS`           | `aktiv`                                                                |
+| CIC                   | `MIC_OVER_MOST` | `aktiv` (`nicht_aktiv` if the microphone is wired directly to the CIC) |
+| Combox                | `BT_EIN_AUS`    | `aktiv`                                                                |
+| MULF2 High, no TCU    | `MIC_SOURCE`    | `mic_from_wire` (not confirmed on a car yet)                           |
+| MULF2 High with a TCU | `MIC_SOURCE`    | `mic_from_most_or_no_mic` (not confirmed on a car yet)                 |
+| MULF2 basic           | nothing to code |                                                                        |
+| TCU                   | nothing to code |                                                                        |
 
-Leave `MIC_OVER_MOST` set to match your car's microphone wiring (`aktiv` if the microphone connects through Combox/TCU/ULF over MOST, `nicht_aktiv` if wired directly to the CIC).
+Without `REMOTE_HMI` the plugins do not appear in Multimedia. The other fields are for voice/call audio and the
+microphone: [Troubleshoot CarPlay](cpl/README.md#troubleshooting).
 
 Licences are per directory: `aa/LICENSE.md`, `cpl/LICENSE`, `com/c64avc/LICENSE`, `com/instmenu/LICENSE.md`,
 `com/wireless/realtek/LICENCE.rtlwifi-firmware.txt`; `NOTICE` lists the third-party components.

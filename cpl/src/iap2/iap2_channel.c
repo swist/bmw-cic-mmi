@@ -173,7 +173,9 @@ static int is_periodic_message(uint16_t id)
 }
 
 /* Messages whose body may be logged: requests, answers and flags. The rest get
- * their length only. A new message is not logged until it is listed here. */
+ * their length only. A new message is not logged until it is listed here.
+ * CarPlayAvailability is left out: besides its flags it carries the iPhone's
+ * USB serial number and Bluetooth address, and iap2_client logs the flags. */
 static int is_loggable_body(uint16_t id)
 {
     switch (id) {
@@ -184,7 +186,6 @@ static int is_loggable_body(uint16_t id)
     case IAP2_MSG_STOP_CALL_STATE_UPDATES:
     case IAP2_MSG_START_COMMUNICATIONS_UPDATES:
     case IAP2_MSG_STOP_COMMUNICATIONS_UPDATES:
-    case IAP2_MSG_CARPLAY_AVAILABILITY:
     case IAP2_MSG_WIRELESS_CARPLAY_UPDATE:
     case IAP2_MSG_START_NOW_PLAYING_UPDATES:
     case IAP2_MSG_STOP_NOW_PLAYING_UPDATES:

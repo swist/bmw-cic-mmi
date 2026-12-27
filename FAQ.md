@@ -2,6 +2,7 @@
 
 - [Before you start](#before-you-start)
   - [Which head units work?](#which-head-units-work)
+  - [Which iPhones work?](#which-iphones-work)
   - [What coding does the car need?](#what-coding-does-the-car-need)
   - [Which USB port do I use?](#which-usb-port-do-i-use)
 - [Installing](#installing)
@@ -35,6 +36,10 @@ How to tell which one you have:
 Support depends on the **HmiMain build**, not the car model or the head unit's part number. The installer writes the
 build to `CICINFO.TXT` on the stick. Compare it with the list in
 [`cpl/README.md`](cpl/README.md#supported-hmimain-builds).
+
+### Which iPhones work?
+
+Wired CarPlay needs **iOS 16 or later**.
 
 ### What coding does the car need?
 
@@ -83,7 +88,8 @@ ones such as the RTL8851BU in the TP-Link Archer TX10UB Nano, do not work: Conne
 ### Why does the phone charge but wired CarPlay never start?
 
 Almost always the cable. Use a real data cable, preferably a short USB 2.0 one, and try a few. Keep the phone unlocked
-and give the "Trust This Computer" prompt a minute or two.
+and give the "Trust This Computer" prompt a minute or two. If the log says `CarPlay mode request failed` on every try,
+check the iOS version first: see [Which iPhones work?](#which-iphones-work).
 
 ### Why is there no microphone in Siri or calls?
 

@@ -39,33 +39,39 @@ without the DSP decoder blobs (the TI tools are then not needed).
 
 | HmiMain build                             | Date       | DSP image | Status |
 | ----------------------------------------- | ---------- | --------- | ------ |
+| `CIC_L6_Release B1008-515-0831B` Build 5  | 2008/07/31 | 2021504   | ❌     |
 | `CIC_L6_Release B1108-520-0835C` Build 5  | 2008/08/25 | 2021600   | ❌     |
 | `CIC_L6_Release B0903-500-0846A` Build 43 | 2008/11/10 | 2021600   | ❌     |
 | `CIC_L6_Release B0909-500-0920E` Build 84 | 2009/05/27 | 2026684   | 🟡     |
 | `CIC_L6_Release B1003-500-0947B` Build 51 | 2009/11/13 | 2026684   | 🟡     |
-| `CIC_L6_1009 B1009-500-1019C` Build 91    | 2010/05/06 | 2356132   | ✅     |
+| `CIC_L6_1009 B1009-500-1019C` Build 91    | 2010/05/06 | 2356132   | 🟡     |
 | `CIC_L6_1009 B1009-500-1023AJ` Build 100  | 2010/06/09 | 2356132   | 🟡     |
 | `CIC_L6_1009 B1009-500-1023B` Build 103   | 2010/06/14 | 2362232   | 🟡     |
 | `CIC_L6_1009 B1009-500-1023BJ` Build 106  | 2010/07/01 | 2356132   | 🟡     |
 | `CIC_L6_1009 B1009-500-1023C` Build 107   | 2010/07/01 | 2362340   | 🟡     |
-| `CIC_L6_1103 B1103-500-1048A` Build 43    | 2010/11/26 | 2363004   | ✅     |
+| `CIC_L6_1103 B1103-500-1048A` Build 43    | 2010/11/26 | 2363004   | 🟡     |
 | `CIC_L6_1103 B1103-500-1049A` Build 44    | 2010/12/03 | 2363004   | 🟡     |
 | `CIC_L6_1107 B1107-501-1121A` Build 11    | 2011/05/20 | 2363004   | ✅     |
 | `CIC_L6_1107 B1107-501-1123B` Build 14    | 2011/06/06 | 2363004   | ✅     |
-| `CIC_L6_1107 B1107-501-1123C` Build 15    | 2011/07/12 | 2363004   | 🟡     |
-| `CIC_L6_1107 B1107-501-1123I` Build 23    | 2011/08/31 | 2363004   | 🟡     |
-| `CIC_L6_1107 B1107-501-1123L` Build 32    | 2011/10/21 | 2363004   | 🟡     |
-| `CIC_L6_1107 B1107-501-1123O` Build 38    | 2011/11/25 | 2363004   | 🟡     |
-| `CIC_L6_1107 B1107-501-1123Q` Build 41    | 2012/01/12 | 2363004   | 🟡     |
+| `CIC_L6_1107 B1107-501-1123C` Build 15    | 2011/07/12 | 2363004   | 🟢     |
+| `CIC_L6_1107 B1107-501-1123I` Build 23    | 2011/08/31 | 2363004   | ✅     |
+| `CIC_L6_1107 B1107-501-1123L` Build 32    | 2011/10/21 | 2363004   | ✅     |
+| `CIC_L6_1107 B1107-501-1123O` Build 38    | 2011/11/25 | 2363004   | ✅     |
+| `CIC_L6_1107 B1107-501-1123Q` Build 41    | 2012/01/12 | 2363004   | ✅     |
 | `CIC_L6_1107 B1107-501-1123S` Build 46    | 2012/04/05 | 2363004   | ✅     |
-| `CIC_L6_1203 B1203-490-1135A` Build 68    | 2011/08/31 | 2363004   | 🟡     |
-| `CIC_L6_1203 B1203-490-1143A` Build 72    | 2011/10/21 | 2363004   | 🟡     |
-| `CIC_L6_1203 B1203-490-1215A` Build 105   | 2012/04/05 | 2363004   | 🟡     |
-| `CIC_L5_1107 B1107-501-1121A` Build 12    | 2011/05/20 | 2363004   | 🟡     |
-| `CIC_L5_1203 B1203-490-1207A` Build 77    | 2012/02/09 | 2363004   | 🟡     |
+| `CIC_L6_1203 B1203-490-1135A` Build 68    | 2011/08/31 | 2363004   | 🟢     |
+| `CIC_L6_1203 B1203-490-1143A` Build 72    | 2011/10/21 | 2363004   | 🟢     |
+| `CIC_L6_1203 B1203-490-1215A` Build 105   | 2012/04/05 | 2363004   | 🟢     |
+| `CIC_L5_1107 B1107-501-1121A` Build 12    | 2011/05/20 | 2363004   | 🟢     |
+| `CIC_L5_1203 B1203-490-1207A` Build 77    | 2012/02/09 | 2363004   | 🟢     |
 
-✅ supported, tested in a car · 🟡 supported, not tested in a car · ❌ not supported: update the CIC's software to a
-supported build first
+✅ supported, tested in a car · 🟢 supported, not tested in a car · 🟡 supported, not recommended · ❌ not supported:
+update the CIC's software to a supported build first
+
+🟡 builds (up to B1103) have the older USB host driver, which cannot reset the USB controller itself. When the USB
+link to the iPhone hangs, CarPlay can stay down until the CIC is restarted (hold the volume knob until it restarts).
+From B1107 on, the driver resets the controller and CarPlay comes back after the hang. On a 🟡 build, update the CIC's
+software to a B1107 or later build if you can.
 
 If your HmiMain or DSP image is not listed:
 
@@ -119,7 +125,7 @@ touches; if it cannot be written, the mark stays on the choice before.
 ## Settings on the CIC (Settings button)
 
 The CarPlay page has four buttons, Connect, Disconnect, Phones and **Settings**, then a blank line and the status line
-("Waiting" while there is nothing else to say). Settings opens a page with three rows, each with BMW's own checkbox, and
+("Waiting" while there is nothing else to say). Settings opens a page with four rows, each with BMW's own checkbox, and
 the **Wi-Fi codecs** and **Dark mode** rows, which open a page (see [the codecs](#wi-fi-codecs-lossless-music-over-wi-fi) and
 [Dark mode](#dark-mode)): pushing a checkbox row switches it on or off, and the page stays
 open. Back goes to the CarPlay page:
@@ -129,14 +135,15 @@ open. Back goes to the CarPlay page:
 | Logging | `logs.on` (on) | `plugin.log` at once, the session's logs (`cicplay.log` and the rest) from the next Connect |
 | Auto-open | `autostart.off` (off) | at once |
 | Radio with CarPlay | `keeppic.on` (on) | at once (see [Radio with CarPlay](#radio-with-carplay)) |
+| CIC messages | `popups.on` (on) | the next time CarPlay is shown (see [below](#cic-messages-over-carplay)) |
 | Wi-Fi codecs | `wifi_pcm.on` (no AAC), `wifi_alac.on` (ALAC), `wifi_lpcm.off` (no LPCM) | from the next Connect |
 
 The tick is how the setting really is: if its file cannot be written or removed, the setting and its tick stay as they
 were and the line under the rows says "Not saved". If auto-open cannot run, its row says why: "Auto-open (crash)",
 "(noHMI)", "(noUSB)" or "(pause)"; after a crash and while paused its tick is off. Auto-open is the
 same switch as **Auto-open** in the install menu's **Config**. Everything else is set from the stick (the install menu or
-`CPLSET/`). A stick installed later also sets these: `autostart.off`, `keeppic.on`, `wifi_pcm.on`, `wifi_alac.on` and `wifi_lpcm.off` as the stick has them,
-`logs.on` only when the stick has it.
+`CPLSET/`). A stick installed later also sets these: `autostart.off`, `keeppic.on`, `wifi_pcm.on`, `wifi_alac.on` and
+`wifi_lpcm.off` as the stick has them, `logs.on` and `popups.on` only when the stick has them.
 
 The page is a plain RHMI state. Its rows are `checkbox` components: `model` is a `raBoolModel` (the tick, sent with
 `PluginApp::updateModel(unsigned, bool)`), `textModel` the text. HmiMain does not move the tick when a row is pushed, it
@@ -147,23 +154,11 @@ that `updateModel`, a row that is on has a `*` before its name.
 
 ## CIC messages over CarPlay
 
-An empty file `popups.on` in `CPLSET/` on the stick lets the CIC's own popups (Check Control messages, "Ignition
-switched on!", an incoming call) show over CarPlay. It is a switch: the installer copies it to
-`/mnt/hbdebug/cpl/` and removes it from there when the stick no longer has it. Off by default. While it is on and a
-CarPlay session is on screen:
+Shows the CIC's own popups (Check Control messages, "Ignition switched on!", an incoming call) over CarPlay, which then
+fills the whole screen. Off by default.
 
-- HmiMain's menu layer stays shown above the CarPlay picture, so its popups draw over it.
-- Page 410 is put in the stock TerminalUI's whole-screen mode (`TERMINALUI_FULLSCREEN`, RHMI property 13 of the
-  terminalUI component), so HmiMain draws no left column, title, status bar or split-screen tab around it.
-- In that mode the stock TerminalUI background (`CPeerL6ToolTUIBackground`) would draw two side panels over CarPlay.
-  The plugin hooks that class's vtable in HmiMain's writable data (no code is patched) so that it neither loads nor
-  paints them. HmiMain calls these methods through the class's second base, so both parts of the vtable group are
-  hooked; before writing, the plugin checks every entry and the thunks' targets, and leaves everything as it is if
-  one does not match. Tried in a car on B1107-501-1121A; the layout is the same in B1107-501-1123C, B1107-501-1123S,
-  B1203-490-1135A and B1203-490-1215A.
-- MENU then reaches the page too and does what `buttons.txt` says (default `home`); `option` (`cic_home`) leaves.
-
-Off, none of this runs and nothing of HmiMain is hooked.
+To turn it on, tick **CIC messages** in CarPlay's [Settings](#settings-on-the-cic-settings-button), or put an empty file
+`popups.on` in `CPLSET/` on the stick before installing.
 
 ## Wi-Fi codecs (lossless music over Wi-Fi)
 
@@ -186,15 +181,15 @@ The answer is in the log (`logs.on`), `CPLOGS/` on the stick after the next inst
 ## Languages
 
 The CarPlay page follows the language set on the CIC: the button labels, the settings page with its title and the
-status line are shown in English, German, French, Italian, Spanish, Dutch, Portuguese or Polish (any other language:
-English).
+status line are shown in English, German, French, Italian, Spanish, Dutch, Portuguese, Polish, Russian,
+Simplified Chinese (mmi.language 11; any other language, including Traditional Chinese: English).
 CPPlugin.so looks once a second, and when the page opens, at which language HmiMain shows its own menus in, so a
 language that is known late or changed shows up while the page is open. It finds this through HmiMain's exported symbols
 (`TextDatabaseSubsystem::m_pInstance` and the vtables of the objects behind it), not by address, and checks the objects'
 classes before reading; the layout behind them was checked on B1107-501-1123S only. If it is not found,
 CPPlugin.so uses the RHMI data model `mmi.language`, read like `vehicle.location` and asked for when the page opens, on
-Connect and on Settings and its rows until the CIC has sent it once. Texts go to the CIC as UTF-16, so accents and
-Polish letters come out right (should HmiMain lack the functions for that, as Latin-1, with the Polish letters written without their accents).
+Connect and on Settings and its rows until the CIC has sent it once. Texts go to the CIC as UTF-16, so accents,
+Polish letters and Chinese characters come out right (should HmiMain lack the functions for that, as Latin-1, with the Polish letters written without their accents).
 
 The English texts are in `src/cic/cpl_messages.h`, their translations in `src/cic/cpl_i18n.h`. CPPlugin.so (NOR flash)
 holds only the button labels and the idle status "Waiting"; every other text is translated by libcicplay.so, so a status
@@ -258,6 +253,9 @@ stick without it turns it off.
 ## Troubleshooting
 
 - **No call or Siri audio (voice connection refused):** open an issue with `CPLINSTALL.TXT` from the stick.
+- **No CarPlay navigation prompts on an Asian CIC:** turn on **ASN nav prompts** in the install menu's **Config**, or put
+  an empty file `apnnav.on` in `CPLSET/` on the stick before installing, then restart the CIC. This is experimental and off
+  by default. It changes the CIC's navigation program in RAM only, so turning it off and restarting undoes it.
 
 ## Licence
 

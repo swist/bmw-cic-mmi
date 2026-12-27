@@ -441,7 +441,10 @@ int pair_record_save(const struct pair_record *pr, const char *path)
         ok = 0;
     free(xml);
     if (!ok || rename(tmp, path) != 0) {
-        LOGE(TAG, "could not write the pair record %s", path);
+        /* The file name is the phone's UDID, so only the folder is logged. */
+        const char *slash = strrchr(path, '/');
+        LOGE(TAG, "could not write the pair record in %.*s", slash ? (int)(slash - path) : 1,
+             slash ? path : ".");
         remove(tmp);
         return -1;
     }
