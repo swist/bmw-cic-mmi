@@ -1341,19 +1341,24 @@ static void again_arm_locked(void)
 }
 
 /* The screen goes back (flip thread): the capture first, then a list with the menu and the camera's layer, unless our own
- * first show was up and HmiMain has shown a list over it. Under the plugin's show the menu has alpha 0, which is in no
- * list of HmiMain's and transparent in ours: its opacity back too. The plugin's next job has HmiMain apply its real one.
+ * first show was up and HmiMain has shown a list over it. The camera's layer is left out only when the plugin is sure
+ * that the user went to another page and no view is up (CPL_L1AUTO_NO_VIEW): with no video signal the capture buffer's
+ * old content (a green or noisy square) would show through the menu until HmiMain's own list. A view that comes up now
+ * is not lost: HmiMain's list with cid 28 goes through the hook and replaces this one.
+ * Under the plugin's show the menu has alpha 0, which is in no list of HmiMain's and transparent in ours: its opacity
+ * back too. The plugin's next job has HmiMain apply its real one.
  * again: from the flip thread's own show (not the plugin's), ours may come up again without the job
  * (auto_again_locked). */
 static void auto_back_locked(const char *why, int again)
 {
     static int cids[2] = {L1_CID_MENU, L1_CID_VIDEO};
     int held = L1S.autost == AUTO_HELD, rc = 0, rc2 = 0, list = held || L1S.hmi_shows == L1S.auto_shows;
+    int no_view = list && L1S.auto_fn && L1S.auto_fn(CPL_L1AUTO_NO_VIEW) == 1;
     L1S.want = 0;
     L1S.autost = AUTO_BACK;
     handback_locked(why);
     if (list)
-        rc = L1S.real_show(cids, 2, 0);
+        rc = L1S.real_show(cids, no_view ? 1 : 2, 0);
     if (held)
         rc2 = g_l1api.opacity(L1_CID_MENU, 255, 0);
     /* Ours may come up again without the job, also after the plugin's take: its next job, which would show the picture
@@ -1365,7 +1370,7 @@ static void auto_back_locked(const char *why, int again)
     else
         L1S.again = 0;
     LOGI(TAG, "screen given back without the plugin's job (%s): %s rc %d, menu opacity rc %d%s", why,
-         list ? "list {256, 28}" : "HmiMain's own list is up", rc, rc2,
+         !list ? "HmiMain's own list is up" : no_view ? "list {256}" : "list {256, 28}", rc, rc2,
          L1S.again ? "; ours again once the plugin's checks say yes" : "");
 }
 

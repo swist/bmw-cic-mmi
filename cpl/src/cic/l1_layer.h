@@ -126,7 +126,9 @@ void l1_handback(const char *why);
  *    HmiMain's either is seen first (blocked) or comes after ours (and replaces it).
  *  - fn(CPL_L1AUTO_SHOWN), once it is shown.
  *  - Until the plugin's job takes over, fn(CPL_L1AUTO_MAY) is asked every auto_ms: 0 gives the screen back (capture
- *    bound, then the list {256, 28} unless HmiMain has shown one of its own since).
+ *    bound, then the list {256, 28} unless HmiMain has shown one of its own since; {256} alone if
+ *    fn(CPL_L1AUTO_NO_VIEW) says 1: without a video signal cid 28 is whatever the capture buffer holds, and it shows
+ *    through the menu until HmiMain's own list comes).
  *  - Until then, a list of HmiMain's on display 0 without cid 28 is answered at once, in the hook on HmiMain's thread:
  *    fn(CPL_L1AUTO_MAY) 1 shows ours over it again, 0 gives the screen back (no list: HmiMain's is up).
  *  - Until then too, once the flip thread has given the screen back (fn said 0, or a cid 28 list came), fn(CPL_L1AUTO_MAY)
@@ -134,7 +136,8 @@ void l1_handback(const char *why);
  *    and L1 come back as at the first picture. A show given back again within 2 s doubles that wait (up to 3 s).
  *  - From l1_take on (the plugin's own show: HmiMain's menu surface has alpha 0 then) the question goes on every auto_ms,
  *    so that a camera or parking view never waits for the plugin's next job. 0 binds the capture back, shows {256, 28}
- *    and gives the menu surface its opacity back (HmiMain's SetAlpha had sent alpha 0 on to layermanager). The state is
+ *    (or {256}, as above) and gives the menu surface its opacity back (HmiMain's SetAlpha had sent alpha 0 on to
+ *    layermanager). The state is
  *    L1ST_GIVEN until the plugin has put HmiMain's own alpha and list back (l1_handback, then l1_auto_end). Until then,
  *    and at a camera's list, HmiMain's lists get the menu (256) that its alpha 0 keeps out of them. Until then too, ours
  *    comes back as above once fn(CPL_L1AUTO_MAY) has said 1 for again_ms (the user back while the job still waits).
