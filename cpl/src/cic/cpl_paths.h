@@ -50,10 +50,11 @@
 /* Written by libcicplay: the CIC's libsse.so with its costly functions replaced (src/cic/aec_sse_fast.h). */
 #define CPL_AEC_LIB CPL_DIR "/libsse_fast.so"
 /* Written by libcicplay, not the stick: where the echo was (ms after the
- * reference) early in the last call that found it, so the first call after a
- * restart starts there (voice_qnx.c echo_load). Kept with the AirPlay state,
+ * reference, the clocks' drift taken out) in the last call that found it, so the
+ * first call after a restart starts there (voice_qnx.c echo_load). Not the
+ * echo_ms.txt of earlier versions, which has the drift in it. Kept with the AirPlay state,
  * which the installer never touches. */
-#define CPL_ECHO_MS_TXT CPL_STATE_DIR "/echo_ms.txt"
+#define CPL_ECHO_MS_TXT CPL_STATE_DIR "/echo_path_ms.txt"
 /* Display lead passed to cicaalive ("vlead=N"): how long after its ring arrival
  * a picture is due. 150 ms covers slow P pictures (typical decode 43-49 ms,
  * peaks up to ~150 ms); later pictures are shown as soon as decoded. */
