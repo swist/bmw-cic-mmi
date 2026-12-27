@@ -306,6 +306,9 @@
  * media is paused. A display start leaves a source that plays alone too. Playback started in CarPlay takes the sound
  * (cpl_keep.h). Read at each display start; the settings row acts at once. */
 #define CPL_KEEPPIC_ON CPL_DIR "/keeppic.on"
+/* Louder speech (Settings' "Speech volume", or CPLSET on the stick): dB added to prompts and Siri, 0, 3, 6 or 9; without
+ * the file 6. Calls get none: it would add to the echo. Read when a phrase starts (voice_gain.h). */
+#define CPL_VOICEGAIN_TXT CPL_DIR "/voicegain.txt"
 
 /* Native 1280x480 route, the only CarPlay video route: the phone is offered
  * 1280x480 (one 1280x480 view area, CPL_WIDE_MM_W x CPL_WIDE_MM_H), and the DSP writes YCbCr 4:2:2 into surfaces of our own on

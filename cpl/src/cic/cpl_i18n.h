@@ -186,20 +186,20 @@ static const struct cpl_tr kCplTr[] = {
 /* Group 3, only in libcicplay.so: the settings page (the Settings button). Laid out like group 1: a line per
  * language (en de fr it es nl pt pl ru zh-Hans), CPL_S_WORDS words on each, in CPL_S_* order, separated by '|'. */
 enum {
-    CPL_S_LOGS, CPL_S_AUTO, CPL_S_RADIO, CPL_S_POPUPS, CPL_S_NOT_SAVED, CPL_S_CRASH, CPL_S_NO_HMI, CPL_S_NO_USB, CPL_S_PAUSE, CPL_S_WORDS
+    CPL_S_LOGS, CPL_S_AUTO, CPL_S_RADIO, CPL_S_POPUPS, CPL_S_SPEECH, CPL_S_NOT_SAVED, CPL_S_CRASH, CPL_S_NO_HMI, CPL_S_NO_USB, CPL_S_PAUSE, CPL_S_WORDS
 };
 static const char kCplSetWords[] =
-    CPL_MSG_S_LOGS "|" CPL_MSG_S_AUTO "|" CPL_MSG_S_RADIO "|" CPL_MSG_S_POPUPS "|" CPL_MSG_S_NOT_SAVED "|"
+    CPL_MSG_S_LOGS "|" CPL_MSG_S_AUTO "|" CPL_MSG_S_RADIO "|" CPL_MSG_S_POPUPS "|" CPL_MSG_S_SPEECH "|" CPL_MSG_S_NOT_SAVED "|"
     CPL_MSG_AUTO_CRASH "|" CPL_MSG_AUTO_NO_HMI "|" CPL_MSG_AUTO_NO_USB "|" CPL_MSG_AUTO_PAUSE "\n"   /* en */
-    "Protokolle|Autostart|Radio mit CarPlay|CIC-Meldungen|Nicht gespeichert|Absturz|HMI fehlt|USB fehlt|Pause\n"   /* de */
-    "Journaux|Ouverture auto|Radio avec CarPlay|Messages CIC|Non enregistré|plantage|HMI absent|USB absent|pause\n"   /* fr */
-    "Registri|Avvio automatico|Radio con CarPlay|Messaggi CIC|Non salvato|errore|HMI assente|USB assente|pausa\n"   /* it */
-    "Registros|Autoinicio|Radio con CarPlay|Mensajes CIC|No guardado|bloqueo|HMI ausente|USB ausente|pausa\n"   /* es */
-    "Logbestanden|Auto-openen|Radio met CarPlay|CIC-meldingen|Niet opgeslagen|crash|HMI ontbreekt|USB ontbreekt|pauze\n"   /* nl */
-    "Registos|Início auto|Rádio com CarPlay|Mensagens CIC|Não guardado|falha|HMI ausente|USB ausente|pausa\n"   /* pt */
-    "Logi|Autostart|Radio z CarPlay|Komunikaty CIC|Nie zapisano|awaria|brak HMI|brak USB|pauza\n"   /* pl */
-    "Логи|Автооткрытие|Радио с CarPlay|Сообщения CIC|Не сохранено|сбой|нет HMI|нет USB|пауза\n"   /* ru */
-    "日志|自动启动|收音机与CarPlay|CIC消息|未保存|崩溃|无HMI|无USB|暂停\n";   /* zh-Hans */
+    "Protokolle|Autostart|Radio mit CarPlay|CIC-Meldungen|Sprachlautstärke|Nicht gespeichert|Absturz|HMI fehlt|USB fehlt|Pause\n"   /* de */
+    "Journaux|Ouverture auto|Radio avec CarPlay|Messages CIC|Volume de la voix|Non enregistré|plantage|HMI absent|USB absent|pause\n"   /* fr */
+    "Registri|Avvio automatico|Radio con CarPlay|Messaggi CIC|Volume voce|Non salvato|errore|HMI assente|USB assente|pausa\n"   /* it */
+    "Registros|Autoinicio|Radio con CarPlay|Mensajes CIC|Volumen de voz|No guardado|bloqueo|HMI ausente|USB ausente|pausa\n"   /* es */
+    "Logbestanden|Auto-openen|Radio met CarPlay|CIC-meldingen|Spraakvolume|Niet opgeslagen|crash|HMI ontbreekt|USB ontbreekt|pauze\n"   /* nl */
+    "Registos|Início auto|Rádio com CarPlay|Mensagens CIC|Volume da voz|Não guardado|falha|HMI ausente|USB ausente|pausa\n"   /* pt */
+    "Logi|Autostart|Radio z CarPlay|Komunikaty CIC|Głośność mowy|Nie zapisano|awaria|brak HMI|brak USB|pauza\n"   /* pl */
+    "Логи|Автооткрытие|Радио с CarPlay|Сообщения CIC|Громкость речи|Не сохранено|сбой|нет HMI|нет USB|пауза\n"   /* ru */
+    "日志|自动启动|收音机与CarPlay|CIC消息|语音音量|未保存|崩溃|无HMI|无USB|暂停\n";   /* zh-Hans */
 
 /* Appends settings word (CPL_S_*) in lang to out (at most cap - 1 bytes in all); returns the new length. */
 static unsigned cpl_set_put(char *out, unsigned len, unsigned cap, int word, int lang) {
