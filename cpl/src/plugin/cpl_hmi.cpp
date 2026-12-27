@@ -409,6 +409,7 @@ static int g_lib_ready = 0;
 static volatile int g_cp_polling = 0;
 static volatile int g_live_disp = 0;      /* CarPlay video on screen */
 static void fs_off();                     /* page 410 back in its frame (popups.on); HMI thread */
+static void fs_shown();                   /* page 410 in full screen, if it is in front already (popups.on); HMI thread */
 static volatile int g_live_user = 0;      /* user wants CarPlay on screen */
 static volatile int g_screen_vis = -1;    /* last visibility sent to libcicplay (-1 = not sent yet) */
 static void screen_visible_sync() {
@@ -1627,6 +1628,7 @@ static int rgb_show() {
     /* not while HmiMain shows the camera / video (cid 28) or the video layer 26 is on, nor without a running route:
        later, by rgb_tick */
     if (l1 == CPL_L1ST_OFF || l1 == CPL_L1ST_BLOCKED || *(unsigned long*)iba_a(0x091fda28UL) != 0) return 1;
+    fs_shown();
     if (menu_hide() != 0) return 0;
     g_rgb_shown = 1; g_session_shown = 1;
     /* popups.on: each of HmiMain's lists while the picture is up garbled it for a frame or two; ours stays instead */
@@ -4978,11 +4980,17 @@ static void fs_request(int on) {
     clog_val("popups.on: TERMINALUI_FULLSCREEN asked for, value", on);
 }
 static void fs_off() { if (g_fs.on) fs_request(0); }
+static volatile int g_fs_vis = 0;   /* page 410's last visible event */
 /* Only with a session: without one page 410 is the plugin's own page and needs its frame (and MENU alone would leave). */
 static void fs_visible(int vis) {
+    if (vis >= 0) g_fs_vis = vis;
     if (vis == 1 && !g_fs.on && g_cp_polling && file_exists(CPL_POPUPS_ON)) fs_request(1);
     else if (vis == 0 && g_fs.on) fs_request(0);
 }
+/* The picture comes on (rgb_show). Page 410 can be in front since before the session: HmiMain brings the last page back
+ * when the ignition comes on again, its visible event finds no session yet and none follows, so CarPlay stayed in the
+ * page's frame until the page was left (seen on 9283417A). */
+static void fs_shown() { if (g_fs_vis == 1) fs_visible(1); }
 static int tui_key_hook(void* self, unsigned key, int pressed, int is_long, int* steps) {
     unsigned k = key & 0xffffu;
     int btn = cpl_button_from_tui_key(k);
