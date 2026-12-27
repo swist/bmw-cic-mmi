@@ -17,14 +17,15 @@
 #         provides its own CPLSET/nosvs.on.
 # The AirPlay/lockdown state in /mnt/hbdebug/cpl/state is never touched.
 
-# Switch files the stick sets. logs.on, name.txt, drive.txt, buttons.txt, offdelay.txt, popups.on and apnnav.on are
+# Switch files the stick sets. logs.on, name.txt, drive.txt, buttons.txt, offdelay.txt, popups.on, apnnav.on and
+# voicegain.txt (README, "Speech volume") are
 # only ever set from the stick, never removed (drive.txt: 0 LHD, 1 RHD; buttons.txt: button remappings; offdelay.txt:
 # seconds from the car switched off to CarPlay's disconnect; without one on the stick the car keeps what it has).
 # popups.on: the CIC's popups over a full-screen CarPlay (README, "CIC messages over CarPlay"); also switched on the
 # CarPlay page's Settings, whose choice a stick without it keeps.
 # apnnav.on: experimental opt-in switch to patch apnnav in RAM for 0x58 navigation prompts (README); also switched in
 # the install menu's Config, whose choice a stick without it keeps.
-CPL_SET_ONLY="logs.on name.txt drive.txt buttons.txt offdelay.txt popups.on apnnav.on"
+CPL_SET_ONLY="logs.on name.txt drive.txt buttons.txt offdelay.txt popups.on apnnav.on voicegain.txt"
 # The Wi-Fi codecs (README, "Wi-Fi codecs"), as the stick has them.
 CPL_SWITCHES="nosvs.on wifi_pcm.on wifi_alac.on wifi_lpcm.off"
 [ -f "$USB/CPLSET/switches.list" ] && CPL_SWITCHES="$CPL_SWITCHES $(cat "$USB/CPLSET/switches.list")"

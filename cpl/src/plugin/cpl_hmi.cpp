@@ -17,6 +17,7 @@
 #include "cpl_paths.h"
 #include "cpl_hmi_api.h"
 #include "cpl_wifi_codecs.h"
+#include "voice_gain_db.h"
 #ifdef __QNX__
 extern "C" {
 int open(const char*, int, ...);
@@ -6390,19 +6391,20 @@ static int ao_set(int on) {
     clog("Auto-open off");
     return 1;
 }
-/* ---------------- Settings button and its page (CPPlugin.xml 90..94, 520..533, 550..572, 600..608) ---------------- */
+/* ---------------- Settings button and its page (CPPlugin.xml 90..94, 520..534, 550..573, 600..609) ---------------- */
 /* Main page: Settings (action 520) opens page 600 with its actionEvent (triggerEvent, as page 410 is): Logging (521)
  * and Auto-open (522), one press on or off, Radio with CarPlay (531, keeppic.on) and CIC messages (526, popups.on), the same, Wi-Fi codecs (527, "Wi-Fi
- * codecs: <the set>"), which opens the page with a checkbox for each (528..530), Dark mode (525,
+ * codecs: <the set>"), which opens the page with a checkbox for each (528..530), Speech volume (534, "Speech volume:
+ * +6 dB"), each press the next step, Dark mode (525,
  * "Dark mode: <choice>"), which opens the "Dark mode" page, and a note that is only there when a change could not be
  * saved. The rows that are on or off are BMW's checkboxes: model is a raBoolModel, the tick, textModel the text.
  * HmiMain does not move the tick on a press, it only shows the model, so the tick is what this code last sent: how the
  * setting really is. The page's title is its hmiState's textModel; its text= is the English one. Runs on the HMI thread
  * (CPPlugin.so's onSetting). */
 enum {
-    SET_ACTIONS = 10,                                                          /* 520..522, then 525..531 (CPPlugin.so's 3..9) */
+    SET_ACTIONS = 11,                                                          /* 520..522, 525..531 (CPPlugin.so's 3..9), 534 (10) */
     SET_M_TITLE = 550, SET_M_LOGS = 551, SET_M_AUTO = 552, SET_M_NOTE = 553, SET_M_DARK = 554,
-    SET_M_POPUPS = 555, SET_M_RADIO = 571, SET_M_CODECS = 556, SET_M_CODEC = 557, SET_M_CODEC_NOTE = 570,   /* texts; 557..559 */
+    SET_M_POPUPS = 555, SET_M_RADIO = 571, SET_M_CODECS = 556, SET_M_CODEC = 557, SET_M_CODEC_NOTE = 570, SET_M_SPEECH = 573,   /* texts; 557..559 */
     SET_T_LOGS = 560, SET_T_AUTO = 561, SET_T_POPUPS = 566, SET_T_RADIO = 572, SET_T_CODEC = 567,   /* ticks; 567..569 */
     SET_EV_CODECS = 532,                                                       /* -> hmiAction 533 -> page 90 */
     SET_EV_PAGE = 524                                                          /* actionEvent 524 -> hmiAction 523 -> page 600 */
@@ -6426,6 +6428,11 @@ static unsigned set_auto_why(char* b, unsigned n, unsigned cap) {
     return put_cap(b, n, cap, ")");
 }
 static const char* const kCodecName[CPL_CODECS] = {"AAC", "ALAC", "LPCM"};
+static int speech_db() {
+    char t[8]; int f = open(CPL_VOICEGAIN_TXT, 0 /* O_RDONLY */), n = f < 0 ? 0 : read(f, t, sizeof t);
+    if (f >= 0) close(f);
+    return vg_db_of(t, n);
+}
 static void set_send(void* app) {
     char b[200];
     b[cpl_word_put(b, 0, sizeof b, CPL_W_BTN_SETTINGS, g_lang)] = 0;
@@ -6443,6 +6450,11 @@ static void set_send(void* app) {
     n = set_tick(app, SET_T_POPUPS, file_exists(CPL_POPUPS_ON), b, sizeof b);
     b[cpl_set_put(b, n, sizeof b, CPL_S_POPUPS, g_lang)] = 0;
     ui(app, SET_M_POPUPS, b);
+    n = cpl_set_put(b, 0, sizeof b, CPL_S_SPEECH, g_lang);
+    n = put_cap(b, n, sizeof b, ": +");
+    b[n++] = (char)('0' + speech_db());   /* one digit: VG_DB_MAX */
+    b[put_cap(b, n, sizeof b, " dB")] = 0;
+    ui(app, SET_M_SPEECH, b);
     n = put_cap(b, 0, sizeof b, CPL_MSG_S_CODECS);
     for (int i = 0, any = 0; i < CPL_CODECS; ++i) {
         if (!(g_set_codecs >> i & 1)) continue;
@@ -6548,7 +6560,19 @@ static int popups_set(int on) {
     clog(on ? "CIC messages over CarPlay on" : "CIC messages over CarPlay off");
     return 1;
 }
-/* CPPlugin.so's onSetting: i 0..2 = action - 520, 3..9 = actions 525..531. Returns 1 when CPPlugin.so is to
+/* Speech volume: the next step, after the last one +0. libcicplay reads the file when the next phrase starts. 1 ok. */
+static int speech_next() {
+    int db = speech_db() + VG_DB_STEP, ok;
+    if (db > VG_DB_MAX) db = 0;
+    char c[2] = {(char)('0' + db), '\n'};
+    int f = open(CPL_VOICEGAIN_TXT ".new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (f < 0) return 0;
+    ok = write(f, c, 2) == 2; fsync(f); close(f);
+    if (!ok || rename(CPL_VOICEGAIN_TXT ".new", CPL_VOICEGAIN_TXT) != 0) return 0;
+    clog_val("Speech volume, dB added to prompts and Siri", db);
+    return 1;
+}
+/* CPPlugin.so's onSetting: i 0..2 = action - 520, 3..9 = actions 525..531, 10 = 534. Returns 1 when CPPlugin.so is to
  * switch logging (its file and flag). */
 static int set_action(void* app, int i) {
     if (i == 0) {
@@ -6581,6 +6605,12 @@ static int set_action(void* app, int i) {
         codecs_page(app);
         set_show(app);            /* Settings' row names the set */
         if (i == 5) host_trigger(app, SET_EV_CODECS);
+        return 0;
+    }
+    if (i == 10) {                /* Speech volume */
+        g_set_failed = !speech_next();
+        if (g_set_failed) clog("settings: voicegain.txt NOT written");
+        set_show(app);
         return 0;
     }
     if (i == 4) {                 /* CIC messages */

@@ -39,6 +39,7 @@
       <raAction id="529" />
       <raAction id="530" />
       <raAction id="531" />
+      <raAction id="534" />
       <hmiAction id="533" target="90" />
       <hmiAction id="523" target="600" />
     </actions>
@@ -80,6 +81,7 @@
       <raBoolModel id="569" value="FALSE" />
       <raDataModel id="570" />
       <raBoolModel id="572" value="FALSE" />
+      <raDataModel id="573" />
       <raDataModel id="636" />
       <raDataModel id="637" />
       <raDataModel id="639" />
@@ -113,6 +115,7 @@
           <checkbox id="603" action="522" model="561" textModel="552" />
           <checkbox id="608" action="531" model="572" textModel="571" />
           <checkbox id="606" action="526" model="566" textModel="555" />
+          <button id="609" action="534" text="Speech volume" model="573" />
           <button id="607" action="527" text="Wi-Fi codecs" model="556" />
           <button id="605" action="525" text="Dark mode" model="554" />
           <label id="604" text="" model="553">

@@ -33,6 +33,7 @@
 #include "cp_log.h"
 #include "opus_codec.h"
 #include "pcm_resample.h"
+#include "voice_gain.h"
 
 #define TAG "voice"
 
@@ -201,11 +202,6 @@ static void sleep_ms(int ms)
     t.tv_sec = ms / 1000;
     t.tv_nsec = (long)(ms % 1000) * 1000000L;
     nanosleep(&t, NULL);
-}
-
-static int16_t sat16(int32_t v)
-{
-    return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
 }
 
 /* ======================= pure helpers ======================= */
@@ -1380,6 +1376,19 @@ static void said_reset(void)
     pthread_mutex_unlock(&g_said.lock);
 }
 
+/* The setting (Settings' "Speech volume"), read as each phrase starts. */
+static int gain_db_read(void)
+{
+    char t[8];
+    size_t n = 0;
+    FILE *f = fopen(CPL_VOICEGAIN_TXT, "r");
+    if (f) {
+        n = fread(t, 1, sizeof(t), f);
+        fclose(f);
+    }
+    return vg_db_of(t, (int)n);
+}
+
 static void *play_main(void *arg)
 {
     struct vq_dev dev;
@@ -1406,6 +1415,9 @@ static void *play_main(void *arg)
     struct timeline ref_tl;        /* the echo canceller's reference: where each fragment written plays */
     int16_t *frag = malloc(sizeof(int16_t) * 8192);
     int32_t *acc = malloc(sizeof(int32_t) * 8192);
+    struct voice_gain vg;          /* louder prompts and Siri; a call stays as it is */
+    int gain_db = 0;
+    vg_start(&vg, VG_ONE);
     memset(&dev, 0, sizeof(dev));
     memset(&ref_tl, 0, sizeof(ref_tl));
     memset(&call_qr, 0, sizeof(call_qr));
@@ -1470,6 +1482,8 @@ static void *play_main(void *arg)
                     need_prebuf = gap = 0;
                     starved_since = empty_since = 0;
                     frags = fills = trimmed = 0;
+                    gain_db = gain_db_read();
+                    vg_start(&vg, VG_ONE);
                     wrote_at = now;
                     tl_reset(&ref_tl);
                     tl_report_reset(&ref_tl);
@@ -1533,7 +1547,7 @@ static void *play_main(void *arg)
                 gap = 1;
         }
         if ((!gap && (sv.avail >= (unsigned)frag_n || (sv.avail > 0 && sv.idle))) || fill) {
-            int i;
+            int call = sds && sv.call;   /* or one that has just ended and plays out */
             int held_q = sds && sv.call ? g_dev_ops->queued(&dev) : -1;
             fills += (unsigned long)fill;
             memset(acc, 0, sizeof(int32_t) * (size_t)frag_n);
@@ -1552,11 +1566,15 @@ static void *play_main(void *arg)
                     s->overflow += drop;
                     trimmed += drop;
                 }
+                call |= s->telephony && s->count;
                 ring_mix(s, acc, (unsigned)frag_n);
             }
             pthread_mutex_unlock(&g_v.lock);
-            for (i = 0; i < frag_n; i++)   /* a short tail is padded with silence */
-                frag[i] = sat16(acc[i]);
+            /* A short tail is padded with silence. Before aec_ref_put, so the canceller's reference is what is played. */
+            vg.want = call ? VG_ONE : vg_from_db(gain_db);
+            if (!vg.samples)
+                vg.now = vg.want;
+            vg_run(&vg, acc, frag, frag_n);
             if (g_dev_ops->write(&dev, frag, frag_n) != 0) {
                 LOGW(TAG, "%s write failed after %lu fragments: closed, retry in %d ms", o->name, frags,
                      OPEN_RETRY_MS);
@@ -1624,6 +1642,9 @@ static void *play_main(void *arg)
                           "dry, %lu ms dropped behind a full one", o->name,
                      frags, (unsigned long)((now - opened_at) / 1000u), dev.xruns, starves, ref_tl.resyncs,
                      slots_ms(ref_tl.err_min), slots_ms(ref_tl.err_max), fills, trimmed * 1000ul / VQ_RATE);
+                LOGI(TAG, "%s level: from the phone peak %d, rms %d; speech volume +%d dB (a call: 0), held back on %lu of "
+                          "%lu samples", o->name, (int)vg.in_peak,
+                     vg.samples ? (int)sqrt(vg.in_sq / (double)vg.samples) : 0, gain_db, vg.limited, vg.samples);
                 continue;
             }
         } else {

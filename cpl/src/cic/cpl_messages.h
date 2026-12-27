@@ -47,6 +47,7 @@
 #define CPL_MSG_CODEC_ALAC "ALAC (lossless)"
 #define CPL_MSG_CODEC_LPCM "LPCM"
 #define CPL_MSG_S_POPUPS "CIC messages" /* the CIC's popups over CarPlay (popups.on) */
+#define CPL_MSG_S_SPEECH "Speech volume" /* + ": +6 dB" (voicegain.txt) */
 #define CPL_MSG_S_NOT_SAVED "Not saved"
 /* Why auto-open does not run, after its name: "Auto-open (crash)" */
 #define CPL_MSG_AUTO_CRASH "crash" /* crashed during an auto start */

@@ -125,8 +125,8 @@ touches; if it cannot be written, the mark stays on the choice before.
 ## Settings on the CIC (Settings button)
 
 The CarPlay page has four buttons, Connect, Disconnect, Phones and **Settings**, then a blank line and the status line
-("Waiting" while there is nothing else to say). Settings opens a page with four rows, each with BMW's own checkbox, and
-the **Wi-Fi codecs** and **Dark mode** rows, which open a page (see [the codecs](#wi-fi-codecs-lossless-music-over-wi-fi) and
+("Waiting" while there is nothing else to say). Settings opens a page with four rows, each with BMW's own checkbox, the
+**Speech volume** row (see [below](#speech-volume)), and the **Wi-Fi codecs** and **Dark mode** rows, which open a page (see [the codecs](#wi-fi-codecs-lossless-music-over-wi-fi) and
 [Dark mode](#dark-mode)): pushing a checkbox row switches it on or off, and the page stays
 open. Back goes to the CarPlay page:
 
@@ -136,6 +136,7 @@ open. Back goes to the CarPlay page:
 | Auto-open | `autostart.off` (off) | at once |
 | Radio with CarPlay | `keeppic.on` (on) | at once (see [Radio with CarPlay](#radio-with-carplay)) |
 | CIC messages | `popups.on` (on) | the next time CarPlay is shown (see [below](#cic-messages-over-carplay)) |
+| Speech volume | `voicegain.txt` (dB) | the next time a voice speaks |
 | Wi-Fi codecs | `wifi_pcm.on` (no AAC), `wifi_alac.on` (ALAC), `wifi_lpcm.off` (no LPCM) | from the next Connect |
 
 The tick is how the setting really is: if its file cannot be written or removed, the setting and its tick stay as they
@@ -143,7 +144,7 @@ were and the line under the rows says "Not saved". If auto-open cannot run, its 
 "(noHMI)", "(noUSB)" or "(pause)"; after a crash and while paused its tick is off. Auto-open is the
 same switch as **Auto-open** in the install menu's **Config**. Everything else is set from the stick (the install menu or
 `CPLSET/`). A stick installed later also sets these: `autostart.off`, `keeppic.on`, `wifi_pcm.on`, `wifi_alac.on` and
-`wifi_lpcm.off` as the stick has them, `logs.on` and `popups.on` only when the stick has them.
+`wifi_lpcm.off` as the stick has them, `logs.on`, `popups.on` and `voicegain.txt` only when the stick has them.
 
 The page is a plain RHMI state. Its rows are `checkbox` components: `model` is a `raBoolModel` (the tick, sent with
 `PluginApp::updateModel(unsigned, bool)`), `textModel` the text. HmiMain does not move the tick when a row is pushed, it
@@ -151,6 +152,16 @@ only shows the model. The blank line and the "Not saved" line are labels with pr
 pages, so the knob passes over them. The page's title is its hmiState's `textModel`, so it can be translated, with the English title in
 `text`. The texts and ticks come from libcicplay.so, which the Settings button loads as Connect does; should HmiMain lack
 that `updateModel`, a row that is on has a `*` before its name.
+
+## Speech volume
+
+Makes CarPlay's navigation prompts and Siri louder than the iPhone sends them: +0, +3, +6 (the default) or +9 dB. Each
+press on the row goes one step up, after +9 back to +0. A limiter keeps loud speech from clipping, so quiet speech gains
+the most. Calls stay as they are, because louder calls would also be a louder echo for the other side. From the stick: the
+number in `CPLSET/voicegain.txt`. With logging on, `cicplay.log` says `level:` after each phrase, with the level the iPhone sent.
+
+The CIC has volumes of its own for speech: turn the volume knob while a prompt is speaking. If music is loud and speech
+is not, check the fader too: set to the rear, it makes speech quiet.
 
 ## CIC messages over CarPlay
 
