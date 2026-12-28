@@ -135,10 +135,10 @@ enum {
     MODEL_GAP = 386,         /* the blank line between the buttons and the status */
     MODEL_BTN_FIRST = 440,   /* 440..442: button labels, in CPL_W_BTN_* order */
     ACTION_SET_FIRST = 520, ACTION_SET_ROWS = 3,   /* 520..522: Settings and its rows (cicplay_hmi_settings 0..2) */
-    ACTION_SET_MORE = 525, ACTION_SET_PIC = 11,   /* 525 Dark mode, 526 CIC messages, 527 Wi-Fi codecs, 528..530 the codecs, 531 Radio: 3..9 */
-    ACTION_SET_SPEECH = 534,   /* Speech volume: 10 (532 and 533 are the Wi-Fi codecs page's event and hmiAction) */
-    /* 686 Picture and 687..689, the radio buttons of the page it opens: cicplay_hmi_settings 11..14; 15: that page is shown */
-    ACTION_PIC_FIRST = 686, ACTION_SET_COUNT = 15, PAGE_PIC = 680, PAGE_PIC_FIRST = 681,
+    ACTION_SET_MORE = 525, ACTION_SET_PIC = 12,   /* 525 Dark mode, 526 CIC messages, 527 Wi-Fi codecs, 528..530 the codecs, 531 Radio: 3..9 */
+    ACTION_SET_SPEECH = 534,   /* Speech volume: 10, 535 Volume bar: 11 (532 and 533 are the Wi-Fi codecs page's event and hmiAction) */
+    /* 686 Picture and 687..689, the radio buttons of the page it opens: cicplay_hmi_settings 12..15; 16: that page is shown */
+    ACTION_PIC_FIRST = 686, ACTION_SET_COUNT = 16, PAGE_PIC = 680, PAGE_PIC_FIRST = 681,
     PAGE_MAIN = 20, PAGE_MAIN_FIRST = 21,
     CP_SCREEN = 410, CP_KEYS = 411,
     CP_EVENT_VISIBLE = 11, CP_PARAM_VISIBLE = 23,
@@ -957,7 +957,7 @@ static void sh_logs_toggle(void* obj) {
     }
     if (sh_hmi) sh_hmi->on_logs(obj, sh_logs);   /* redraws the settings list */
 }
-/* The Settings button and its rows (CPPlugin.xml 520..522, 525..531, 534, 686..689): all of it in libcicplay (cicplay_hmi_settings),
+/* The Settings button and its rows (CPPlugin.xml 520..522, 525..531, 534, 535, 686..689): all of it in libcicplay (cicplay_hmi_settings),
  * loaded here as Connect does. Each action's handler object is its own byte of sh_set_obj, so one stub tells them apart. */
 static unsigned char sh_set_obj[ACTION_SET_COUNT];
 static bool onSetting(void* obj, const bmw::Parcel&) {
@@ -1244,8 +1244,8 @@ static void* ao_thread(void*) {
         early_usb_seen();
         /* Not only once io-usb is up: loading takes about 2 s while the CIC starts, and is done by then. Its loop waits
            for io-usb. */
-        if (!crash && !off && !lib_failed) {
-            if (load_hmi(0)) { sh_clog("auto-open: libcicplay loaded"); break; }
+        if (!crash && (!off || !sh_file_exists(CPL_VOLBAR_OFF)) && !lib_failed) {   /* the volume bar is in libcicplay */
+            if (load_hmi(0)) { sh_clog("libcicplay loaded"); break; }
             lib_failed = 1;
             sh_clog("auto-open: libcicplay not usable");
         }
@@ -1272,7 +1272,7 @@ extern "C" void* cpl_create(bmw::IDispatcher& dispatcher, const char* name,
     for (int i = 0; i < ACTION_SET_COUNT; ++i) {
         Handler h; h.object = &sh_set_obj[i]; h.stub = &onSetting;
         app->addHandler(i >= ACTION_SET_PIC ? ACTION_PIC_FIRST + i - ACTION_SET_PIC
-                        : i == ACTION_SET_PIC - 1 ? ACTION_SET_SPEECH
+                        : i >= ACTION_SET_PIC - 2 ? ACTION_SET_SPEECH + i - (ACTION_SET_PIC - 2)
                         : i < ACTION_SET_ROWS ? ACTION_SET_FIRST + i : ACTION_SET_MORE + i - ACTION_SET_ROWS, h);
     }
     for (int m = 0; m < DARK_MODES; ++m) { Handler h; h.object = &sh_dark_obj[m]; h.stub = &onDark; app->addHandler(ACTION_DARK_FIRST + m, h); }

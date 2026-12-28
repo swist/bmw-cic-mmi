@@ -324,6 +324,12 @@
  * CPPlugin-split.xml. */
 #define CPL_SPLIT_ON CPL_DIR "/split.on"
 
+/* The volume is shown for 3 s after each change (volbar_hook.c). Switch: volbar.off (Volume bar on the Settings page) = not.
+ * CPL_VOLBAR_MARK is only there while that starts: found at two starts in a row, it is switched off. */
+#define CPL_VOLBAR CPL_DIR "/volbar"
+#define CPL_VOLBAR_OFF CPL_DIR "/volbar.off"
+#define CPL_VOLBAR_MARK CPL_DIR "/volbar.run"
+
 /* Native 1280x480 route, the only CarPlay video route: the phone is offered
  * the picture mode's size (CPL_WIDE_MM_W x CPL_WIDE_MM_H), and the DSP writes YCbCr 4:2:2 into surfaces of our own on
  * hardware layer L1 (gf 6), which converts to RGB itself. A Connect is refused

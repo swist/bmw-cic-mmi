@@ -3,7 +3,7 @@
 # CHANGED (1 when anything was installed; copie_scr.sh then reboots once). An error stops the rest of this part
 # (CPL_INSTALL_STOPPED, CPL_FAILED=1). prog "<pct> <text>" reports each step (copie_scr.sh's: the install menu's bar).
 #
-#   HDD   /mnt/hbdebug/cpl         : auxsrc, libcicplay.so, CPPlugin.xml, mfi/certificate.p7b + identity.pk8 (from the stick's MFI/)
+#   HDD   /mnt/hbdebug/cpl         : auxsrc, volbar, libcicplay.so, CPPlugin.xml, mfi/certificate.p7b + identity.pk8 (from the stick's MFI/)
 #   HDD   /mnt/hbdebug/cpl/icons   : OEM exit icon PNGs + optional label.txt (from the stick's ICONS/, if present)
 #   HDD   /mnt/hbdebug/cpl         : cicaalive, dspload, h264blob.bin and dvd_dm642_cpl.bin (cpl_dsp below)
 #   flash Plugins/CPL              : CPPlugin.so .manifest
@@ -17,15 +17,16 @@
 #         provides its own CPLSET/nosvs.on.
 # The AirPlay/lockdown state in /mnt/hbdebug/cpl/state is never touched.
 
-# Switch files the stick sets. logs.on, name.txt, drive.txt, buttons.txt, offdelay.txt, popups.on, apnnav.on and
+# Switch files the stick sets. logs.on, name.txt, drive.txt, buttons.txt, offdelay.txt, popups.on, volbar.off, apnnav.on and
 # voicegain.txt (README, "Speech volume") are
 # only ever set from the stick, never removed (drive.txt: 0 LHD, 1 RHD; buttons.txt: button remappings; offdelay.txt:
 # seconds from the car switched off to CarPlay's disconnect; without one on the stick the car keeps what it has).
 # popups.on: the CIC's popups over a full-screen CarPlay (README, "CIC messages over CarPlay"); also switched on the
 # CarPlay page's Settings, whose choice a stick without it keeps.
+# volbar.off: no volume bar (README, "Volume bar"); on the Settings page too, as popups.on.
 # apnnav.on: experimental opt-in switch to patch apnnav in RAM for 0x58 navigation prompts (README); also switched in
 # the install menu's Config, whose choice a stick without it keeps.
-CPL_SET_ONLY="logs.on name.txt drive.txt buttons.txt offdelay.txt popups.on apnnav.on voicegain.txt"
+CPL_SET_ONLY="logs.on name.txt drive.txt buttons.txt offdelay.txt popups.on volbar.off apnnav.on voicegain.txt"
 # The Wi-Fi codecs (README, "Wi-Fi codecs"), as the stick has them.
 # split.on: the CIC's split screen may stay open beside CarPlay (README, "The split screen beside CarPlay").
 CPL_SWITCHES="nosvs.on split.on wifi_pcm.on wifi_alac.on wifi_lpcm.off"
@@ -187,6 +188,7 @@ cpl_install() {
     [ -f "$USB/CPLSET/split.on" ] && XML=CPPlugin-split.xml
     inst "$CPAY/$XML" "$CDIR/CPPlugin.xml" 644 || return 1
     inst "$CPAY/auxsrc" "$CDIR/auxsrc" 755 || return 1
+    inst "$CPAY/volbar" "$CDIR/volbar" 755 || return 1
     # The MFi identity, from the stick's MFI/: certificate.p7b and identity.pk8 (the key, PKCS#8 DER).
     MFI="$USB/MFI"
     if [ -f "$MFI/certificate.p7b" ] && [ -f "$MFI/identity.pk8" ]; then

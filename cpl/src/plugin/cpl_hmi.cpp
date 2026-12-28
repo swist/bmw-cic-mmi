@@ -143,6 +143,8 @@ int cicplay_call_state(void);
 void cicplay_night(int);
 void cicplay_screen_visible(int);
 void cicplay_view(int);
+void volbar_start(int (*)(const char*));   /* volbar.h */
+void volbar_stop(void);
 }
 
 namespace {
@@ -4107,6 +4109,8 @@ static void dark_decide() {
     if (v < 0 || v == g_dark) return;
     g_dark = v; cicplay_night(v); clog_val("dark mode: CarPlay dark", v);
 }
+/* For the volume bar (volbar.h). -1, as with never: nobody knows the phone's own look, so the light one. */
+extern "C" int cpl_hmi_dark(void) { return g_dark == 1; }
 static void dark_take(int k, char* sig) {
     DarkSignal& s = g_dark_s[k];
     int raw = ((int (*)(void*))g_dc[3].at)(sig) ? *(int*)(sig + s.value_at) : -1;
@@ -6419,11 +6423,11 @@ static int ao_set(int on) {
     clog("Auto-open off");
     return 1;
 }
-/* ---------------- Settings button and its page (CPPlugin.xml 90..94, 520..534, 550..573, 600..609, 612; Picture 680..702) ---------------- */
+/* ---------------- Settings button and its page (CPPlugin.xml 90..94, 520..535, 550..575, 600..609, 612, 613; Picture 680..702) ---------------- */
 /* Main page: Settings (action 520) opens page 600 with its actionEvent (triggerEvent, as page 410 is): Logging (521)
  * and Auto-open (522), one press on or off, Radio with CarPlay (531, keeppic.on) and CIC messages (526, popups.on), the same, Wi-Fi codecs (527, "Wi-Fi
  * codecs: <the set>"), which opens the page with a checkbox for each (528..530), Speech volume (534, "Speech volume:
- * +6 dB"), each press the next step, Dark mode (525,
+ * +6 dB"), each press the next step, Volume bar (535, volbar.off), one press on or off, Dark mode (525,
  * "Dark mode: <choice>"), which opens the "Dark mode" page, Picture (686, "Picture: <choice>"), which opens the "Picture"
  * page, and a note that is only there when a change could not be
  * saved. The rows that are on or off are BMW's checkboxes: model is a raBoolModel, the tick, textModel the text.
@@ -6431,13 +6435,13 @@ static int ao_set(int on) {
  * setting really is. The page's title is its hmiState's textModel; its text= is the English one. Runs on the HMI thread
  * (CPPlugin.so's onSetting). */
 enum {
-    SET_PIC = 11, SET_PIC_FIRST = 12, SET_PIC_SHOW = SET_PIC_FIRST + CPL_PICS, /* 686, 687..689, the "Picture" page is shown */
-    SET_ACTIONS = SET_PIC_SHOW + 1,                                            /* 520..522, 525..531 (CPPlugin.so's 3..9), 534 (10), then those */
+    SET_VOLBAR = 11, SET_PIC = 12, SET_PIC_FIRST = 13, SET_PIC_SHOW = SET_PIC_FIRST + CPL_PICS, /* 686, 687..689, the "Picture" page is shown */
+    SET_ACTIONS = SET_PIC_SHOW + 1,                                            /* 520..522, 525..531 (CPPlugin.so's 3..9), 534 (10), 535 (11), then those */
     PIC_M_ROW = 692, PIC_M_TEXT = 693, PIC_M_LINE = 696, PIC_M_TITLE = 697, PIC_T_FIRST = 700,
     PIC_EV_PAGE = 691,                                                         /* actionEvent 691 -> hmiAction 690 -> page 680 */
     SET_M_TITLE = 550, SET_M_LOGS = 551, SET_M_AUTO = 552, SET_M_NOTE = 553, SET_M_DARK = 554,
-    SET_M_POPUPS = 555, SET_M_RADIO = 571, SET_M_CODECS = 556, SET_M_CODEC = 557, SET_M_CODEC_NOTE = 570, SET_M_SPEECH = 573,   /* texts; 557..559 */
-    SET_T_LOGS = 560, SET_T_AUTO = 561, SET_T_POPUPS = 566, SET_T_RADIO = 572, SET_T_CODEC = 567,   /* ticks; 567..569 */
+    SET_M_POPUPS = 555, SET_M_RADIO = 571, SET_M_CODECS = 556, SET_M_CODEC = 557, SET_M_CODEC_NOTE = 570, SET_M_SPEECH = 573, SET_M_VOLBAR = 574,   /* texts; 557..559 */
+    SET_T_LOGS = 560, SET_T_AUTO = 561, SET_T_POPUPS = 566, SET_T_RADIO = 572, SET_T_CODEC = 567, SET_T_VOLBAR = 575,   /* ticks; 567..569 */
     SET_EV_CODECS = 532,                                                       /* -> hmiAction 533 -> page 90 */
     SET_EV_PAGE = 524                                                          /* actionEvent 524 -> hmiAction 523 -> page 600 */
 };
@@ -6447,6 +6451,7 @@ static volatile int g_set_codecs = CPL_CODEC_AAC | CPL_CODEC_LPCM;   /* the set 
 static volatile int g_set_failed = 0;    /* the last change could not be saved */
 static volatile int g_set_shown = 0;     /* the page has been filled in once */
 
+static int volbar_fits();
 /* A row's tick; b: the start of its text, a '*' if HmiMain cannot be told the tick. */
 static unsigned set_tick(void* app, unsigned model, int on, char* b, unsigned cap) {
     return host_tick(app, model, on) || !on ? 0 : put_cap(b, 0, cap, "* ");
@@ -6496,6 +6501,16 @@ static void set_send(void* app) {
     }
     b[n] = 0;
     ui(app, SET_M_CODECS, b);
+    int fits = volbar_fits();
+    n = set_tick(app, SET_T_VOLBAR, fits && !file_exists(CPL_VOLBAR_OFF), b, sizeof b);
+    n = cpl_set_put(b, n, sizeof b, CPL_S_VOLBAR, g_lang);
+    if (!fits) {
+        n = put_cap(b, n, sizeof b, " (");
+        n = cpl_set_put(b, n, sizeof b, CPL_S_NO_HMI, g_lang);
+        n = put_cap(b, n, sizeof b, ")");
+    }
+    b[n] = 0;
+    ui(app, SET_M_VOLBAR, b);
     n = tr_append(b, 0, sizeof b, CPL_MSG_DARK_ROW);
     b[tr_append(b, n, sizeof b, kDarkText[g_dark_mode])] = 0;
     ui(app, SET_M_DARK, b);
@@ -6619,6 +6634,21 @@ static int popups_set(int on) {
     clog(on ? "CIC messages over CarPlay on" : "CIC messages over CarPlay off");
     return 1;
 }
+/* The volume bar reads HmiMain's objects at the usual places: only in a HmiMain we know, and not in one with a layout of its
+ * own (B0909-500-0920E). */
+static int volbar_fits() {
+    const IbaProfile* pr = iba_profile_select();
+    return pr && !pr->layout;
+}
+/* Volume bar: volbar.off removed or made, and followed at once. 1 ok, 0 it stays as it is. */
+static int volbar_set(int on) {
+    if (on && !volbar_fits()) return 0;
+    if (on) unlink(CPL_VOLBAR_OFF); else touch(CPL_VOLBAR_OFF, 1);
+    if (file_exists(CPL_VOLBAR_OFF) == on) return 0;
+    clog(on ? "volume bar on" : "volume bar off");
+    if (on) volbar_start(&clog); else volbar_stop();
+    return 1;
+}
 /* Speech volume: the next step, after the last one +0. libcicplay reads the file when the next phrase starts. 1 ok. */
 static int speech_next() {
     int db = speech_db() + VG_DB_STEP, ok;
@@ -6631,7 +6661,7 @@ static int speech_next() {
     clog_val("Speech volume, dB added to prompts and Siri", db);
     return 1;
 }
-/* CPPlugin.so's onSetting: i 0..2 = action - 520, 3..9 = actions 525..531, 10 = 534, 11.. = SET_PIC*. Returns 1 when CPPlugin.so is to
+/* CPPlugin.so's onSetting: i 0..2 = action - 520, 3..9 = actions 525..531, 10 = 534, 11 = 535, 12.. = SET_PIC*. Returns 1 when CPPlugin.so is to
  * switch logging (its file and flag). */
 static int set_action(void* app, int i) {
     if (i == 0) {
@@ -6683,6 +6713,12 @@ static int set_action(void* app, int i) {
     if (i == 4) {                 /* CIC messages */
         g_set_failed = !popups_set(!file_exists(CPL_POPUPS_ON));
         if (g_set_failed) clog("settings: popups.on NOT written");
+        set_show(app);
+        return 0;
+    }
+    if (i == SET_VOLBAR) {        /* Volume bar */
+        g_set_failed = !volbar_set(!volbar_fits() || file_exists(CPL_VOLBAR_OFF));
+        if (g_set_failed) clog("settings: volbar.off NOT written");
         set_show(app);
         return 0;
     }
@@ -6942,6 +6978,7 @@ static void hmi_destroy() {
     if (g_iba_target_live && pthread_self() == g_iba_tid) {
         typedef void (*Dtor)(void*); ((Dtor)iba_a(0x08d6ed6cUL))(g_iba_target); g_iba_target_live = 0;
     }
+    volbar_stop();
     cpl_meta_hmi_stop();   /* the entertainment page's and status bar's texts put back */
     g_app = 0;
 }
@@ -7007,7 +7044,11 @@ extern "C" const cpl_hmi_ops* cicplay_hmi_bind(const cpl_hmi_host* host) {
     hmi_bind_cicplay();
     iba_capture_pu();
     meta_hmi_bind();
-    popups_on();   /* hooks HmiMain's TUI background; without the switches nothing of HmiMain's is patched */
+    popups_on();   /* hooks HmiMain's TUI background; without the switches it patches nothing of HmiMain's */
+    if (!file_exists(CPL_VOLBAR_OFF)) {
+        if (volbar_fits()) volbar_start(&clog);
+        else clog("volume bar: not in this HmiMain");
+    }
 #else
     if (!g_iba_marshal_ok) iba_capture_pu();
 #endif
@@ -7039,8 +7080,8 @@ extern "C" void cicplay_hmi_status(void* app, const char* en) {
     else status_remember(en);
 }
 
-/* The Settings button and its rows (CPPlugin.so's onSetting, HMI thread): i = action id - 520, 3..9 for 525..531, 10 for 534,
- * 11..14 for 686..689, 15 when the "Picture" page is shown. Returns 1 when CPPlugin.so is to switch logging on or off itself (it owns logs.on and its own flag). */
+/* The Settings button and its rows (CPPlugin.so's onSetting, HMI thread): i = action id - 520, 3..9 for 525..531, 10 for 534, 11 for 535,
+ * 12..15 for 686..689, 16 when the "Picture" page is shown. Returns 1 when CPPlugin.so is to switch logging on or off itself (it owns logs.on and its own flag). */
 extern "C" int cicplay_hmi_settings(void* app, int i) {
     return app && i >= 0 && i < SET_ACTIONS ? set_action(app, i) : 0;
 }

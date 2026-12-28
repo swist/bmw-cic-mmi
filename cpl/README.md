@@ -142,7 +142,7 @@ is until the CIC restarts; the stretch then stays off for that start (`stretch.h
 ## Settings on the CIC (Settings button)
 
 The CarPlay page has four buttons, Connect, Disconnect, Phones and **Settings**, then a blank line and the status line
-("Waiting" while there is nothing else to say). Settings opens a page with four rows, each with BMW's own checkbox, the
+("Waiting" while there is nothing else to say). Settings opens a page with five rows, each with BMW's own checkbox, the
 **Speech volume** row (see [below](#speech-volume)), and the **Wi-Fi codecs**, **Dark mode** and **Picture** rows, which open a page (see [the codecs](#wi-fi-codecs-lossless-music-over-wi-fi),
 [Dark mode](#dark-mode) and [Picture](#picture)): pushing a checkbox row switches it on or off, and the page stays
 open. Back goes to the CarPlay page:
@@ -155,13 +155,14 @@ open. Back goes to the CarPlay page:
 | CIC messages | `popups.on` (on) | the next time CarPlay is shown (see [below](#cic-messages-over-carplay)) |
 | Speech volume | `voicegain.txt` (dB) | the next time a voice speaks |
 | Wi-Fi codecs | `wifi_pcm.on` (no AAC), `wifi_alac.on` (ALAC), `wifi_lpcm.off` (no LPCM) | from the next Connect |
+| Volume bar | `volbar.off` (off) | at once (see [below](#volume-bar)) |
 
 The tick is how the setting really is: if its file cannot be written or removed, the setting and its tick stay as they
 were and the line under the rows says "Not saved". If auto-open cannot run, its row says why: "Auto-open (crash)",
 "(noHMI)", "(noUSB)" or "(pause)"; after a crash and while paused its tick is off. Auto-open is the
 same switch as **Auto-open** in the install menu's **Config**. Everything else is set from the stick (the install menu or
 `CPLSET/`). A stick installed later also sets these: `autostart.off`, `keeppic.on`, `wifi_pcm.on`, `wifi_alac.on` and
-`wifi_lpcm.off` as the stick has them, `logs.on`, `popups.on` and `voicegain.txt` only when the stick has them.
+`wifi_lpcm.off` as the stick has them, `logs.on`, `popups.on`, `volbar.off` and `voicegain.txt` only when the stick has them.
 
 The page is a plain RHMI state. Its rows are `checkbox` components: `model` is a `raBoolModel` (the tick, sent with
 `PluginApp::updateModel(unsigned, bool)`), `textModel` the text. HmiMain does not move the tick when a row is pushed, it
@@ -230,6 +231,20 @@ install removes the ones the stick does not have.
 
 The answer is in the log (`logs.on`), `CPLOGS/` on the stick after the next install: `audio stream type=102 ... codec=ALAC` (or
 `AAC_LC`, `LPCM`), or no `type=102` line at all (the iPhone set up no music stream).
+
+## Volume bar
+
+The CIC shows the volume for 3 seconds after it changes: over CarPlay, the iDrive menus and films, but not over a camera or
+PDC. Muted, it shows a crossed loudspeaker. On by default; to turn it off, untick **Volume bar** in CarPlay's
+[Settings](#settings-on-the-cic-settings-button), or put an empty file `volbar.off` in `CPLSET/` on the stick before
+installing.
+
+`libcicplay.so` is told of each change by HmiMain; it is loaded at the CIC's start for this also with Auto-open off. The
+picture is drawn by a small program of its own, `volbar`, on a hardware layer nobody uses. Over CarPlay it is dark
+while [Dark mode](#dark-mode) has CarPlay dark, otherwise light: also with **Never**, when the iPhone's own look is not
+known. If the CIC does not get through its start twice in a row with it, the setting is switched off.
+In a HmiMain that is not in the [table](#supported-hmimain-builds) and in `B0909-500-0920E` nothing is hooked, and the row says
+"Volume bar (noHMI)".
 
 ## Languages
 
