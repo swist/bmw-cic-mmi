@@ -12,6 +12,8 @@
 #                     once, after the other plugin). Exit 86 when the install stopped on an error.
 #   CPL_SKIP_LOGS     set: the logs are not collected (the menu has done it).
 #   INST_STICK        the stick's folder, as the menu's launcher got it from the CIC.
+#   CPL_FOLDER        the build to install, when it is not the one in CPL: a folder of the stick laid out as CPL is.
+#                     Its own install.sh installs it (cpl_other below).
 # Exit 79: no stick folder given, or no CPL folder in it.
 PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/opt/bin:/mnt/EFS_RO/bin:/proc/boot
 export PATH
@@ -34,14 +36,15 @@ if [ -z "$USB" ] || [ ! -d "$USB" ]; then
     fi
     exit 79
 fi
-if [ ! -d "$USB/CPL" ]; then
-    E="NO_CPL (no CPL folder in $USB: copy the whole stick)"
+FOLDER=${CPL_FOLDER:-CPL}
+if [ ! -d "$USB/$FOLDER" ]; then
+    E="NO_CPL (no $FOLDER folder in $USB: copy the whole stick)"
     echo "$E"
     [ -n "$INST_STICK" ] || echo "$E" >"$USB/CPLINSTALL.TXT"
-    [ -n "$CPL_PROGRESS" ] && echo "ERR CARPLAY: NO CPL FOLDER - SEE INSTALL.TXT" >"$CPL_PROGRESS"
+    [ -n "$CPL_PROGRESS" ] && echo "ERR CARPLAY: NO $FOLDER FOLDER - SEE INSTALL.TXT" >"$CPL_PROGRESS"
     exit 79
 fi
-PAY="$USB/CPL"
+PAY="$USB/$FOLDER"
 LOG="$USB/CPLINSTALL.TXT"
 PLUG=/mnt/EFS_RO/Hmi/data/ro/Plugins
 V=/tmp/cpl_dspload
@@ -49,6 +52,7 @@ VER=
 [ -f "$USB/VERSION" ] && read VER <"$USB/VERSION"
 echo "CarPlay installer ${VER:-(no VERSION on the stick)}" >"$LOG" || exit 80
 exec >>"$LOG" 2>&1
+echo "BUILD_FOLDER $FOLDER"
 flush() {
     /bin/sync 2>/dev/null
     sync 2>/dev/null
@@ -101,7 +105,42 @@ inst() {
     CHANGED=1
 }
 
-. "$PAY/install.sh"
+# cpl_other: every build's install.sh names the folder CPL itself, in one line. For a build kept in another folder a copy
+# with that line changed is made in /tmp; the stick is left as it is. 1 when the line is not there exactly once, or the
+# copy is not whole (read back: a cut one must not run).
+SCRIPT="$PAY/install.sh"
+cpl_other() {
+    SCRIPT=/tmp/cpl_install.sh
+    HITS=
+    N=0
+    while IFS= read -r L || [ -n "$L" ]; do
+        case "$L" in
+        '    CPAY="$USB/CPL"')
+            L='    CPAY="$PAY"'
+            HITS="x$HITS"
+            ;;
+        esac
+        N=$((N + 1))
+        LAST=$L
+        print -r -- "$L" || return 1
+    done <"$PAY/install.sh" >"$SCRIPT"
+    [ "$HITS" = x ] || return 1
+    while IFS= read -r L; do
+        N=$((N - 1))
+        BACK=$L
+    done <"$SCRIPT"
+    [ "$N" = 0 ] && [ "$BACK" = "$LAST" ]
+}
+if [ "$FOLDER" != CPL ] && ! cpl_other; then
+    echo "CPL_OTHER_FAILED ($FOLDER/install.sh is not one this can use, or /tmp is full: nothing installed)"
+    prog "ERR CARPLAY: CANNOT USE $FOLDER - SEE CPLINSTALL.TXT"
+    rm -f /tmp/cpl_install.sh
+    flush
+    exit 86
+fi
+
+. "$SCRIPT"
+[ "$FOLDER" = CPL ] || rm -f /tmp/cpl_install.sh
 
 flush
 if [ "$CPL_FAILED" = 1 ]; then
