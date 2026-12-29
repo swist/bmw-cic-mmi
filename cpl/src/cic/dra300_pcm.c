@@ -55,6 +55,11 @@
 #define DRAIN_LEVEL 101                      /* W ReaderTask: done when buffer level < 0x65 */
 #define LEVEL_POLL_MS 50
 #define BUFFER_BACK_MS 1000                  /* close: wait for buffers, then dspipc_drain */
+#define BROKEN_BACK_MS 250                   /* close when broken: brief grace wait before dspipc_drain */
+
+static volatile int g_last_open_rc;
+
+int dra300_pcm_last_open_rc(void) { return g_last_open_rc; }
 
 /* The commands this module may send; anything else is refused before it reaches the channel. */
 static const uint16_t k_allowed_cmds[] = {CMD_START,  CMD_PAUSE,    CMD_RESUME,    CMD_STOP,
@@ -249,7 +254,7 @@ static void put_be32(uint8_t *b, uint32_t v)
 
 static void deadline_in(struct timespec *t, int ms)
 {
-    clock_gettime(CLOCK_REALTIME, t);
+    clock_gettime(CLOCK_MONOTONIC, t);
     t->tv_sec += ms / 1000;
     t->tv_nsec += (long)(ms % 1000) * 1000000L;
     if (t->tv_nsec >= 1000000000L) {
@@ -260,7 +265,7 @@ static void deadline_in(struct timespec *t, int ms)
 static int deadline_passed(const struct timespec *t)
 {
     struct timespec n;
-    clock_gettime(CLOCK_REALTIME, &n);
+    clock_gettime(CLOCK_MONOTONIC, &n);
     return n.tv_sec > t->tv_sec || (n.tv_sec == t->tv_sec && n.tv_nsec >= t->tv_nsec);
 }
 static void sleep_ms(int ms)
@@ -679,9 +684,11 @@ static int cmd_send(struct dra300_pcm *p, uint8_t buf[CMD_SIZE], int wait_ms)
     if (!p->wait_done) {
         deadline_in(&dl, wait_ms);
         p->waiters++;
-        while (!p->wait_done)
-            if (pthread_cond_timedwait(&p->cond, &p->lock, &dl) == ETIMEDOUT)
+        while (!p->wait_done) {
+            int wrc = pthread_cond_timedwait(&p->cond, &p->lock, &dl);
+            if (wrc != 0 && wrc != EINTR)
                 break;
+        }
         p->waiters--;
     }
     if (!p->wait_done)
@@ -767,9 +774,11 @@ static int wait_free(struct dra300_pcm *p, int i, const struct timespec *dl)
     pthread_mutex_lock(&p->lock);
     if (p->busy[i] && dl) {
         p->waiters++;
-        while (p->busy[i])
-            if (pthread_cond_timedwait(&p->cond, &p->lock, dl) == ETIMEDOUT)
+        while (p->busy[i]) {
+            int wrc = pthread_cond_timedwait(&p->cond, &p->lock, dl);
+            if (wrc != 0 && wrc != EINTR)
                 break;
+        }
         p->waiters--;
     }
     free_now = !p->busy[i];
@@ -788,9 +797,11 @@ static int wait_free_lazy(struct dra300_pcm *p, int i, int timeout_ms, struct ti
             *dl_set = 1;
         }
         p->waiters++;
-        while (p->busy[i])
-            if (pthread_cond_timedwait(&p->cond, &p->lock, dl) == ETIMEDOUT)
+        while (p->busy[i]) {
+            int wrc = pthread_cond_timedwait(&p->cond, &p->lock, dl);
+            if (wrc != 0 && wrc != EINTR)
                 break;
+        }
         p->waiters--;
     }
     free_now = !p->busy[i];
@@ -870,8 +881,10 @@ struct dra300_pcm *dra300_pcm_open(const struct dra300_pcm_cfg *cfg)
 {
     struct dra300_pcm *p;
     const struct dra300_ipc *ipc = g_ipc;
+    pthread_condattr_t ca;
     uint8_t mode;
     int i, rc;
+    g_last_open_rc = 0;
     if (!cfg) {
         LOGE(TAG, "[%s] open without a config", dra300_pcm_strerror(DRA300_E_ARG));
         return NULL;
@@ -902,7 +915,10 @@ struct dra300_pcm *dra300_pcm_open(const struct dra300_pcm_cfg *cfg)
     }
     p->ipc = ipc;
     pthread_mutex_init(&p->lock, NULL);
-    pthread_cond_init(&p->cond, NULL);
+    pthread_condattr_init(&ca);
+    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+    pthread_cond_init(&p->cond, &ca);
+    pthread_condattr_destroy(&ca);
     p->rate = cfg->rate;
     p->channels = cfg->channels;
     p->bits = cfg->bits;
@@ -918,6 +934,7 @@ struct dra300_pcm *dra300_pcm_open(const struct dra300_pcm_cfg *cfg)
 
     rc = ipc->create(DRA300_DEV, &p->h);
     if (rc != 0) {
+        g_last_open_rc = rc;
         LOGE(TAG, "[%s] dspipc_create %s: %d", dra300_pcm_strerror(DRA300_E_IPC), DRA300_DEV, rc);
         p->h = NULL;
         goto fail;
@@ -925,6 +942,7 @@ struct dra300_pcm *dra300_pcm_open(const struct dra300_pcm_cfg *cfg)
     for (i = 0; i < 2; i++) {
         rc = ipc->alloc(p->h, p->buf_size, &p->mem[i]);
         if (rc != 0 || !p->mem[i].ptr) {
+            g_last_open_rc = rc;
             LOGE(TAG, "[%s] dspipc_alloc %u bytes (buffer %d): %d", dra300_pcm_strerror(DRA300_E_IPC),
                  p->buf_size, i, rc);
             goto fail;
@@ -934,6 +952,7 @@ struct dra300_pcm *dra300_pcm_open(const struct dra300_pcm_cfg *cfg)
     }
     rc = ipc->open_command(p->h, CMD_CHANNEL, on_cmd_msg, p, &p->cmd, CHANNEL_PRIO);
     if (rc != 0) {
+        g_last_open_rc = rc;
         LOGE(TAG, "[%s] dspipc_opencommandchannel_prio 0x%02x: %d", dra300_pcm_strerror(DRA300_E_IPC),
              CMD_CHANNEL, rc);
         p->cmd = NULL;
@@ -941,6 +960,7 @@ struct dra300_pcm *dra300_pcm_open(const struct dra300_pcm_cfg *cfg)
     }
     rc = ipc->open_stream(p->h, STREAM_CHANNEL, on_stream_msg, on_buffer_back, p, &p->strm, CHANNEL_PRIO);
     if (rc != 0) {
+        g_last_open_rc = rc;
         LOGE(TAG, "[%s] dspipc_openstreamchannel_prio 0x%02x: %d", dra300_pcm_strerror(DRA300_E_IPC),
              STREAM_CHANNEL, rc);
         p->strm = NULL;
@@ -1182,6 +1202,15 @@ static uint64_t drop_unsent(struct dra300_pcm *p)
     return bytes;
 }
 
+static int buffers_busy(struct dra300_pcm *p)
+{
+    int n;
+    pthread_mutex_lock(&p->lock);
+    n = p->busy[0] + p->busy[1];
+    pthread_mutex_unlock(&p->lock);
+    return n;
+}
+
 int dra300_pcm_flush(struct dra300_pcm *p)
 {
     uint64_t dropped;
@@ -1194,24 +1223,29 @@ int dra300_pcm_flush(struct dra300_pcm *p)
     p->first_pack = 1;
     p->disc_bytes = 0;
     p->disc_units = 0;
-    if (p->aac && !p->push && p->stream_bytes % DRA300_RANGE) {
-        /* the range being filled goes into its ring before the FLUSH: after it, its packs would be decoded at the
-         * start of what comes next */
-        struct timespec dl;
-        uint32_t n = 0;
-        int i = p->cur, back;
-        deadline_in(&dl, DRA300_FLUSH_PAD_MS);
-        if (wait_free(p, i, &dl)) {
-            n = pad_to_range(p, i);
-            r = submit(p, i);
-            if (r < 0)
-                return r;
+    if (!p->push) {
+        if (p->aac && p->stream_bytes % DRA300_RANGE) {
+            /* the range being filled goes into its ring before the FLUSH: after it, its packs would be decoded at the
+             * start of what comes next */
+            struct timespec dl;
+            uint32_t n = 0;
+            int i = p->cur, back;
+            deadline_in(&dl, DRA300_FLUSH_PAD_MS);
+            if (wait_free(p, i, &dl)) {
+                n = pad_to_range(p, i);
+                r = submit(p, i);
+                if (r < 0)
+                    return r;
+            }
+            back = wait_free(p, 0, &dl) && wait_free(p, 1, &dl);
+            if (!n || !back)
+                LOGW(TAG, "[%s] flush: the DSP's range not completed (%u zero bytes sent, buffers back %d in %d ms): "
+                          "what it holds of it comes after the FLUSH",
+                     dra300_pcm_strerror(DRA300_E_TIMEOUT), (unsigned)n, back, DRA300_FLUSH_PAD_MS);
+        } else if (!wait_all_back(p, DRA300_FLUSH_PAD_MS)) {
+            LOGW(TAG, "[%s] flush: %d buffer(s) still with the DSP after %d ms: sending FLUSH anyway",
+                 dra300_pcm_strerror(DRA300_E_TIMEOUT), buffers_busy(p), DRA300_FLUSH_PAD_MS);
         }
-        back = wait_free(p, 0, &dl) && wait_free(p, 1, &dl);
-        if (!n || !back)
-            LOGW(TAG, "[%s] flush: the DSP's range not completed (%u zero bytes sent, buffers back %d in %d ms): "
-                      "what it holds of it comes after the FLUSH",
-                 dra300_pcm_strerror(DRA300_E_TIMEOUT), (unsigned)n, back, DRA300_FLUSH_PAD_MS);
     }
     r = cmd_do(p, CMD_FLUSH, NULL, 0, p->reply_ms);
     LOGI(TAG, "flush: %llu unsent bytes dropped, %s", (unsigned long long)dropped,
@@ -1278,7 +1312,14 @@ int dra300_pcm_query(struct dra300_pcm *p, int wait_ms, struct dra300_pcm_stats 
 static void play_out(struct dra300_pcm *p, int ms)
 {
     struct timespec dl;
-    int i, r;
+    int i, r, out;
+    pthread_mutex_lock(&p->lock);
+    out = p->st.audio_out;
+    pthread_mutex_unlock(&p->lock);
+    if (out == 0 && !p->sg[p->cur].count) {
+        LOGI(TAG, "play-out skipped: audio output already off and nothing unsent");
+        return;
+    }
     deadline_in(&dl, ms);
     if (submit(p, p->cur) < 0)
         return;
@@ -1331,17 +1372,20 @@ void dra300_pcm_close(struct dra300_pcm *p, int play_out_ms)
         play_out(p, play_out_ms);
     else
         dropped = drop_unsent(p);
-    /* W: on stop, dspipc_drain if a buffer is still out; at the end, wait for both back. */
-    if (!wait_all_back(p, p->broken ? 0 : BUFFER_BACK_MS)) {
+    /* Pull mode: send PAUSE + FLUSH BEFORE waiting for stream buffers or calling dspipc_drain(),
+     * so a full DSP input ring flushes and releases held buffers cleanly instead of hitting
+     * dev-dspipc's 100 ms drain timeout (which can lock stream 0x22 in state 4 until reboot). */
+    if (!p->broken) {
+        cmd_do(p, CMD_PAUSE, NULL, 0, p->reply_ms);   /* W ReaderTask end: PAUSE, FLUSH (pull only) */
+        cmd_do(p, CMD_FLUSH, NULL, 0, p->reply_ms);
+    }
+    /* Wait for both buffers back (giving a brief grace period even when broken before drain). */
+    if (!wait_all_back(p, p->broken ? BROKEN_BACK_MS : BUFFER_BACK_MS)) {
         int rc = p->ipc->drain(p->strm);
         LOGW(TAG, "buffers still with the DSP at close: dspipc_drain %d", rc);
         if (!wait_all_back(p, BUFFER_BACK_MS))
             LOGE(TAG, "[%s] %d buffer(s) never came back; closing anyway",
-                 dra300_pcm_strerror(DRA300_E_TIMEOUT), p->busy[0] + p->busy[1]);
-    }
-    if (!p->broken) {
-        cmd_do(p, CMD_PAUSE, NULL, 0, p->reply_ms);   /* W ReaderTask end: PAUSE, FLUSH (pull only) */
-        cmd_do(p, CMD_FLUSH, NULL, 0, p->reply_ms);
+                 dra300_pcm_strerror(DRA300_E_TIMEOUT), buffers_busy(p));
     }
     log_dsp_msgs(p);
     pthread_mutex_lock(&p->lock);

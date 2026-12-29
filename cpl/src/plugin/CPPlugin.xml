@@ -47,6 +47,7 @@
       <raDataModel id="440" />
       <raDataModel id="441" />
       <raDataModel id="442" />
+      <raDataModel id="443" />
       <raListModel id="621" />
       <raDataModel id="628" />
       <raBoolModel id="629" value="FALSE" />
@@ -75,6 +76,12 @@
       <raDataModel id="661" modelType="Info" />
       <raDataModel id="662" />
       <raDataModel id="666" />
+      <raDataModel id="667" />
+      <raDataModel id="668" />
+      <raDataModel id="669" />
+      <raDataModel id="670" />
+      <raDataModel id="671" />
+      <raDataModel id="672" />
       <raDataRequestModel id="430" modelType="vehicle.location" />
       <raDataRequestModel id="431" modelType="mmi.language" />
     </models>
@@ -83,7 +90,7 @@
         <components>
           <button id="21" action="381" text="Connect" model="440" />
           <button id="22" action="387" text="Disconnect" model="441" />
-          <button id="25" action="610" text="Phones" />
+          <button id="25" action="610" text="Phones" model="443" />
           <button id="28" action="520" text="Settings" model="442" />
           <label id="27" text="" model="386">
             <properties><property id="2" value="false" /></properties>
@@ -102,9 +109,9 @@
           </label>
         </components>
       </hmiState>
-      <hmiState id="40" text="Phones">
+      <hmiState id="40" text="Phones" textModel="667">
         <components>
-          <button id="41" action="617" text="Add a phone" />
+          <button id="41" action="617" text="Add a phone" model="668" />
           <separator id="43" />
           <list id="42" model="621" action="611" />
         </components>
@@ -116,14 +123,14 @@
           <button id="53" action="620" text="Remove" model="630" />
         </components>
       </hmiState>
-      <hmiState id="60" text="Remove phone">
+      <hmiState id="60" text="Remove phone" textModel="670">
         <components>
           <label id="61" text="" model="637" />
           <button id="62" action="638" text="Remove" model="639" />
           <button id="63" action="644" text="Cancel" model="641" />
         </components>
       </hmiState>
-      <hmiState id="70" text="Bluetooth pairing">
+      <hmiState id="70" text="Bluetooth pairing" textModel="671">
         <components>
           <label id="71" text="" model="653" />
           <label id="72" text="" model="654" />
@@ -131,13 +138,13 @@
           <button id="75" action="651" text="No" model="657" />
         </components>
       </hmiState>
-      <hmiState id="80" text="Add a phone">
+      <hmiState id="80" text="Add a phone" textModel="669">
         <components>
           <label id="81" text="" model="661" />
           <button id="82" action="660" text="Next" model="662" />
         </components>
       </hmiState>
-      <hmiState id="30" text="Dark mode">
+      <hmiState id="30" text="Dark mode" textModel="672">
         <components>
           <radiobutton id="31" action="391" model="562" textModel="395" />
           <radiobutton id="32" action="392" model="563" textModel="396" />

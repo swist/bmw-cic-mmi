@@ -28,7 +28,7 @@
 #define CARMINE_DEVICE 0x202bu
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
-static volatile uint32_t *g_mb;          /* never unmapped */
+static volatile uint32_t *volatile g_mb; /* never unmapped */
 static uint32_t g_phys;
 static struct cpr_bar g_bar;
 static struct cpr_bar g_bar3;            /* Carmine's registers (l1_layer.c sets L1M.L1C through them) */
@@ -304,8 +304,11 @@ uint32_t cpr_session_begin(void)
     uint32_t s;
     pthread_mutex_lock(&g_lock);
     if (!g_stream_on || !g_mb) {
-        if (g_mb && g_clock_on)
-            g_mb[CPC_H_ENABLE] = 0;
+        if (g_mb) {
+            g_mb[CPR_H_ENABLE] = 0;
+            if (g_clock_on)
+                g_mb[CPC_H_ENABLE] = 0;
+        }
         g_clock_on = 0;
         g_session = 0;
         g_sent = g_drop = g_drop_lo = 0;
@@ -319,6 +322,10 @@ uint32_t cpr_session_begin(void)
         s = s * 1664525u + 1013904223u;
     g_session = g_last_session = s;
     g_session_gen++;
+    /* Disable the host block BEFORE mutating CPR_H_SESSION or clearing CPR_D_* fields so a
+     * concurrently running DSP does not observe a half-reset session while enable is 1.
+     * rgb_route.c sees g_session_gen change and re-enables cleanly through P_RECONF. */
+    g_mb[CPR_H_ENABLE] = 0;
     /* The DSP starts a new session at done_seq 0. Its block still shows the last session's
      * done_seq until it writes a picture of this one, and a write it makes for a dropped
      * picture may carry the new session echo with that old done_seq; so the host clears the
@@ -384,6 +391,16 @@ uint32_t cpr_session(unsigned *gen)
     return s;
 }
 
+int cpr_picture_done(void)
+{
+    int r;
+    pthread_mutex_lock(&g_lock);
+    r = g_mb && g_session && g_mb[CPR_D_MAGIC] == CPR_DSP_MAGIC && g_mb[CPR_D_SESSION] == g_session &&
+        g_mb[CPR_D_DONE_SEQ] != 0;
+    pthread_mutex_unlock(&g_lock);
+    return r;
+}
+
 size_t cpr_sei_record(uint8_t *out, size_t cap, uint32_t *session, uint32_t *bus)
 {
     uint32_t s, b;
@@ -406,21 +423,54 @@ size_t cpr_sei_record(uint8_t *out, size_t cap, uint32_t *session, uint32_t *bus
     return 4 + n;
 }
 
-void cpr_frame_sent(uint32_t sei_session, uint64_t arrival_us)
+struct cpr_sent_tok cpr_frame_reserve(uint32_t sei_session, uint64_t arrival_us, uint32_t *tag_out)
 {
+    struct cpr_sent_tok tok = {0, 0};
+    uint32_t tag = 0;
     pthread_mutex_lock(&g_lock);
     if (g_mb && g_stream_on && g_session) {
         if (!g_sent_on && sei_session == g_session) {
             g_sent_on = 1;               /* the session's first SEI record: the DSP resets here */
             g_sent = 0;
+            tok.state = 3;
+        } else if (g_sent_on) {
+            tok.state = 1;
         }
-        if (g_sent_on) {
+        if (tok.state) {
+            tok.session = g_session;
+            tag = g_session << 16 | 1u;
             g_sent++;
             g_arrival[g_sent % CPR_ARRIVALS] = arrival_us;
-            g_mb[CPR_H_SENT] = g_sent - g_drop;   /* one aligned word store */
+            g_mb[CPR_H_SENT] = g_sent > g_drop ? g_sent - g_drop : 1u;   /* one aligned word store */
         }
     }
     pthread_mutex_unlock(&g_lock);
+    if (tag_out)
+        *tag_out = tag;
+    return tok;
+}
+
+void cpr_frame_rollback(struct cpr_sent_tok tok)
+{
+    if (!tok.state)
+        return;
+    pthread_mutex_lock(&g_lock);
+    if (g_mb && tok.session == g_session && g_sent_on) {
+        if (tok.state & 2) {
+            g_sent_on = 0;
+            g_sent = 0;
+            g_mb[CPR_H_SENT] = 0;
+        } else if (g_sent > 0) {
+            g_sent--;
+            g_mb[CPR_H_SENT] = g_sent > g_drop ? g_sent - g_drop : 1u;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void cpr_frame_sent(uint32_t sei_session, uint64_t arrival_us)
+{
+    (void)cpr_frame_reserve(sei_session, arrival_us, NULL);
 }
 
 uint32_t cpr_frame_tag(uint32_t sei_session)
@@ -440,9 +490,9 @@ void cpr_reader_dropped(uint32_t word)
     if (g_mb && g_stream_on && g_session && g_sent_on && word >> 16 == (g_session & 0xffffu) && lo != g_drop_lo) {
         d = (lo - g_drop_lo) & 0xffffu;
         g_drop_lo = lo;
-        /* never to 0: the DSP takes sent 0 as a host without the counter */
-        g_drop = g_drop + d < g_sent ? g_drop + d : g_sent - 1;
-        g_mb[CPR_H_SENT] = g_sent - g_drop;
+        g_drop += d;
+        /* Never publish 0 while g_sent_on: the DSP takes sent 0 as a host without the counter. */
+        g_mb[CPR_H_SENT] = g_sent > g_drop ? g_sent - g_drop : 1u;
     }
     pthread_mutex_unlock(&g_lock);
 }
@@ -451,7 +501,7 @@ uint32_t cpr_sent(uint32_t *session)
 {
     uint32_t n;
     pthread_mutex_lock(&g_lock);
-    n = g_sent - g_drop;
+    n = g_sent > g_drop ? g_sent - g_drop : 0u;
     if (session)
         *session = g_session;
     pthread_mutex_unlock(&g_lock);
@@ -462,11 +512,13 @@ int cpr_sent_arrival(uint32_t session, uint32_t n, uint64_t *arrival_us)
 {
     int rc = -1;
     pthread_mutex_lock(&g_lock);
-    if (n)
-        n += g_drop;                     /* n counts without the dropped ones */
-    if (session && session == g_session && g_sent_on && n && n <= g_sent && g_sent - n < CPR_ARRIVALS) {
-        *arrival_us = g_arrival[n % CPR_ARRIVALS];
-        rc = 0;
+    if (n) {
+        uint32_t idx = n + g_drop;       /* n counts without the dropped ones */
+        if (idx >= n && session && session == g_session && g_sent_on && idx <= g_sent &&
+            g_sent - idx < CPR_ARRIVALS) {
+            *arrival_us = g_arrival[idx % CPR_ARRIVALS];
+            rc = 0;
+        }
     }
     pthread_mutex_unlock(&g_lock);
     return rc;
@@ -503,6 +555,25 @@ void cpr_host_disable(void)
     if (g_mb)
         g_mb[CPR_H_ENABLE] = 0;
     pthread_mutex_unlock(&g_lock);
+}
+
+void cpr_clear_dsp_state(void)
+{
+    pthread_mutex_lock(&g_lock);
+    if (g_mb) {
+        g_mb[CPR_D_STATE] = 0;
+        g_mb[CPR_D_LAST_ERR] = 0;
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void cpr_emergency_disable(void)
+{
+    volatile uint32_t *mb = g_mb;
+    if (mb) {
+        mb[CPR_H_ENABLE] = 0;
+        mb[CPC_H_ENABLE] = 0;
+    }
 }
 
 void cpr_bar2(struct cpr_bar *b)

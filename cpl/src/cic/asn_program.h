@@ -6,8 +6,14 @@
 #define CIC_PROGRAM_DIR "/usr/HBproject"
 
 #ifdef __cplusplus
-extern "C"
+extern "C" {
 #endif
 int cic_asn_program(const char *dir);
+/* The same from HmiMain's environment (LMGR_ASN=1, which BMW's layermanager client reads too), so only for code inside
+ * HmiMain. It is right on every Asian CIC in the logs so far, while cic_asn_program() found nothing on any of them. */
+int cic_asn_env(void);
+#ifdef __cplusplus
+}
+#endif
 
 #endif

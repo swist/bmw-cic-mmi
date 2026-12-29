@@ -1,17 +1,29 @@
 /* dspload: helper for the DM642 video DSP and the installer.
  *
- *   dspload patch <out>        read the car's own DSP image, check it is the known
+ *   dspload patch <out> [<blob>|-]
+ *                              read the car's own DSP image, check it is the known
  *                              version, write a copy with the 800-px patch to <out>
- *                              (and the H.264 blob, if BLOB is installed)
+ *                              (and the H.264 blob: <blob>, none with "-", else BLOB if installed)
  *   dspload on <patched>       pathmgr_symlink(patched -> original) + DSP reboot
- *                              (a link to another image is removed first)
+ *                              (a link to another image is removed first); nothing if linked already
+ *   dspload force <patched>    as on, also when the link is there already: the link is made again and the
+ *                              DSP rebooted exactly once (a DSP left stuck, or a reboot that failed)
  *   dspload off                remove the link + DSP reboot (stock image)
  *   dspload release <patched>  remove the link only if it is to <patched>; no DSP reboot (the
  *                              DSP keeps running what it loaded; its next reboot loads stock)
- *   dspload linked <patched>   exit 0 if the link is active
+ *   dspload linked <patched>   exit 0 if the link is active and <patched> is there
  *   dspload verify <a> <b>     exit 0 if files are identical
  *   dspload blob <file>        exit 0 if <file> is a valid H.264 blob file (installer)
+ *   dspload image [<name>]     the car's DSP image (one read): its kImg name is printed ("IMAGE <name> <size>");
+ *                              exit 0 known, 1 unknown, 2 unreadable. With <name>: exit 0 only if it is that one.
  *   dspload sysreboot          sync + clean CIC reboot (installer)
+ *
+ * on / force exit status: 0 linked and rebooted; 1 the patched copy is missing, not for this car's image or bad (no
+ * reboot); 2 / 3 the DSP reboot failed (open / devctl): the link is removed again, so the next start links and
+ * reboots anew; 4 a link could not be removed or made (no reboot).
+ *
+ * While CPL_LOGS_ON exists, every mode but verify also appends its output, with monotonic ms, to
+ * CPL_LOGDIR/dspload.log.
  *
  * The link lives in RAM (procnto prefix): a CIC reboot always restores the stock
  * image; flash is never modified. dev-dspipc reloads the firmware from its stored
@@ -84,23 +96,26 @@
  *     cmpeq -1,a4,a4 ; xor 1,a4,a4        return first video PTS != -1
  * so the clock starts at the first picture with a PTS; StartRefClk then takes its "Video only" path
  * (base = that PTS). Only A3/A4 are used (caller-saved); the rest of the stock function is never reached.
- * Output only to stdout. */
+ * Output to stdout (and dspload.log while logging is on). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdarg.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <time.h>
 #include <unistd.h>
 #include <devctl.h>
 #include <sys/stat.h>
 #include <sys/pathmgr.h>
 #include <sys/sysmgr.h>
 #include "aap_paths.h"
+#include "cpl_paths.h"
 
 #define ORIG AAP_DSP_ORIG
 /* CarPlay's own copy, beside its image in /mnt/hbdebug/cpl (CPPlugin's
  * cpl_paths.h), so Android Auto's installer and files in /mnt/hbdebug/aap are never touched. */
-#define BLOB "/mnt/hbdebug/cpl/h264blob.bin"
+#define BLOB CPL_DSP_BLOB
 #define DEV  "/dev/dspipc/dm642.0/ctrl"   /* libdspipc opens "%s/ctrl" O_RDWR */
 #define DSPIPC_REBOOT 0x8004050c
 #define NPATCH 10                 /* 3 sites, then AVPipeReady's 7 words */
@@ -265,13 +280,73 @@ static const struct {
 };
 #define NIMG ((int)(sizeof kImg / sizeof kImg[0]))
 
+/* dspload.log (CPL_LOGDIR), open while CPL_LOGS_ON exists: each output line also goes there, after the monotonic ms. */
+static FILE *g_log;
+static long mono_ms(void)
+{
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC, &t) != 0) return -1;
+    return (long)t.tv_sec * 1000L + t.tv_nsec / 1000000L;
+}
+/* stdout (the plugin's and the installer's reading of it), and the log. A line longer than the buffer is written whole
+ * from a heap copy, never cut. */
+static void out(const char *fmt, ...)
+{
+    char b[512], *p = b; int n; va_list ap;
+    va_start(ap, fmt); n = vsnprintf(b, sizeof b, fmt, ap); va_end(ap);
+    if (n < 0) return;
+    if ((size_t)n >= sizeof b) {
+        p = malloc((size_t)n + 1);
+        if (!p) { fputs("OUT_NO_MEMORY (line not printed)\n", stdout); return; }
+        va_start(ap, fmt); vsnprintf(p, (size_t)n + 1, fmt, ap); va_end(ap);
+    }
+    fputs(p, stdout);
+    if (g_log) { fprintf(g_log, "%ld %s", mono_ms(), p); fflush(g_log); }
+    if (p != b) free(p);
+}
+static void log_open(int argc, char **argv)
+{
+    int i;
+    if (access(CPL_LOGS_ON, F_OK) != 0) return;
+    g_log = fopen(CPL_LOGDIR "/dspload.log", "a");
+    if (!g_log) { out("LOG_OPEN_FAILED %s err=%d\n", CPL_LOGDIR "/dspload.log", errno); return; }
+    fprintf(g_log, "%ld dspload pid %d:", mono_ms(), (int)getpid());
+    for (i = 1; i < argc; i++) fprintf(g_log, " %s", argv[i]);
+    fputc('\n', g_log); fflush(g_log);
+}
+
+/* read() / write() of exactly n bytes: short counts and EINTR go on. The count done (< n only at the end of the file),
+ * -1 on an error (errno set). */
+static long read_full(int fd, void *buf, long n)
+{
+    long done = 0;
+    while (done < n) {
+        ssize_t r = read(fd, (char *)buf + done, (size_t)(n - done));
+        if (r < 0) { if (errno == EINTR) continue; return -1; }
+        if (r == 0) break;
+        done += r;
+    }
+    return done;
+}
+static long write_full(int fd, const void *buf, long n)
+{
+    long done = 0;
+    while (done < n) {
+        ssize_t r = write(fd, (const char *)buf + done, (size_t)(n - done));
+        if (r < 0) { if (errno == EINTR) continue; return -1; }
+        if (r == 0) { errno = EIO; return -1; }
+        done += r;
+    }
+    return done;
+}
+
 static int dsp_reboot(void)
 {
-    int fd, rc, arg = 0;
+    int fd, rc, arg = 0; long t0 = mono_ms();
     fd = open(DEV, O_RDWR);
-    if (fd < 0) { printf("REBOOT open %s err=%d\n", DEV, errno); return 2; }
+    if (fd < 0) { out("REBOOT open %s err=%d\n", DEV, errno); return 2; }
     rc = devctl(fd, DSPIPC_REBOOT, &arg, sizeof arg, NULL);
-    printf("DSP_REBOOT rc=%d\n", rc);
+    out("DSP_REBOOT rc=%d (%ld ms)\n", rc, mono_ms() - t0);
     close(fd);
     return rc == EOK ? 0 : 3;
 }
@@ -280,13 +355,13 @@ static int dsp_reboot(void)
 static int same(const char *a, const char *b)
 {
     static unsigned char x[4096], y[4096];
-    int fa = open(a, O_RDONLY), fb = open(b, O_RDONLY), na, nb, r = 1;
+    int fa = open(a, O_RDONLY), fb = open(b, O_RDONLY), r = 1; long na, nb;
     if (fa >= 0 && fb >= 0) {
         for (;;) {
-            na = read(fa, x, sizeof x); nb = read(fb, y, sizeof y);
+            na = read_full(fa, x, sizeof x); nb = read_full(fb, y, sizeof y);
             if (na != nb || na < 0) break;
             if (na == 0) { r = 0; break; }
-            if (memcmp(x, y, na)) break;
+            if (memcmp(x, y, (size_t)na)) break;
         }
     }
     if (fa >= 0) close(fa);
@@ -312,9 +387,12 @@ static unsigned char *read_all(const char *path, long *n, long extra)
     unsigned char *d; int fd = open(path, O_RDONLY);
     *n = -1;
     if (fd < 0) return NULL;
-    *n = lseek(fd, 0, SEEK_END); lseek(fd, 0, SEEK_SET);
-    if (*n < 0 || *n > MAX_IMG || !(d = malloc(*n + extra + 4))) { close(fd); *n = -2; return NULL; }
-    if (read(fd, d, *n) != *n) { close(fd); free(d); *n = -2; return NULL; }
+    *n = lseek(fd, 0, SEEK_END);
+    if (*n < 0 || lseek(fd, 0, SEEK_SET) != 0 || *n > MAX_IMG || !(d = malloc(*n + extra + 4))) { close(fd); *n = -2; return NULL; }
+    {
+        long r = read_full(fd, d, *n);
+        if (r != *n) { int e = r < 0 ? errno : EIO; close(fd); free(d); *n = -2; errno = e; return NULL; }
+    }
     close(fd);
     return d;
 }
@@ -380,7 +458,7 @@ static int blob_load(const char *path, struct blob *b)
     memset(b, 0, sizeof *b);
     if (!f) {
         if (n == -1 && errno == ENOENT) return 0;
-        printf("BLOB %s unreadable err=%d\n", path, errno); return -1;
+        out("BLOB %s unreadable err=%d\n", path, errno); return -1;
     }
     if (n < BF_HDR + BH_SIZE || le32(f) != BF_MAGIC || le32(f + 4) != 1) why = "not an AAPB format 1 file";
     else if (le32(f + 12) != (unsigned)(n - BF_HDR)) why = "length";
@@ -389,8 +467,8 @@ static int blob_load(const char *path, struct blob *b)
         b->d = f + BF_HDR; b->addr = le32(f + 8); b->len = n - BF_HDR; b->be = 0;
         why = blob_parse(b, 1);
     }
-    if (why) { printf("BLOB %s bad: %s\n", path, why); free(f); memset(b, 0, sizeof *b); return -1; }
-    printf("BLOB %s addr 0x%08x len %u version %u fnv 0x%08x\n", path, b->addr, b->len, b->ver, le32(f + 16));
+    if (why) { out("BLOB %s bad: %s\n", path, why); free(f); memset(b, 0, sizeof *b); return -1; }
+    out("BLOB %s addr 0x%08x len %u version %u fnv 0x%08x\n", path, b->addr, b->len, b->ver, le32(f + 16));
     return 1;
 }
 static void blob_free(struct blob *b) { if (b->d) free((void *)(b->d - BF_HDR)); b->d = NULL; }
@@ -426,24 +504,27 @@ static int walk(const unsigned char *img, long n)
     }
 }
 
-static int patch(const char *out)
+/* bpath: the blob to put in (NULL: BLOB if installed, "-": none). The installer checks the stick's blob this way
+ * before anything of it is installed. */
+static int patch(const char *dst, const char *bpath)
 {
-    unsigned char *img, *cut = NULL; long n, extra = 0; int i, k, have, nt = 0; char tmp[256];
+    unsigned char *img, *cut = NULL; long n, extra = 0; int i, k, have, nt = 0;
     struct blob nb, old; unsigned keep[NTAB], keep_h[NHOOK] = { 0, 0 };
-    have = blob_load(BLOB, &nb);
+    if (bpath && !strcmp(bpath, "-")) { memset(&nb, 0, sizeof nb); have = 0; out("PATCH without a blob (asked for)\n"); }
+    else have = blob_load(bpath ? bpath : BLOB, &nb);
     if (have < 0) return 6;
     if (have) extra = 8 + round4(nb.len);
     img = read_all(ORIG, &n, extra);
-    if (!img) { printf("PATCH open/read %s failed err=%d\n", ORIG, errno); blob_free(&nb); return 1; }
+    if (!img) { out("PATCH open/read %s failed err=%d\n", ORIG, errno); blob_free(&nb); return 1; }
     for (k = 0; k < NIMG && kImg[k].size != n; k++) ;
     if (k == NIMG) {                             /* a copy with a blob record (the link is active)? */
         for (k = 0; k < NIMG && !blob_record(img, n, k, &old); k++) ;
-        if (k == NIMG) { printf("PATCH unknown DSP image size %ld\n", n); free(img); blob_free(&nb); return 1; }
+        if (k == NIMG) { out("PATCH unknown DSP image size %ld\n", n); free(img); blob_free(&nb); return 1; }
         nt = old.nt;
         for (i = 0; i < nt; i++) keep[i] = old.w[i];
         for (i = 0; i < NHOOK; i++)                  /* the word the cut blob's hook gave its site */
             if (kImg[k].h[i].off && old.hook[i]) keep_h[i] = hook_word(kImg[k].h[i].addr, kImg[k].h[i].old_w, old.hook[i]);
-        printf("PATCH source holds a blob record (0x%08x, %u bytes): removed\n", old.addr, old.len);
+        out("PATCH source holds a blob record (0x%08x, %u bytes): removed\n", old.addr, old.len);
         n = kImg[k].size;
         put_be32(img + n - 4, 0);
     }
@@ -452,19 +533,19 @@ static int patch(const char *out)
         /* A copy patched by an earlier dspload (while the link is active) may hold prev_w; every site is set back to
            its stock word below before the image's hash is verified. */
         if (w != kImg[k].p[i].new_w && w != kImg[k].p[i].old_w && !(kImg[k].p[i].prev_w && w == kImg[k].p[i].prev_w)) {
-            printf("PATCH unknown DSP image (%s: 0x%lx = 0x%08x)\n", kImg[k].name, kImg[k].p[i].off, w); free(img); blob_free(&nb); return 1;
+            out("PATCH unknown DSP image (%s: 0x%lx = 0x%08x)\n", kImg[k].name, kImg[k].p[i].off, w); free(img); blob_free(&nb); return 1;
         }
     }
     for (i = 0; i < NTAB && kImg[k].t[i].off; i++) {   /* stock, or the removed blob's word */
         unsigned w = be32(img + kImg[k].t[i].off);
         if (w != kImg[k].t[i].old_w && !(i < nt && w == keep[i])) {
-            printf("PATCH unknown DSP image (%s: table 0x%lx = 0x%08x)\n", kImg[k].name, kImg[k].t[i].off, w); free(img); blob_free(&nb); return 1;
+            out("PATCH unknown DSP image (%s: table 0x%lx = 0x%08x)\n", kImg[k].name, kImg[k].t[i].off, w); free(img); blob_free(&nb); return 1;
         }
     }
     for (i = 0; i < NHOOK && kImg[k].h[i].off; i++) {   /* stock, or the removed blob's hook word */
         unsigned w = be32(img + kImg[k].h[i].off);
         if (w != kImg[k].h[i].old_w && !(keep_h[i] && w == keep_h[i])) {
-            printf("PATCH unknown DSP image (%s: hook site 0x%lx = 0x%08x)\n", kImg[k].name, kImg[k].h[i].off, w); free(img); blob_free(&nb); return 1;
+            out("PATCH unknown DSP image (%s: hook site 0x%lx = 0x%08x)\n", kImg[k].name, kImg[k].h[i].off, w); free(img); blob_free(&nb); return 1;
         }
     }
     for (i = 0; i < NHOOK && kImg[k].h[i].off; i++) put_be32(img + kImg[k].h[i].off, kImg[k].h[i].old_w);
@@ -472,31 +553,31 @@ static int patch(const char *out)
     for (i = 0; i < NPATCH; i++) put_be32(img + kImg[k].p[i].off, kImg[k].p[i].old_w);
     for (i = 0; i < NTAB && kImg[k].t[i].off; i++) put_be32(img + kImg[k].t[i].off, kImg[k].t[i].old_w);
     if (kImg[k].entry && be32(img) != kImg[k].entry) {
-        printf("PATCH unknown DSP image (%s: entry 0x%08x)\n", kImg[k].name, be32(img)); free(img); blob_free(&nb); return 1;
+        out("PATCH unknown DSP image (%s: entry 0x%08x)\n", kImg[k].name, be32(img)); free(img); blob_free(&nb); return 1;
     }
     if (kImg[k].fnv) {
         unsigned h = fnv1a(img, n);
-        if (h != kImg[k].fnv && !(kImg[k].fnv2 && h == kImg[k].fnv2)) { printf("PATCH unknown DSP image (%s: fnv 0x%08x)\n", kImg[k].name, h); free(img); blob_free(&nb); return 1; }
+        if (h != kImg[k].fnv && !(kImg[k].fnv2 && h == kImg[k].fnv2)) { out("PATCH unknown DSP image (%s: fnv 0x%08x)\n", kImg[k].name, h); free(img); blob_free(&nb); return 1; }
     }
     for (i = 0; i < NPATCH; i++)
         put_be32(img + kImg[k].p[i].off, kImg[k].p[i].new_w);
-    printf("PATCH image %s\n", kImg[k].name);
-    if (have && !kImg[k].slot_lo) { printf("PATCH_BLOB_SKIPPED (image %s has no blob slot)\n", kImg[k].name); have = 0; }
+    out("PATCH image %s\n", kImg[k].name);
+    if (have && !kImg[k].slot_lo) { out("PATCH_BLOB_SKIPPED (image %s has no blob slot)\n", kImg[k].name); have = 0; }
     if (have) {
         unsigned r = round4(nb.len), j;
         if (nb.addr < kImg[k].slot_lo || nb.len > kImg[k].slot_hi - kImg[k].slot_lo || nb.addr > kImg[k].slot_hi - r) {
-            printf("PATCH blob 0x%08x..0x%08x outside the free gap 0x%08x..0x%08x\n", nb.addr, nb.addr + r, kImg[k].slot_lo, kImg[k].slot_hi);
+            out("PATCH blob 0x%08x..0x%08x outside the free gap 0x%08x..0x%08x\n", nb.addr, nb.addr + r, kImg[k].slot_lo, kImg[k].slot_hi);
             free(img); blob_free(&nb); return 6;
         }
         for (i = 0; i < nb.nt; i++)
             if (nb.o[i] != kImg[k].t[i].old_w) {
-                printf("PATCH blob was built for another image (original word %d 0x%08x, image 0x%08x)\n", i, nb.o[i], kImg[k].t[i].old_w);
+                out("PATCH blob was built for another image (original word %d 0x%08x, image 0x%08x)\n", i, nb.o[i], kImg[k].t[i].old_w);
                 free(img); blob_free(&nb); return 6;
             }
         for (i = 0; i < NHOOK; i++) {                /* all hook words are checked before any is written */
             if (!nb.hook[i]) continue;
             if (!kImg[k].h[i].off || !hook_word(kImg[k].h[i].addr, kImg[k].h[i].old_w, nb.hook[i])) {
-                printf("PATCH blob hook %d 0x%08x: no call site in image %s or out of B reach\n", i, nb.hook[i], kImg[k].name);
+                out("PATCH blob hook %d 0x%08x: no call site in image %s or out of B reach\n", i, nb.hook[i], kImg[k].name);
                 free(img); blob_free(&nb); return 6;
             }
         }
@@ -504,7 +585,7 @@ static int patch(const char *out)
         for (i = 0; i < NHOOK; i++)
             if (nb.hook[i]) {
                 put_be32(img + kImg[k].h[i].off, hook_word(kImg[k].h[i].addr, kImg[k].h[i].old_w, nb.hook[i]));
-                printf("PATCH hook %d: call 0x%08x -> 0x%08x (file 0x%lx)\n", i, kImg[k].h[i].addr, nb.hook[i], kImg[k].h[i].off);
+                out("PATCH hook %d: call 0x%08x -> 0x%08x (file 0x%lx)\n", i, kImg[k].h[i].addr, nb.hook[i], kImg[k].h[i].off);
             }
         cut = img + n - 4;                       /* the record goes where the terminator was */
         put_be32(cut, r); put_be32(cut + 4, nb.addr);
@@ -515,52 +596,65 @@ static int patch(const char *out)
         }
         put_be32(cut + 8 + r, 0);                /* terminator: still the last word */
         n += 8 + r;
-        printf("PATCH blob 0x%08x len %u: %d table words, record at file 0x%lx\n", nb.addr, nb.len, nb.nt, (long)(cut - img));
+        out("PATCH blob 0x%08x len %u: %d table words, record at file 0x%lx\n", nb.addr, nb.len, nb.nt, (long)(cut - img));
     }
     blob_free(&nb);
-    if (cut && walk(img, n)) { printf("PATCH internal error: boot table walk failed\n"); free(img); return 1; }
+    if (cut && walk(img, n)) { out("PATCH internal error: boot table walk failed\n"); free(img); return 1; }
     /* Written in place: /tmp on the CIC is shmem, where rename() fails with
        EXDEV (err=18). The installer verifies and atomically installs the result. */
-    (void)tmp;
-    unlink(out);
+    unlink(dst);
     {
-        int fd = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (fd < 0 || write(fd, img, n) != n) { printf("PATCH write %s failed err=%d\n", out, errno); if (fd >= 0) close(fd); unlink(out); free(img); return 1; }
-        fsync(fd); close(fd); free(img);
+        int fd = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd < 0 || write_full(fd, img, n) != n) { out("PATCH write %s failed err=%d\n", dst, errno); if (fd >= 0) close(fd); unlink(dst); free(img); return 1; }
+        if (fsync(fd) != 0) out("PATCH fsync %s err=%d (the installer verifies the copy)\n", dst, errno);
+        if (close(fd) != 0) { out("PATCH close %s failed err=%d\n", dst, errno); unlink(dst); free(img); return 1; }
+        free(img);
     }
-    printf("PATCH_OK %s\n", out);
+    out("PATCH_OK %s\n", dst);
     return 0;
 }
 
-/* on: the patched copy may be the stock size (no blob), or the stock size plus one
- * blob record that passes the loader's walk and equals the installed blob. 0 = good. */
+/* on / force: the patched copy for the stock image of `stock` bytes. It is the stock size (no blob), or the stock size
+ * plus one blob record that passes the loader's walk and equals the installed blob. Either way its patch sites hold
+ * the patched words; a copy without a blob record is refused while BLOB is installed ("patch" would have put it in:
+ * the copy is older than the blob). 0 = good. */
 static int image_ok(const char *path, long stock)
 {
-    long n; int k, rc = 1; unsigned j; struct blob r, b;
+    long n; int i, k, rc = 1; unsigned j; struct blob r, b; struct stat bs;
     unsigned char *img = read_all(path, &n, 0);
-    if (!img) { printf("DSP_IMAGE unreadable %s\n", path); return 1; }
+    if (!img) { out("DSP_IMAGE unreadable %s err=%d\n", path, errno); return 1; }
     for (k = 0; k < NIMG && kImg[k].size != stock; k++) ;
-    if (n == stock) rc = 0;
-    else if (k == NIMG || !blob_record(img, n, k, &r)) printf("DSP_IMAGE size %ld: no known blob record\n", n);
-    else if (walk(img, n)) printf("DSP_IMAGE boot table walk failed\n");
-    else if (blob_load(BLOB, &b) != 1) printf("DSP_IMAGE has a blob record, but no valid %s: reinstall\n", BLOB);
+    if (k == NIMG) { out("DSP_IMAGE stock size %ld is no known image\n", stock); free(img); return 1; }
+    if (n < stock) { out("DSP_IMAGE %s: %ld bytes, image %s has %ld\n", path, n, kImg[k].name, stock); free(img); return 1; }
+    for (i = 0; i < NPATCH && be32(img + kImg[k].p[i].off) == kImg[k].p[i].new_w; i++) ;
+    if (i < NPATCH)
+        out("DSP_IMAGE %s: not patched for image %s (file 0x%lx = 0x%08x): reinstall\n", path, kImg[k].name,
+            kImg[k].p[i].off, be32(img + kImg[k].p[i].off));
+    else if (n == stock) {
+        if (kImg[k].slot_lo && stat(BLOB, &bs) == 0)
+            out("DSP_IMAGE %s has no blob record, but %s is installed: reinstall\n", path, BLOB);
+        else { out("DSP_IMAGE without blob (image %s)\n", kImg[k].name); rc = 0; }
+    }
+    else if (!blob_record(img, n, k, &r)) out("DSP_IMAGE size %ld: no known blob record\n", n);
+    else if (walk(img, n)) out("DSP_IMAGE boot table walk failed\n");
+    else if (blob_load(BLOB, &b) != 1) out("DSP_IMAGE has a blob record, but no valid %s: reinstall\n", BLOB);
     else {
-        if (b.addr != r.addr || round4(b.len) != r.len) printf("DSP_IMAGE blob record differs from %s: reinstall\n", BLOB);
+        if (b.addr != r.addr || round4(b.len) != r.len) out("DSP_IMAGE blob record differs from %s: reinstall\n", BLOB);
         else {
             for (j = 0; j < b.len; j += 4) {
                 unsigned char w[4] = { 0, 0, 0, 0 };
                 memcpy(w, b.d + j, b.len - j < 4 ? b.len - j : 4);
                 if (le32(w) != be32(r.d + j)) break;
             }
-            if (j < b.len) printf("DSP_IMAGE blob record differs from %s at +0x%x: reinstall\n", BLOB, j);
+            if (j < b.len) out("DSP_IMAGE blob record differs from %s at +0x%x: reinstall\n", BLOB, j);
             else {
-                int i, hb = 0;
+                int hb = 0;
                 for (i = 0; i < NHOOK && kImg[k].h[i].off; i++) {   /* the hook words match this blob */
                     unsigned want = b.hook[i] ? hook_word(kImg[k].h[i].addr, kImg[k].h[i].old_w, b.hook[i]) : kImg[k].h[i].old_w;
                     if (!want || be32(img + kImg[k].h[i].off) != want) hb = 1;
                 }
-                if (hb) printf("DSP_IMAGE IPC hook words differ from %s: reinstall\n", BLOB);
-                else { printf("DSP_IMAGE with blob 0x%08x len %u\n", r.addr, r.len); rc = 0; }
+                if (hb) out("DSP_IMAGE IPC hook words differ from %s: reinstall\n", BLOB);
+                else { out("DSP_IMAGE with blob 0x%08x len %u (image %s)\n", r.addr, r.len, kImg[k].name); rc = 0; }
             }
         }
         blob_free(&b);
@@ -569,41 +663,84 @@ static int image_ok(const char *path, long stock)
     return rc;
 }
 
-/* image <name>: 0 = the car's DSP image is that kImg row, also when its link is active (a patched copy with or
- * without a blob record). Only the size and the record are looked at: patch checks the rest. */
+/* The kImg row of an image file: its size is a row's, or a row's plus a blob record (a patched copy, also the car's
+ * own while a link is active). -1 none; *n its size (-1 missing, -2 unreadable). Only the size and the record are
+ * looked at: patch and image_ok check the rest. */
+static int image_row(const char *path, long *n)
+{
+    int k; struct blob r;
+    unsigned char *img = read_all(path, n, 0);
+    if (!img) return -1;
+    for (k = 0; k < NIMG && kImg[k].size != *n; k++) ;
+    if (k == NIMG)
+        for (k = 0; k < NIMG && !blob_record(img, *n, k, &r); k++) ;
+    free(img);
+    return k < NIMG ? k : -1;
+}
+
+/* image [<name>]: the car's DSP image, read once. 0 = known (and, with a name, that one), 1 = unknown (or another),
+ * 2 = unreadable. */
 static int image_is(const char *name)
 {
-    long n; int k; struct blob r;
-    unsigned char *img = read_all(ORIG, &n, 0);
-    if (!img) { printf("IMAGE open/read %s failed err=%d\n", ORIG, errno); return 2; }
-    for (k = 0; k < NIMG && kImg[k].size != n; k++) ;
-    if (k == NIMG)
-        for (k = 0; k < NIMG && !blob_record(img, n, k, &r); k++) ;
-    printf("IMAGE %s (%ld bytes)\n", k < NIMG ? kImg[k].name : "unknown", n);
-    free(img);
-    return k < NIMG && !strcmp(kImg[k].name, name) ? 0 : 1;
+    long n; int k = image_row(ORIG, &n);
+    if (k < 0 && n < 0) { out("IMAGE unreadable %s err=%d\n", ORIG, errno); return 2; }
+    out("IMAGE %s %ld\n", k >= 0 ? kImg[k].name : "unknown", n);
+    if (k < 0) return 1;
+    return !name || !strcmp(kImg[k].name, name) ? 0 : 1;
 }
 
-/* on, before another image's link is removed: 1 if path is a kImg size, or a kImg size plus a blob record. The full
- * check (image_ok, against the stock size) runs once the link is gone. */
-static int image_known(const char *path)
-{
-    long n; int k; struct blob r;
-    unsigned char *img = read_all(path, &n, 0);
-    if (!img) return 0;
-    for (k = 0; k < NIMG && kImg[k].size != n; k++) ;
-    if (k == NIMG)
-        for (k = 0; k < NIMG && !blob_record(img, n, k, &r); k++) ;
-    free(img);
-    return k < NIMG;
-}
-
-static int linked(const char *img)
+/* The link at ORIG names img (its target may be gone): 1 yes, 0 no (no link, or another target). */
+static int link_is(const char *img)
 {
     char b[256]; int n = readlink(ORIG, b, sizeof b - 1);
-    if (n <= 0) return 1;
+    if (n <= 0) return 0;
     b[n] = 0;
-    return strcmp(b, img) != 0;
+    return strcmp(b, img) == 0;
+}
+
+/* linked: 0 if the link names img and img is there (a link whose target is gone is not "linked": the DSP's next reboot
+ * would not find its image). */
+static int linked(const char *img)
+{
+    struct stat s;
+    if (!link_is(img)) return 1;
+    if (stat(img, &s) != 0) { out("DSP_LINK_DANGLING %s err=%d\n", img, errno); return 1; }
+    return 0;
+}
+
+/* on / force: the patched copy img checked in full against the stock image it was made for, before any link is
+ * touched; then any link at ORIG removed (another image's, or ours: force), the car's own image checked to be that
+ * stock image, the link made and the DSP rebooted once. A failed reboot takes the link away again. */
+static int link_reboot(const char *img, int force)
+{
+    struct stat a, o; char cur[256]; int n, k, rc, u; long sz;
+    if (!force && !linked(img)) { out("DSP_ALREADY_LINKED\n"); return 0; }
+    k = image_row(img, &sz);
+    if (stat(img, &a) || k < 0) { out("DSP_IMAGE_MISSING_OR_SIZE %s (%ld bytes)\n", img, sz); return 1; }
+    if (image_ok(img, kImg[k].size)) { out("DSP_IMAGE_MISSING_OR_SIZE %s (image %s)\n", img, kImg[k].name); return 1; }
+    /* ORIG linked to another image (AA's dspload links its own), or to ours (force): removed first, so the stock
+       image is checked below and the new link does not meet an existing one. */
+    n = readlink(ORIG, cur, sizeof cur - 1);
+    if (n > 0) {
+        cur[n] = 0;
+        rc = pathmgr_unlink(ORIG);
+        out("DSP_UNLINK_%s %s rc=%d errno=%d\n", strcmp(cur, img) ? "OTHER" : "OURS", cur, rc, rc ? errno : 0);
+        if (rc) return 4;
+    }
+    if (stat(ORIG, &o) || o.st_size != kImg[k].size) {
+        out("DSP_IMAGE_MISSING_OR_SIZE the car's image %s is %ld bytes, %s is for image %s\n", ORIG,
+            stat(ORIG, &o) ? -1L : (long)o.st_size, img, kImg[k].name);
+        return 1;
+    }
+    rc = pathmgr_symlink(img, ORIG);
+    out("DSP_LINK rc=%d errno=%d\n", rc, rc ? errno : 0);
+    if (rc) return 4;
+    rc = dsp_reboot();
+    if (rc) {
+        u = pathmgr_unlink(ORIG);
+        out("DSP_REBOOT_FAILED link removed rc=%d errno=%d\n", u, u ? errno : 0);
+    }
+    return rc;
 }
 
 int main(int argc, char **argv)
@@ -612,55 +749,43 @@ int main(int argc, char **argv)
     int rc;
     setvbuf(stdout, NULL, _IONBF, 0);
     if (!strcmp(mode, "verify") && argc > 3) return same(argv[2], argv[3]);
-    if (!strcmp(mode, "patch") && argc > 2) return patch(argv[2]);
+    log_open(argc, argv);
+    if (!strcmp(mode, "patch") && argc > 2) return patch(argv[2], argc > 3 ? argv[3] : NULL);
     if (!strcmp(mode, "linked") && argc > 2) return linked(argv[2]);
-    if (!strcmp(mode, "image") && argc > 2) return image_is(argv[2]);
+    if (!strcmp(mode, "image")) return image_is(argc > 2 ? argv[2] : NULL);
     if (!strcmp(mode, "blob") && argc > 2) {
         struct blob b; rc = blob_load(argv[2], &b);
-        if (rc == 0) printf("BLOB %s missing\n", argv[2]);
+        if (rc == 0) out("BLOB %s missing\n", argv[2]);
         blob_free(&b);
         return rc == 1 ? 0 : 1;
     }
-    if (!strcmp(mode, "on") && argc > 2) {
-        struct stat a, b;
-        char cur[256];
-        int n;
-        if (!linked(argv[2])) { printf("DSP_ALREADY_LINKED\n"); return 0; }
-        /* ORIG linked to another image (AA's dspload links its own): remove that link first, so the size and image
-           checks below see the stock image and the new link does not meet an existing one. Our image is checked
-           first (one of the known sizes, with or without a blob record), so a missing or bad copy leaves that link. */
-        n = readlink(ORIG, cur, sizeof cur - 1);
-        if (n > 0) {
-            cur[n] = 0;
-            if (stat(argv[2], &a) || !image_known(argv[2])) { printf("DSP_IMAGE_MISSING_OR_SIZE\n"); return 1; }
-            rc = pathmgr_unlink(ORIG);
-            printf("DSP_UNLINK_OTHER %s rc=%d errno=%d\n", cur, rc, rc ? errno : 0);
-            if (rc) return 4;
-        }
-        if (stat(argv[2], &a) || stat(ORIG, &b) || (a.st_size != b.st_size && image_ok(argv[2], b.st_size))) { printf("DSP_IMAGE_MISSING_OR_SIZE\n"); return 1; }
-        rc = pathmgr_symlink(argv[2], ORIG);
-        printf("DSP_LINK rc=%d errno=%d\n", rc, rc ? errno : 0);
-        if (rc) return 4;
-        return dsp_reboot();
-    }
-    /* release: CPPlugin runs it when a CarPlay session ends and Android Auto is installed too. AAPlugin's own
-       dspload "on" links only over the stock image (same size, no link in the way), so ours must be gone before
-       its next session. Only our own link is removed; a link to another image stays. */
+    if (!strcmp(mode, "on") && argc > 2) return link_reboot(argv[2], 0);
+    if (!strcmp(mode, "force") && argc > 2) return link_reboot(argv[2], 1);
+    /* release: CPPlugin runs it when a CarPlay session ends and Android Auto is installed too, and the uninstallers
+       before CarPlay's folder goes. AAPlugin's own dspload "on" links only over the stock image (same size, no link in
+       the way), so ours must be gone before its next session. Only our own link is removed (also when its target is
+       gone already); a link to another image stays. */
     if (!strcmp(mode, "release") && argc > 2) {
-        if (linked(argv[2])) { printf("DSP_NOT_OURS\n"); return 0; }
+        if (!link_is(argv[2])) { out("DSP_NOT_OURS\n"); return 0; }
         rc = pathmgr_unlink(ORIG);
-        printf("DSP_RELEASE rc=%d errno=%d\n", rc, rc ? errno : 0);
+        out("DSP_RELEASE rc=%d errno=%d\n", rc, rc ? errno : 0);
         return rc ? 4 : 0;
     }
+    /* off: the stock image. A link that cannot be removed is no reboot (the DSP would load the linked image again). */
     if (!strcmp(mode, "off")) {
-        rc = pathmgr_unlink(ORIG);
-        printf("DSP_UNLINK rc=%d\n", rc);
+        char cur[256]; int n = readlink(ORIG, cur, sizeof cur - 1);
+        if (n > 0) {
+            cur[n] = 0;
+            rc = pathmgr_unlink(ORIG);
+            out("DSP_UNLINK %s rc=%d errno=%d\n", cur, rc, rc ? errno : 0);
+            if (rc) return 4;
+        } else out("DSP_UNLINK none\n");
         return dsp_reboot();
     }
     if (!strcmp(mode, "sysreboot")) {
-        printf("SYSREBOOT in 3 s\n"); sync(); sleep(3); sync();
+        out("SYSREBOOT in 3 s\n"); sync(); sleep(3); sync();
         return sysmgr_reboot();
     }
-    printf("usage: dspload patch|on|off|release|linked|verify|blob|image|sysreboot ...\n");
+    out("usage: dspload patch|on|force|off|release|linked|verify|blob|image|sysreboot ...\n");
     return 1;
 }

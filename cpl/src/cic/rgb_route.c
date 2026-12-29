@@ -31,18 +31,24 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 #include "cp_log.h"
 #include "cpl_paths.h"
 #include "dsp_hooks.h"
+#include "dsp_ring.h"
 #include "input_latency.h"
 #include "l1_layer.h"
 #include "rgb_mailbox.h"
 
 #undef TAG                               /* the host tests include several of these files */
 #define TAG "rgb"
+#ifndef VIDEO_DSP_RING_NAME
+#define VIDEO_DSP_RING_NAME DSP_VRING_NAME
+#endif
 #define RGB_W L1_W
 #define RGB_H L1_H
 #define RGB_LOG_EVERY 50
@@ -62,8 +68,9 @@ struct rgb_timing {
     unsigned backlog_gap_ms; /* at most one such request per this long */
     unsigned slow_flip_ms;   /* l1_flip (gf_layer_update) taking longer is counted (and the first ones logged) */
     unsigned first_kf_ms;    /* configured, no picture yet: ask the phone for a key frame again this often */
+    unsigned stale_ms;       /* CPR_D_STATE == 1 frozen with unchanged done_seq while enable == 0: clear stale state */
 };
-static struct rgb_timing g_t = {8000, 250, 3000, 1000, 5, 4000, 10, 10, 2000, 5000, 40, 1000};
+static struct rgb_timing g_t = {8000, 250, 3000, 1000, 5, 4000, 10, 10, 2000, 5000, 40, 1000, 5000};
 
 enum { P_IDLE, P_RUN, P_RECONF, P_STOP, P_FAILED };
 
@@ -85,7 +92,7 @@ static struct {
     uint32_t cfg_seq, session, last_ack, stride;
     int flip_prio;                   /* the flip thread's priority (its start line; in every flips line) */
     unsigned session_gen;
-    long long t_start, t_stop, q_since;
+    long long t_start, t_stop, q_since, q_stuck_since;
     uint32_t q_seq;
     int parked_told;
     /* flip thread */
@@ -94,8 +101,8 @@ static struct {
     int thread_idle;
     volatile int flipped_any;
     const char *volatile fail_code;
-    volatile long long last_flip_ms; /* flip thread: last flip or "same" report (or the configuration) */
-    volatile uint32_t drops_at_flip; /* the DSP's drops counter then */
+    long long last_flip_ms;          /* under R.lock: last flip or "same" report (or the configuration) */
+    uint32_t drops_at_flip;          /* under R.lock: the DSP's drops counter then */
     long long resync_ms;
     /* Backlog = host sent - DSP decoded, sampled by the flip thread at each new done_seq;
      * under lock (the HMI thread's poll acts on it). */
@@ -323,9 +330,10 @@ static int backlog_sample(struct flip_stats *s, uint32_t seq, uint32_t dec, uint
  * backlog key-frame request reads R.bl_* (backlog_sample) */
 static void live_mark(volatile uint32_t *mb, long long t_ms, uint32_t sent)
 {
-    R.last_flip_ms = t_ms;
-    R.drops_at_flip = mb[CPR_D_DROPS];
+    uint32_t drops = mb[CPR_D_DROPS];
     pthread_mutex_lock(&R.lock);
+    R.last_flip_ms = t_ms;
+    R.drops_at_flip = drops;
     R.sent_at_flip = sent;
     pthread_mutex_unlock(&R.lock);
 }
@@ -458,20 +466,25 @@ static int flip_poll(struct flip_ctx *c)
                  (unsigned)mb[CPR_D_CFG_SEQ], (unsigned)c->session, (unsigned)c->cfg);
         return 0;
     }
-    /* The body, then done_seq again: a newer done_seq is taken instead (its body is in place before it). */
+    /* The body, then done_seq again: a newer done_seq is taken instead (its body is in place before it).
+     * Also bracket DONE_BUF and YCC so a mid-burst write of the next picture's body (+0x48..+0x7f) cannot
+     * pair one picture's done_buf with the next picture's ycc/width. */
     for (tries = 0;; tries++) {
+        uint32_t k2, ycc2;
         RGB_TP(RGB_TP_SEQ);
+        ycc = mb[CPR_D_YCC];
         k = mb[CPR_D_DONE_BUF];
         dec = mb[CPR_D_DECODED];
         skp = mb[CPR_D_SKIPPED];
-        ycc = mb[CPR_D_YCC];
         ver = mb[CPR_D_VER];
+        k2 = mb[CPR_D_DONE_BUF];
+        ycc2 = mb[CPR_D_YCC];
         RGB_TP(RGB_TP_BODY);
         seq2 = mb[CPR_D_DONE_SEQ];
-        if (seq2 == seq)
+        if (seq2 == seq && k2 == k && ycc2 == ycc)
             break;
         if (tries == CPR_AHEAD_MAX)
-            return 0;                    /* done_seq keeps moving: not a DSP of this contract; the next poll says */
+            return 0;                    /* block keeps moving: retry at the next poll */
         seq = seq2;
     }
     d = seq - c->last_ack;
@@ -799,7 +812,7 @@ static void first_kf_ask(long long now)
     uint32_t ssn, sent = cpr_sent(&ssn);
     R.first_kf_ms = now;
     R.first_kfs++;
-    asked = video_dsp_request_key_frame(KEY_FRAME_NEED);
+    asked = video_dsp_request_key_frame(R.first_kfs == 1 ? KEY_FRAME_NEED : KEY_FRAME_AGAIN);
     if (R.first_kfs == 1)
         LOGI(TAG, "rgb.dsp.first_key_frame: cfg_seq %u configured: key frame %s (ask 1; host sent %u, %s)",
              (unsigned)R.cfg_seq, asked ? "asked" : "NOT asked (no hook: no session)", (unsigned)sent,
@@ -848,6 +861,7 @@ static void configure(void)
     for (i = 0; i < RGB_NBUF; i++)
         c.buf_bus[i] = R.buf[slot[i]].bus;
     c.ack_seq = ack;
+    R.t_start = now_ms();
     pthread_mutex_lock(&R.lock);
     for (i = 0; i < RGB_NBUF; i++)
         R.slot_buf[i] = slot[i];
@@ -861,11 +875,10 @@ static void configure(void)
     R.bl_high_since = 0;
     R.sent_at_flip = cpr_sent(NULL);
     R.first_kfs = 0;
-    pthread_mutex_unlock(&R.lock);
-    cpr_host_configure(&c);
-    R.t_start = now_ms();
     R.last_flip_ms = R.t_start;
     R.drops_at_flip = mb[CPR_D_DROPS];
+    pthread_mutex_unlock(&R.lock);
+    cpr_host_configure(&c);
     LOGI(TAG, "host block: version %u cfg_seq %u session 0x%08X fmt 0x%x (%s) %ux%u stride %u buf_bus[0] 0x%08x (sid %u) "
               "buf_bus[1] 0x%08x (sid %u) buf_bus[2] 0x%08x (sid %u%s) ack_seq %u, enable 1; mailbox bus 0x%08X",
          (unsigned)CPR_VERSION, (unsigned)c.cfg_seq, (unsigned)session, (unsigned)c.fmt, fmt_name(c.fmt),
@@ -887,6 +900,19 @@ static void configure(void)
         first_kf_ask(R.t_start);
 }
 
+/* 1 if an external cicaalive process (distinct from this HmiMain process) is attached to
+ * the video ring and alive, 0 if no external reader is running, -1 if indeterminate. */
+static int dsp_reader_alive(void)
+{
+    uint32_t pid = 0;
+    int rc = dsp_vring_reader_pid(VIDEO_DSP_RING_NAME, &pid);
+    if (rc < 0)
+        return -1;
+    if (rc > 0 || !pid || pid == (uint32_t)getpid())
+        return 0;
+    return (kill((pid_t)pid, 0) == 0 || errno == EPERM) ? 1 : 0;
+}
+
 /* Enable 0 and the flip thread paused; quiesced() then says when the DSP is idle. */
 static void quiesce_begin(int phase)
 {
@@ -897,6 +923,7 @@ static void quiesce_begin(int phase)
     cpr_host_disable();
     R.phase = phase;
     R.q_since = now_ms();
+    R.q_stuck_since = R.q_since;
     R.q_seq = mb[CPR_D_DONE_SEQ];
     R.parked_told = 0;
 }
@@ -907,11 +934,41 @@ static int quiesced(long long now)
     uint32_t seq = mb[CPR_D_DONE_SEQ], st = mb[CPR_D_STATE];
     /* state is written at the first strip, before the block's magic exists: it counts even
      * with no magic. */
-    if (seq != R.q_seq || st != 0) {
+    if (seq != R.q_seq) {
         R.q_seq = seq;
         R.q_since = now;
+        R.q_stuck_since = now;
+    } else if (st != 0) {
+        R.q_since = now;
+    } else {
+        R.q_stuck_since = now;
     }
     return thread_is_idle() && st == 0 && now - R.q_since >= (long long)g_t.idle_ms;
+}
+
+/* True if CPR_D_STATE != 0 stayed frozen with unchanged done_seq past stale_ms while
+ * CPR_H_ENABLE == 0 (e.g. a dead or rebooted DSP left CPR_D_STATE == 1 in host RAM). */
+static int dsp_state_stale(long long now)
+{
+    volatile uint32_t *mb = cpr_mailbox();
+    return thread_is_idle() && mb[CPR_D_STATE] != 0 && now - R.q_stuck_since >= (long long)g_t.stale_ms;
+}
+
+/* VRAM safety: Carmine L1 surfaces must never be freed while the DM642 could still have an
+ * active or pending PCI DMA transfer targeting them (freed VRAM is reassigned to HMI/nav/camera).
+ * A 250 ms silence poll alone is not sufficient while cicaalive is still alive and feeding the
+ * DSP. Allow freeing only once either:
+ *  (1) the DSP explicitly echoed CPR_ERR_STOPPED for this session/config with CPR_D_STATE == 0
+ *      after CPR_H_ENABLE went to 0, or
+ *  (2) no external cicaalive reader is running (confirmed exited) and the DSP has quiesced. */
+static int can_free_surfaces(void)
+{
+    volatile uint32_t *mb = cpr_mailbox();
+    if (mb[CPR_D_STATE] == 0 && mb[CPR_D_LAST_ERR] == CPR_ERR_STOPPED &&
+        mb[CPR_D_MAGIC] == CPR_DSP_MAGIC && mb[CPR_D_SESSION] == R.session &&
+        mb[CPR_D_CFG_SEQ] == R.cfg_seq)
+        return 1;
+    return dsp_reader_alive() == 0;
 }
 
 static void dsp_block_log(const char *why)
@@ -1040,16 +1097,18 @@ int cicplay_rgb_poll(void)
         {
             int bl_state;
             int32_t bl_last;
-            long long high_since;
-            uint32_t sent_at_flip, ssn, sent = cpr_sent(&ssn), rose, dropped;
+            long long high_since, last_flip_ms;
+            uint32_t sent_at_flip, drops_at_flip, ssn, sent = cpr_sent(&ssn), rose, dropped;
             pthread_mutex_lock(&R.lock);
             bl_state = R.bl_state;
             bl_last = R.bl_last;
             high_since = R.bl_high_since;
             sent_at_flip = R.sent_at_flip;
+            last_flip_ms = R.last_flip_ms;
+            drops_at_flip = R.drops_at_flip;
             pthread_mutex_unlock(&R.lock);
             rose = ssn == R.session && (int32_t)(sent - sent_at_flip) > 0 ? sent - sent_at_flip : 0;   /* sent can fall: cpr_reader_dropped */
-            dropped = cpr_mailbox()[CPR_D_DROPS] - R.drops_at_flip;
+            dropped = cpr_mailbox()[CPR_D_DROPS] - drops_at_flip;
             /* last_flip_ms: the last flip or "same" report (a still screen flips nothing: same_poll).
              * Pictures stopped (a) while the DSP keeps dropping: its done_seq and our ack_seq
              * disagree (e.g. the shim lost its state under the same session id); or (b) while the
@@ -1058,7 +1117,7 @@ int cicplay_rgb_poll(void)
              * replacing waiting pictures without writing D_DROPS. A healthy backlogged DSP
              * still flips every picture, so last_flip_ms stays fresh; if flips stopped for
              * stall_ms, resync even if the last sample before the stall was >= backlog_high. */
-            if (R.flipped_any && now - R.last_flip_ms > (long long)g_t.stall_ms && now - R.resync_ms > 5000 &&
+            if (R.flipped_any && now - last_flip_ms > (long long)g_t.stall_ms && now - R.resync_ms > 5000 &&
                 (dropped >= g_t.stall_drops || (bl_state == 1 && rose >= g_t.stall_drops))) {
                 int asked;
                 R.resync_ms = now;
@@ -1068,7 +1127,7 @@ int cicplay_rgb_poll(void)
                 asked = video_dsp_request_key_frame(KEY_FRAME_NEED);
                 LOGW(TAG, "rgb.dsp.stalled: no picture for %lld ms while the DSP dropped %u and the host sent %u "
                           "access units (last backlog %d): new session id, key frame %s",
-                     now - R.last_flip_ms, (unsigned)dropped, (unsigned)rose, (int)bl_last,
+                     now - last_flip_ms, (unsigned)dropped, (unsigned)rose, (int)bl_last,
                      asked ? "asked" : "NOT asked (no hook: no session)");
                 return CPL_RGBST_SHOWING;
             }
@@ -1086,7 +1145,7 @@ int cicplay_rgb_poll(void)
                 R.backlog_idrs++;
                 LOGW(TAG, "rgb.dsp.backlog: the DSP is %d access units behind (>= %u at every flip for %lld ms; "
                           "host sent %u, %lld ms since the last flip or same): key frame %s (%u so far)",
-                     (int)bl_last, g_t.backlog_high, now - high_since, (unsigned)sent, now - R.last_flip_ms,
+                     (int)bl_last, g_t.backlog_high, now - high_since, (unsigned)sent, now - last_flip_ms,
                      asked ? "asked" : "NOT asked (no hook: no session)", R.backlog_idrs);
             }
         }
@@ -1098,13 +1157,40 @@ int cicplay_rgb_poll(void)
         if (quiesced(now)) {
             configure();
             R.phase = P_RUN;
+        } else if (dsp_state_stale(now)) {
+            dsp_block_log("rgb.reconf.dsp_stale");
+            LOGW(TAG, "rgb.reconf.dsp_stale: CPR_D_STATE %u frozen with done_seq %u for %lld ms while enable 0; "
+                      "clearing stale DSP state and reconfiguring (surfaces reused)",
+                 (unsigned)cpr_mailbox()[CPR_D_STATE], (unsigned)R.q_seq, now - R.q_stuck_since);
+            cpr_clear_dsp_state();
+            configure();
+            R.phase = P_RUN;
         }
         return CPL_RGBST_WAIT;
     case P_STOP:
         if (quiesced(now)) {
-            LOGI(TAG, "stop: DSP idle (state 0, done_seq %u for %u ms) %lld ms after enable 0", (unsigned)R.q_seq,
-                 g_t.idle_ms, now - R.t_stop);
-            surfaces_free("DSP idle");
+            if (can_free_surfaces()) {
+                LOGI(TAG, "stop: DSP idle (state 0, done_seq %u for %u ms) %lld ms after enable 0", (unsigned)R.q_seq,
+                     g_t.idle_ms, now - R.t_stop);
+                surfaces_free("DSP idle");
+                R.phase = P_IDLE;
+                return CPL_RGBST_IDLE;
+            }
+            if (!R.parked_told && now - R.t_stop > (long long)g_t.park_ms) {
+                R.parked_told = 1;
+                dsp_block_log("rgb.stop.reader_alive");
+                LOGW(TAG, "rgb.stop.reader_alive: reader still running %u ms after enable 0 without CPR_ERR_STOPPED: "
+                          "keeping L1 surfaces parked to prevent VRAM use-after-free",
+                     g_t.park_ms);
+            }
+            return CPL_RGBST_STOPPING;
+        }
+        if (dsp_state_stale(now) && dsp_reader_alive() == 0) {
+            dsp_block_log("rgb.stop.dsp_stale");
+            LOGW(TAG, "rgb.stop.dsp_stale: CPR_D_STATE %u frozen with done_seq %u for %lld ms while enable 0 and "
+                      "no reader alive; clearing stale DSP state and keeping L1 surfaces parked",
+                 (unsigned)cpr_mailbox()[CPR_D_STATE], (unsigned)R.q_seq, now - R.q_stuck_since);
+            cpr_clear_dsp_state();
             R.phase = P_IDLE;
             return CPL_RGBST_IDLE;
         }

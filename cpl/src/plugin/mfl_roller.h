@@ -2,7 +2,7 @@
  *
  * HmiMain's proxies CPxyControlElementsMFL::CRotarySteps and ::CRotaryPress (MOST FBlock 0x15 instance 02, functions
  * C30 and C31). Same shape as the skip keys' proxies: handler in vtable entry 8, its getter 0x50 bytes before it, the
- * decoded value at this + 124. Read in HmiMain B1107-501-1123B:
+ * decoded value at this + 124 (this + 0x1b4 in B0909-500-0920E). Read in HmiMain B1107-501-1123B:
  *   CRotarySteps  one byte: 0x7f = no step, above it steps up, below it steps down, 0xff = no value (at start)
  *                 (CICControlElementsMFLController::onRotaryStepsStatus: byte - 127)
  *   CRotaryPress  one word: 1 pushed, 0 let go
@@ -18,13 +18,13 @@ enum {
 };
 enum { ROLLER_NONE = 0, ROLLER_DOWN = 1, ROLLER_UP = 2, ROLLER_SHORT_PUSH = 3, ROLLER_LONG_PUSH = 4 };
 
-struct RollerOwner { const void* self; unsigned long ms; };
-struct Roller {
+typedef struct RollerOwner { const void* self; unsigned long ms; } RollerOwner;
+typedef struct Roller {
     RollerOwner turn, push;
     int dir; unsigned long step_ms;
     int step;                 /* the last message's direction, flick or not: 1 up, -1 down, 0 none (or another instance's) */
     int down; unsigned long down_ms;
-};
+} Roller;
 
 static int roller_owner(RollerOwner* o, const void* self, unsigned long now) {
     if (o->self != self && o->self && now - o->ms < (unsigned long)ROLLER_OWNER_MS) return 0;
@@ -58,19 +58,46 @@ static int roller_push(Roller* r, const void* self, int v, unsigned long now) {
 }
 
 enum { ROLLER_GETTER_BYTES = 0x50 };
-/* The handler and its getter are the code described above. h: the handler, readable from h - 0x50 to h + 0x20. */
-static int roller_code_ok(const unsigned short* h, int push) {
+/* Where the handler at h and its getter keep the value: this + the offset returned, 0 when they are not the code
+ * described above. h: the handler, readable from h - 0x50 to h + 0x40.
+ * Both start with the same five pushes and the mova of their literal pool. The handler compares the message's byte 8
+ * with 12 (mov r5,r1; add #8,r1; mov.b @r1,r1; extu.b r1,r0; cmp/eq #12,r0); B1003 and B0909 check msg for 0 before
+ * it, so it is looked for, not read at a fixed place. The getter ends in a load of the value and its store to the
+ * caller's pointer (r9): a byte for the turn, a word for the push. Two forms of the load:
+ *   add #d,r1; mov.b @r1,r1 / add #d,r1; mov.l @(e,r1),r1      this + d (+ e): 124 from B1009 on, and in B1003
+ *   mov.w @(lit,PC),r0; mov.b @(r0,r8),r1 / mov.l @(r0,r8),r1  this + the literal: 0x1b4 in B0909-500-0920E */
+static long roller_code_data(const unsigned short* h, int push) {
     static const unsigned short kHead[6] = {0x2f86, 0x2f96, 0x2fc6, 0x2fe6, 0x4f22, 0xc700};
-    static const unsigned short kByte[3] = {0x717c, 0x6110, 0x2910};   /* add #124,r1; mov.b @r1,r1; mov.b r1,@r9 */
-    static const unsigned short kWord[3] = {0x7140, 0x511f, 0x2912};   /* add #64,r1; mov.l @(60,r1),r1; mov.l r1,@r9 */
+    static const unsigned short kStatus[5] = {0x6153, 0x7108, 0x6110, 0x601c, 0x880c};
     const unsigned short* g = h - ROLLER_GETTER_BYTES / 2;
-    for (int i = 0; i < 6; ++i) {
+    const unsigned short store = push ? 0x2912 : 0x2910;            /* mov.l r1,@r9 / mov.b r1,@r9 */
+    long data = 0;
+    int i, k, status = 0;
+    for (i = 0; i < 6; ++i) {
         unsigned short m = i == 5 ? 0xff00 : 0xffff;
         if ((h[i] & m) != kHead[i] || (g[i] & m) != kHead[i]) return 0;
     }
-    if (h[12] != 0x6110 || h[14] != 0x880c) return 0;                  /* mov.b @r1,r1 (msg + 8); cmp/eq #12,r0 */
-    const unsigned short* want = push ? kWord : kByte;
-    for (int i = 0; i < 3; ++i) if (g[23 + i] != want[i]) return 0;
-    return 1;
+    for (i = 6; i + 5 <= 32 && !status; ++i) {
+        for (k = 0; k < 5 && h[i + k] == kStatus[k]; ++k) {}
+        status = k == 5;
+    }
+    if (!status) return 0;
+    for (i = 6; i + 3 <= ROLLER_GETTER_BYTES / 2; ++i) {
+        unsigned a = g[i], b = g[i + 1];
+        long d;
+        if (g[i + 2] != store) continue;
+        if ((a & 0xff00) == 0x7100 && (signed char)(a & 0xff) > 0) {           /* add #d,r1 */
+            d = (signed char)(a & 0xff);
+            if (push && (b & 0xfff0) == 0x5110) d += (long)(b & 15) * 4;      /* mov.l @(e,r1),r1 */
+            else if (push || b != 0x6110) continue;                          /* mov.b @r1,r1 */
+        } else if ((a & 0xff00) == 0x9000 && b == (push ? 0x018e : 0x018c)) { /* mov.w @(lit,PC),r0; mov.x @(r0,r8),r1 */
+            unsigned at = i + 2 + (a & 0xff);                                /* (pc + 4 + disp * 2) in words from g */
+            if (at >= ROLLER_GETTER_BYTES / 2) continue;                     /* the literal is the getter's own */
+            d = (short)g[at];
+        } else continue;
+        if (d <= 0 || d >= 0x1000 || (push && (d & 3)) || data) return 0;    /* one load, a field of the object */
+        data = d;
+    }
+    return data;
 }
 #endif

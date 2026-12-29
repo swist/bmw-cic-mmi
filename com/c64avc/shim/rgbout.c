@@ -408,6 +408,7 @@ static void blk_wb(void)
 }
 
 static void stage_abandon(void);
+static void rows_drop(void);
 /* DSP block, synchronously (no job may be running: it would race the job's own block): the body first,
  * then magic + done_seq, so done_seq changes last */
 static int write_block(void)
@@ -510,13 +511,23 @@ int rgbout_sei(const uint8_t *nal, uint32_t len)
         if (R.have && job_stop() > 0)
             write_state0();
         wait_drop(1);                   /* (the old session's count) */
+        rows_drop();                    /* a picture of the old session converted part-way: given up */
+        stage_abandon();
+        if (R.pcim_state < 0)
+            R.pcim_state = 0;           /* the PCI master lock is tried again for the new session */
+        if (!R.stage_init || session != R.session) {
+            R.done_seq = 0;
+            R.done_buf = RGBOUT_BUFS - 1u;
+            R.next_buf = 0;
+            R.pictures = R.drops = R.decoded = R.skipped = R.same = 0;
+            R.ycc_job = R.ycc_done = 0; /* the host cleared +0x78 with the rest of the DSP block */
+        }
+        /* else the same session goes on in a new decoder (rgbout_stop, then its SEI again): the host still has its
+         * ack at our last done_seq and that picture on screen, so the count, the buffers' order and what the block
+         * says go on from there. Started at 0 again, every picture would be out of the host's window, and written
+         * into the buffer on screen. */
         R.have = 1;
         R.session = session;
-        R.done_seq = 0;
-        R.done_buf = RGBOUT_BUFS - 1u;
-        R.next_buf = 0;
-        R.pictures = R.drops = R.decoded = R.skipped = R.same = 0;
-        R.ycc_job = R.ycc_done = 0;     /* the host cleared +0x78 with the rest of the DSP block */
         R.last_err = 0;
         R.cfg_valid = 0;
         R.qdma_off = 0;             /* a new session tries the QDMA strips again, with a self-check first */
@@ -607,6 +618,11 @@ static void window_log(void)
     LOG((L, "rgb: ipc max %d us tmo %d lost %d | abort %d tmo %d busy %d yield %d hr %d", ht_us(pcim_stats.ipc_wait_max),
          pcim_stats.ipc_lock_timeouts, pcim_stats.lost_ok, pcim_stats.aborts, pcim_stats.timeouts, pcim_stats.busy,
          pcim_stats.yields, pcim_stats.hwi_releases));
+    /* the IPC's own transfers (totals, pcim_kick): aborted, started again, flushed for not ending, completion
+     * lost, given to BMW's handler as ended; wd = the watchdog task (1 made, -1 failed) */
+    LOG((L, "rgb: ipc abort %d retry %d stall %d lost %d given up %d wd %d", pcim_stats.ipc_aborts,
+         pcim_stats.ipc_retries, pcim_stats.ipc_stalls, pcim_stats.ipc_lost, pcim_stats.ipc_unwedged,
+         (int32_t)pcim_stats.wd));
     /* window conversions (q = L2 strips + QDMA, c = through the cache), QDMA wait per QDMA picture,
      * self-checks / failed / timeouts (totals); alt = conversions into another staging frame under
      * a running transfer; late = jobs started before the host acked the previous picture (total) */
@@ -1661,9 +1677,14 @@ void rgbout_rows(const rgbout_rows_t *a)
 void rgbout_row_end(const avcd_out_t *o, uint32_t serial, int good)
 {
     if (!RW.live || RW.final)
-        return;                         /* (a call that returns no picture leaves an open one as it is) */
-    if (!o || !(o->frame_decoded || o->output_present))
         return;
+    if (!o || !(o->frame_decoded || o->output_present)) {
+        /* a call that returns no picture leaves an open one as it is (its next slices come in the next call),
+         * unless it ended in an error: the decoder gave the picture up */
+        if (o && o->error_code)
+            rows_drop();
+        return;
+    }
     if (good && serial == RW.serial && RW.next_y >= RW.ht) {
         RW.final = 1;
         RW.src_y = o->src_y;
@@ -1797,7 +1818,7 @@ static int pump(uint8_t *io, int fresh)
     }
     /* buffer next_buf got the picture three done_seqs ago: the host must have flipped away from it, i.e. acked the
      * picture before the last one done or a later one (it shows or flips to the buffers of its ack and later only) */
-    if (R.done_seq - h[H_ACK] > 1u) {
+    if ((int32_t)(R.done_seq - h[H_ACK]) > 1) {    /* (an ack ahead of done_seq: not in the way) */
         W.ack = 1;
         return 0;
     }
@@ -1938,8 +1959,9 @@ int rgbout_picture(const avcd_out_t *o, uint8_t *io, uint32_t io_bytes, uint8_t 
         if (job_stop() > 0)
             write_state0();
         R.cfg_valid = 1;
+        if (h[H_CFG] != R.cfg_seq)
+            R.next_buf = 0;             /* (the same cfg_seq again, after rgbout_stop: buffer next_buf is still next) */
         R.cfg_seq = h[H_CFG];
-        R.next_buf = 0;
         all_dirty();
         new_cfg = 1;
         LOG((L, "rgb: cfg %d %dx%d stride %d fmt 0x%x buf 0x%x 0x%x 0x%x", h[H_CFG], h[H_W], h[H_H], h[H_STRIDE],
@@ -2154,4 +2176,16 @@ void rgbout_stop(void)
     if (R.have && job_stop() > 0)
         write_state0();
     wait_drop(1);
+    rows_drop();
+    stage_abandon();
+    /* the mailbox is the host's no longer: no PCI transfer of ours (the clock task's too) until the next SEI, and
+     * the next session starts from its SEI and its stream's SPS. session, cfg_seq and the counts stay: the SEI may
+     * be the same session's again (rgbout_sei) */
+    clkpub_stop();
+    R.have = 0;
+    R.mbox = 0;
+    R.cfg_valid = 0;
+    R.vui_have = 0;
+    if (R.pcim_state < 0)
+        R.pcim_state = 0;
 }

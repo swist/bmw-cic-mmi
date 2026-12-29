@@ -25,6 +25,9 @@ HEADER_V2_FIELDS = ["ipc_read_hook", "ipc_write_hook"]
 IPC_CALLS = ((0x81eed4d4, 0x81eed4c0), (0x81eed594, 0x81eed580))
 IPC_CALLS_BY_IMAGE = {2026684: ((0x81ec3074, 0x81ec3060), (0x81ec3134, 0x81ec3120))}
 GAP_END = 0x81ec0000
+# the blob (with .ipchook, blob_c64avc.cmd's IPCHOOK 0x81b00000 + 0x400) ends here: the RGB staging frames begin there
+# (rgbout.h RGBOUT_STAGE_ADDR) and run up to GAP_END
+BLOB_END_MAX = 0x81b00400
 
 
 def die(msg: str) -> None:
@@ -61,8 +64,8 @@ def main() -> int:
         die("bad header magic/version %#x/%d" % (hdr["magic"], hdr["version"]))
     if hdr["blob_end"] - LOAD_ADDR != len(blob):
         die("blob_end %#x does not match the file length %d" % (hdr["blob_end"], len(blob)))
-    if hdr["blob_end"] > GAP_END:
-        die("blob runs past the free gap")
+    if hdr["blob_end"] > BLOB_END_MAX:
+        die("blob_end %#x runs past %#x (.ipchook's end)" % (hdr["blob_end"], BLOB_END_MAX))
 
     def word(addr: int) -> int:
         o = addr - LOAD_ADDR

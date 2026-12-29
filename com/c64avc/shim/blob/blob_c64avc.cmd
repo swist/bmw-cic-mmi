@@ -45,6 +45,9 @@ SECTIONS
         .cinit
         .bss  : START(_blob_bss_start)
         .far  : END(_blob_bss_end)
+        /* pcim's state (pcim.c): zero in the loaded image like .bss, but outside the range blob_init zeroes, since
+         * the IPC hooks use it from the DSP's first IPC transfer on, before the shim's first call */
+        .pcimstate
     }
     /* Code-only persistent L2HOT2 (0x13c00..0x15aff) */
     .c64avc_hot2 : load > R2LOAD2, run = L2HOT2,

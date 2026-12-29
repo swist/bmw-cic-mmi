@@ -9,8 +9,8 @@
  * Code and plugin.log keep using the English of cpl_messages.h; a text is
  * only swapped when it goes to the page. Two groups: the button labels and
  * the idle status (kCplWords, by number, also in CPPlugin.so), and the
- * status texts (kCplTr, by their English, libcicplay.so only). A status text
- * without a row stays English. A row whose English ends in %s matches every
+ * status, "Phones" and "Dark mode" texts (kCplTr, by their English,
+ * libcicplay.so only). A text without a row stays English. A row whose English ends in %s matches every
  * text that starts like it, and the part that fills the %s is looked up too.
  *
  * UTF-8, no BOM. Short is better: the page cuts what does not fit. */
@@ -46,21 +46,21 @@ static inline int cpl_lang_from_textdb(int n, int zip) {
     return n;
 }
 
-/* Group 1, in CPPlugin.so (NOR flash, so no pointers: one string) and in libcicplay.so: the three button labels
+/* Group 1, in CPPlugin.so (NOR flash, so no pointers: one string) and in libcicplay.so: the four button labels
  * and the status line while there is nothing to say. A line per language (en first, then de fr it es nl pt pl ru zh-Hans),
  * CPL_WORDS words on each, in CPL_W_* order, separated by '|'. */
-enum { CPL_W_BTN_CONNECT, CPL_W_BTN_DISCONNECT, CPL_W_BTN_SETTINGS, CPL_W_IDLE, CPL_WORDS };
+enum { CPL_W_BTN_CONNECT, CPL_W_BTN_DISCONNECT, CPL_W_BTN_SETTINGS, CPL_W_BTN_PHONES, CPL_W_IDLE, CPL_WORDS };
 static const char kCplWords[] =
-    CPL_MSG_BTN_CONNECT "|" CPL_MSG_BTN_DISCONNECT "|" CPL_MSG_BTN_SETTINGS "|" CPL_MSG_IDLE "\n"   /* en */
-    "Verbinden|Trennen|Einstellungen|Wartet\n"   /* de */
-    "Connexion|Déconnexion|Réglages|En attente\n"   /* fr */
-    "Collega|Scollega|Impostazioni|In attesa\n"   /* it */
-    "Conectar|Desconectar|Ajustes|En espera\n"   /* es */
-    "Verbinden|Loskoppelen|Instellingen|Wacht\n"   /* nl */
-    "Ligar|Desligar|Definições|Em espera\n"   /* pt */
-    "Połącz|Rozłącz|Ustawienia|Oczekiwanie\n"   /* pl */
-    "Подключить|Отключить|Настройки|Ожидайте\n"   /* ru */
-    "连接|断开|设置|等待\n";   /* zh-Hans */
+    CPL_MSG_BTN_CONNECT "|" CPL_MSG_BTN_DISCONNECT "|" CPL_MSG_BTN_SETTINGS "|" CPL_MSG_BTN_PHONES "|" CPL_MSG_IDLE "\n"   /* en */
+    "Verbinden|Trennen|Einstellungen|Telefone|Wartet\n"   /* de */
+    "Connexion|Déconnexion|Réglages|Téléphones|En attente\n"   /* fr */
+    "Collega|Scollega|Impostazioni|Telefoni|In attesa\n"   /* it */
+    "Conectar|Desconectar|Ajustes|Teléfonos|En espera\n"   /* es */
+    "Verbinden|Loskoppelen|Instellingen|Telefoons|Wacht\n"   /* nl */
+    "Ligar|Desligar|Definições|Telemóveis|Em espera\n"   /* pt */
+    "Połącz|Rozłącz|Ustawienia|Telefony|Oczekiwanie\n"   /* pl */
+    "Подключить|Отключить|Настройки|Телефоны|Ожидайте\n"   /* ru */
+    "连接|断开|设置|手机|等待\n";   /* zh-Hans */
 
 
 /* Appends word (CPL_W_*) in lang to out (at most cap - 1 bytes in all); returns the new length. */
@@ -181,6 +181,52 @@ static const struct cpl_tr kCplTr[] = {
     {CPL_MSG_RESULT_PAIRING_DENIED, "Kopplung vom Nutzer abgelehnt|Jumelage refusé par l'utilisateur|Abbinamento rifiutato dall'utente|Emparejamiento rechazado por el usuario|Koppelen geweigerd door gebruiker|Emparelhamento recusado pelo utilizador|Użytkownik odrzucił parowanie|Пользователь отклонил сопряжение|用户拒绝了配对"},
     {CPL_MSG_RESULT_NO_AIRPLAY_WL, "iPhone hat sich nicht verbunden (WLAN)|L'iPhone ne s'est pas connecté (Wi-Fi)|L'iPhone non si è collegato (Wi-Fi)|El iPhone no se ha conectado (Wi-Fi)|iPhone maakte geen verbinding (wifi)|O iPhone não se ligou (Wi-Fi)|iPhone nie nawiązał połączenia (Wi-Fi)|Не удалось подключить iPhone по Wi-Fi|iPhone未连接（Wi-Fi）"},
     {CPL_MSG_RESULT_NO_AIRPLAY_USB, "iPhone hat sich nicht verbunden (USB)|L'iPhone ne s'est pas connecté (USB)|L'iPhone non si è collegato (USB)|El iPhone no se ha conectado (USB)|iPhone maakte geen verbinding (USB)|O iPhone não se ligou (USB)|iPhone nie nawiązał połączenia (USB)|Не удалось подключить iPhone по USB|iPhone未连接（USB）"},
+    /* the "Phones" pages */
+    {CPL_MSG_PHONES_ADD, "Telefon hinzufügen|Nouveau téléphone|Aggiungi telefono|Añadir teléfono|Nieuwe telefoon|Novo telemóvel|Dodaj telefon|Новый телефон|添加手机"},
+    {CPL_MSG_PHONES_NONE, "Noch keine Telefone|Aucun téléphone|Nessun telefono|Aún no hay teléfonos|Nog geen telefoons|Ainda sem telemóveis|Brak telefonów|Телефонов пока нет|暂无手机"},
+    {CPL_MSG_PHONE_HERE, " (verbunden)| (connecté)| (connesso)| (conectado)| (verbonden)| (ligado)| (połączony)| (подключён)| (已连接)"},
+    {CPL_MSG_PHONE_IS_MAIN, " (Haupttelefon)| (principal)| (principale)| (principal)| (primair)| (principal)| (główny)| (основной)| (主要)"},
+    {CPL_MSG_PHONE_IS_LAST, " (zuletzt)| (dernier)| (ultimo)| (último)| (laatste)| (último)| (ostatni)| (последний)| (上次)"},
+    {CPL_MSG_PHONE_CONNECT, "Verbinden|Connexion|Collega|Conectar|Verbinden|Ligar|Połącz|Подключить|连接"},
+    {CPL_MSG_PHONE_CONNECTED, "Verbunden|Connecté|Connesso|Conectado|Verbonden|Ligado|Połączony|Подключён|已连接"},
+    {CPL_MSG_PHONE_CONNECT_BUSY, "Verbinden: erst Trennen|Connexion : d'abord Déconnexion|Collega: prima Scollega|Conectar: antes Desconectar|Verbinden: eerst Loskoppelen|Ligar: primeiro Desligar|Połącz: najpierw Rozłącz|Подключить: сначала Отключить|连接：请先按“断开”"},
+    {CPL_MSG_PHONE_MAIN, "Haupttelefon|Téléphone principal|Telefono principale|Teléfono principal|Primaire telefoon|Telemóvel principal|Telefon główny|Основной телефон|主要手机"},
+    {CPL_MSG_PHONE_MAIN_NOT_SAVED, "Haupttelefon: nicht gespeichert|Tél. principal : non enregistré|Telefono principale: non salvato|Teléfono principal: no guardado|Primaire telefoon: niet opgeslagen|Telemóvel principal: não guardado|Telefon główny: nie zapisano|Основной телефон: не сохранено|主要手机：未保存"},
+    {CPL_MSG_PHONE_REMOVE, "Entfernen|Supprimer|Rimuovi|Eliminar|Verwijderen|Remover|Usuń|Удалить|移除"},
+    {CPL_MSG_PHONE_REMOVE_BUSY, "Entfernen: erst Trennen|Supprimer : d'abord Déconnexion|Rimuovi: prima Scollega|Eliminar: antes Desconectar|Verwijderen: eerst Loskoppelen|Remover: primeiro Desligar|Usuń: najpierw Rozłącz|Удалить: сначала Отключить|移除：请先按“断开”"},
+    {CPL_MSG_PHONE_REMOVE_TITLE, "Telefon entfernen|Supprimer|Rimuovi telefono|Eliminar teléfono|Verwijderen|Remover|Usuń telefon|Удалить телефон|移除手机"},
+    {CPL_MSG_PHONE_REMOVE_ASK, "Entfernen: |Supprimer |Rimuovere |¿Eliminar |Verwijderen: |Remover |Usunąć |Удалить |移除 "},
+    {CPL_MSG_PHONE_REMOVE_END, "?| ?|?|?|?|?|?|?|？"},
+    {CPL_MSG_PHONE_KEEP, "Abbrechen|Annuler|Annulla|Cancelar|Annuleren|Cancelar|Anuluj|Отмена|取消"},
+    {CPL_MSG_ADD_STEPS, "Schalten Sie am iPhone Bluetooth und WLAN ein und öffnen Sie Einstellungen > Bluetooth. Steht dort schon \"%s\", tippen Sie darauf und wählen Sie Dieses Gerät ignorieren. Dann Weiter drücken.|Sur l'iPhone, activez Bluetooth et le Wi-Fi et ouvrez Réglages > Bluetooth. Si \"%s\" y figure déjà, touchez-le et choisissez Oublier cet appareil. Appuyez ensuite sur Suivant.|Sull'iPhone attivare Bluetooth e Wi-Fi e aprire Impostazioni > Bluetooth. Se \"%s\" è già in elenco, toccarlo e scegliere Dissocia questo dispositivo. Poi premere Avanti.|En el iPhone, active Bluetooth y Wi-Fi y abra Ajustes > Bluetooth. Si \"%s\" ya aparece, tóquelo y elija Omitir dispositivo. Después pulse Siguiente.|Zet op de iPhone Bluetooth en wifi aan en open Instellingen > Bluetooth. Staat \"%s\" er al, tik erop en kies Vergeet dit apparaat. Druk daarna op Volgende.|No iPhone, ligue o Bluetooth e o Wi-Fi e abra Definições > Bluetooth. Se \"%s\" já constar da lista, toque nele e escolha Esquecer este dispositivo. Depois prima Seguinte.|Na iPhonie włącz Bluetooth i Wi-Fi i otwórz Ustawienia > Bluetooth. Jeśli \"%s\" już tam jest, stuknij i wybierz Zapomnij to urządzenie. Potem naciśnij Dalej.|На iPhone включите Bluetooth и Wi-Fi и откройте Настройки > Bluetooth. Если \"%s\" уже есть в списке, нажмите и выберите Забыть это устройство. Затем нажмите Далее.|请在iPhone上打开蓝牙和Wi-Fi，并进入“设置”>“蓝牙”。如果列表中已有\"%s\"，请点按它并选择“忽略此设备”。然后按“下一步”。"},
+    {CPL_MSG_ADD_WAIT, "Tippen Sie jetzt am iPhone unter Einstellungen > Bluetooth auf \"%s\". Danach erscheint hier der Code.|Touchez maintenant \"%s\" sur l'iPhone, dans Réglages > Bluetooth. Le code s'affichera ensuite ici.|Ora toccare \"%s\" sull'iPhone, in Impostazioni > Bluetooth. Il codice apparirà qui.|Ahora toque \"%s\" en el iPhone, en Ajustes > Bluetooth. Después aparecerá aquí el código.|Tik nu op \"%s\" op de iPhone, onder Instellingen > Bluetooth. Daarna verschijnt hier de code.|Toque agora em \"%s\" no iPhone, em Definições > Bluetooth. O código aparece aqui a seguir.|Teraz stuknij \"%s\" na iPhonie w Ustawienia > Bluetooth. Potem pojawi się tu kod.|Теперь нажмите \"%s\" на iPhone в разделе Настройки > Bluetooth. Затем здесь появится код.|现在请在iPhone的“设置”>“蓝牙”中点按\"%s\"。随后此处会显示代码。"},
+    {CPL_MSG_ADD_AGAIN, "Nicht gekoppelt. Für einen neuen Versuch am iPhone unter Einstellungen > Bluetooth auf \"%s\" tippen.|Jumelage non effectué. Pour réessayer, touchez \"%s\" sur l'iPhone, dans Réglages > Bluetooth.|Non abbinato. Per riprovare, toccare \"%s\" sull'iPhone, in Impostazioni > Bluetooth.|No emparejado. Para volver a intentarlo, toque \"%s\" en el iPhone, en Ajustes > Bluetooth.|Niet gekoppeld. Tik om het nog eens te proberen op \"%s\" op de iPhone, onder Instellingen > Bluetooth.|Não emparelhado. Para tentar novamente, toque em \"%s\" no iPhone, em Definições > Bluetooth.|Nie sparowano. Aby spróbować ponownie, stuknij \"%s\" na iPhonie w Ustawienia > Bluetooth.|Сопряжение не выполнено. Чтобы повторить, нажмите \"%s\" на iPhone в разделе Настройки > Bluetooth.|未配对。如需重试，请在iPhone的“设置”>“蓝牙”中点按\"%s\"。"},
+    {CPL_MSG_ADD_BUSY, "Ein Telefon ist verbunden. Auf der CarPlay-Seite Trennen drücken, dann Weiter.|Un téléphone est connecté. Appuyez sur Déconnexion sur la page CarPlay, puis sur Suivant.|Un telefono è connesso. Premere Scollega nella pagina CarPlay, poi Avanti.|Hay un teléfono conectado. Pulse Desconectar en la página de CarPlay y después Siguiente.|Er is een telefoon verbonden. Druk op Loskoppelen op de CarPlay-pagina en dan op Volgende.|Há um telemóvel ligado. Prima Desligar na página do CarPlay e depois Seguinte.|Telefon jest połączony. Naciśnij Rozłącz na stronie CarPlay, a potem Dalej.|Телефон подключён. Нажмите Отключить на странице CarPlay, затем Далее.|已有手机连接。请在CarPlay页面按“断开”，然后按“下一步”。"},
+    {CPL_MSG_ADD_NEXT, "Weiter|Suivant|Avanti|Siguiente|Volgende|Seguinte|Dalej|Далее|下一步"},
+    {CPL_MSG_ADD_WAITING, "Warte auf das iPhone...|En attente de l'iPhone...|Aspetto l'iPhone...|Esperando al iPhone...|Wachten op de iPhone...|A aguardar o iPhone...|Czekam na iPhone'a...|Ожидание iPhone...|正在等待iPhone..."},
+    {CPL_MSG_PAIR_TITLE, "Bluetooth-Kopplung|Jumelage Bluetooth|Abbinamento|Emparejamiento|Koppelen|Emparelhamento|Parowanie|Сопряжение|蓝牙配对"},
+    {CPL_MSG_PAIR_WITH, "Kopplung mit |Jumelage avec |Abbinamento con |Emparejamiento con |Koppelen met |Emparelhamento com |Parowanie z |Сопряжение с |正在配对 "},
+    {CPL_MSG_PAIR_NONAME, "einem iPhone|un iPhone|un iPhone|un iPhone|een iPhone|um iPhone|iPhone'em|iPhone|iPhone"},
+    {CPL_MSG_PAIR_CODE, "Code: |Code : |Codice: |Código: |Code: |Código: |Kod: |Код: |代码："},
+    {CPL_MSG_PAIR_ASK, "Zeigt das iPhone den Code unten?|L'iPhone affiche-t-il le code ci-dessous ?|L'iPhone mostra il codice qui sotto?|¿Muestra el iPhone el código de abajo?|Toont de iPhone de onderstaande code?|O iPhone mostra o código abaixo?|Czy iPhone pokazuje poniższy kod?|На iPhone показан код ниже?|iPhone是否显示下方的代码？"},
+    {CPL_MSG_PAIR_YES, "Ja, koppeln|Oui, jumeler|Sì, abbina|Sí, emparejar|Ja, koppelen|Sim, emparelhar|Tak, sparuj|Да, создать пару|是，配对"},
+    {CPL_MSG_PAIR_NO, "Nein|Non|No|No|Nee|Não|Nie|Нет|否"},
+    {CPL_MSG_PAIR_ENDED, "Nicht gekoppelt: am iPhone wiederholen|Jumelage non effectué : réessayez depuis l'iPhone|Non abbinato: riprovare dall'iPhone|No emparejado: vuelva a intentarlo desde el iPhone|Niet gekoppeld: probeer het nog eens vanaf de iPhone|Não emparelhado: tente novamente no iPhone|Nie sparowano: spróbuj ponownie z iPhone'a|Сопряжение не выполнено: повторите с iPhone|未配对：请在iPhone上重试"},
+    /* the "Dark mode" row and page */
+    {CPL_MSG_DARK_TITLE, "Dunkelmodus|Mode sombre|Modalità scura|Modo oscuro|Donkere modus|Modo escuro|Tryb ciemny|Тёмный режим|深色模式"},
+    {CPL_MSG_DARK_ROW, "Dunkelmodus: |Mode sombre : |Modalità scura: |Modo oscuro: |Donkere modus: |Modo escuro: |Tryb ciemny: |Тёмный режим: |深色模式："},
+    {CPL_MSG_DARK_NEVER, "Nie|Jamais|Mai|Nunca|Nooit|Nunca|Nigdy|Никогда|从不"},
+    {CPL_MSG_DARK_LIGHTS, "Mit Licht|Avec les feux|Con le luci|Con las luces|Met licht aan|Com as luzes|Ze światłami|С фарами|开灯时"},
+    {CPL_MSG_DARK_NIGHT, "Nachts|La nuit|Di notte|De noche|'s Nachts|À noite|W nocy|Ночью|夜间"},
+    {CPL_MSG_DARK_ALWAYS, "Immer|Toujours|Sempre|Siempre|Altijd|Sempre|Zawsze|Всегда|始终"},
+    {CPL_MSG_DARK_BEAM, "Licht: |Feux : |Luci: |Luces: |Licht: |Luzes: |Światła: |Фары: |灯光："},
+    {CPL_MSG_DARK_ON, "an|allumés|accese|encendidas|aan|ligadas|włączone|вкл.|开"},
+    {CPL_MSG_DARK_OFF, "aus|éteints|spente|apagadas|uit|desligadas|wyłączone|выкл.|关"},
+    {CPL_MSG_DARK_DAY, "  Auto: |  Voiture : |  Auto: |  Coche: |  Auto: |  Carro: |  Auto: |  Авто: |  车辆："},
+    {CPL_MSG_DARK_IS_DAY, "Tag|jour|giorno|día|dag|dia|dzień|день|白天"},
+    {CPL_MSG_DARK_IS_NIGHT, "Nacht|nuit|notte|noche|nacht|noite|noc|ночь|夜间"},
+    {CPL_MSG_DARK_UNKNOWN, "unbekannt|inconnu|n.d.|sin datos|onbekend|sem dados|nieznane|н/д|未知"},
+    {CPL_MSG_DARK_NEXT, "Ab der nächsten Verbindung|Dès la prochaine connexion|Dalla prossima connessione|Desde la próxima conexión|Vanaf de volgende verbinding|A partir da próxima ligação|Od następnego połączenia|Со следующего подключения|下次连接时生效"},
 };
 
 /* Group 3, only in libcicplay.so: the settings page (the Settings button). Laid out like group 1: a line per

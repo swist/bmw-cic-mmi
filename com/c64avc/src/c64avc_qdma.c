@@ -17,6 +17,18 @@ typedef char c64avc_chk_qdma_marker[
      offsetof(c64avc_l2scr_t, qdma_marker_dst) == 56336u) ? 1 : -1];
 #endif
 
+volatile uint32_t c64avc_qdma_timeouts;
+
+/* Out-of-line bounded poll for inline callers in .c64avc_hot (kept in .text so L2RGN stays within 0xb800). */
+void c64avc_qdma_wait_slow(volatile uint32_t *mdst, uint32_t seq)
+{
+    uint32_t n = c64avc_qdma_timeouts ? C64AVC_QDMA_WAIT_POLLS_AFTER : C64AVC_QDMA_WAIT_POLLS;
+    while (*mdst != seq && --n != 0u)
+        ;
+    if (*mdst != seq)
+        c64avc_qdma_timeouts++;
+}
+
 #if defined(_TMS320C6X) && !defined(C64AVC_QDMA_CPU)
 
 #include <c6x.h>
@@ -212,7 +224,7 @@ C64_HOT void c64avc_qdma_wait(c64avc_l2scr_t *scr)
 {
     volatile uint32_t *msrc;
     volatile uint32_t *mdst;
-    uint32_t           seq;
+    uint32_t           seq, n;
 
     if (!scr)
         return;
@@ -226,8 +238,13 @@ C64_HOT void c64avc_qdma_wait(c64avc_l2scr_t *scr)
 
     /* Requests on one priority level (PRI=3) complete in order (SPRU234C 4.5) */
     qdma_submit((uint32_t)(uintptr_t)msrc, (uint32_t)(uintptr_t)mdst, 1u, 0u, QDMA_OPT_BASE);
-    while (*mdst != seq)
+    if (*mdst == seq)
+        return;
+    n = c64avc_qdma_timeouts ? C64AVC_QDMA_WAIT_POLLS_AFTER : C64AVC_QDMA_WAIT_POLLS;
+    while (*mdst != seq && --n != 0u)
         ;
+    if (*mdst != seq)
+        c64avc_qdma_timeouts++;
 }
 #endif /* c64avc_qdma_c64x.asm */
 

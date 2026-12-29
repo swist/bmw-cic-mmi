@@ -85,6 +85,9 @@ struct dra300_pcm;
 /* Opens the device, both channels and buffers and runs the start sequence. NULL if the
  * config is refused or a step fails (logged with its code); then nothing stays open. */
 struct dra300_pcm *dra300_pcm_open(const struct dra300_pcm_cfg *cfg);
+/* Last libdspipc return code from dra300_pcm_open() (0 on success or non-IPC failure; e.g.
+ * 29 when a channel is already locked in dev-dspipc). */
+int dra300_pcm_last_open_rc(void);
 /* Queues `frames` interleaved frames (channels x bits/8 bytes each). Blocks while both
  * shared buffers are with the DSP, at most timeout_ms (0: never waits). Returns the frames
  * taken (fewer than asked only when the time ran out; the caller keeps the rest), or < 0:

@@ -172,6 +172,7 @@ struct airplay_server *airplay_start(const struct airplay_config *config,
         server->cb = *callbacks;
     server->user = user;
     atomic_store(&server->night_mode, -1);
+    pthread_mutex_init(&server->state_lock, NULL);
     pthread_mutex_init(&server->lock, NULL);
     pthread_mutex_init(&server->pair_lock, NULL);
     pthread_mutex_init(&server->back_lock, NULL);
@@ -197,6 +198,7 @@ struct airplay_server *airplay_start(const struct airplay_config *config,
     return server;
 fail:
     ap_srp_ahead_free(server);
+    pthread_mutex_destroy(&server->state_lock);
     pthread_mutex_destroy(&server->lock);
     pthread_mutex_destroy(&server->pair_lock);
     pthread_mutex_destroy(&server->back_lock);
@@ -226,6 +228,7 @@ void airplay_stop(struct airplay_server *server)
     }
     ap_srp_ahead_free(server);
     LOGI(TAG, "AirPlay receiver stopped");
+    pthread_mutex_destroy(&server->state_lock);
     pthread_mutex_destroy(&server->lock);
     pthread_mutex_destroy(&server->pair_lock);
     pthread_mutex_destroy(&server->back_lock);

@@ -1106,18 +1106,27 @@ void voice_stream_lost(struct voice_stream *s, unsigned count)
 
 void voice_stream_close(struct voice_stream *s)
 {
+    char label[sizeof(s->label)];
+    unsigned long packets, silent, lost, concealed, bad;
     unsigned queued;
     if (!s)
         return;
     pthread_mutex_lock(&g_v.lock);
-    s->closed = 1;
+    /* Closed, the playback thread may free it as soon as the lock is given up: what is logged is copied first. */
+    memcpy(label, s->label, sizeof(label));
+    packets = s->packets;
+    silent = s->silent;
+    lost = s->lost;
+    concealed = s->concealed;
+    bad = s->bad;
     queued = s->count;
+    s->closed = 1;
     voice_wake_locked();
     pthread_mutex_unlock(&g_v.lock);
-    LOGI(TAG, "%s closed: %lu packets, %lu silent ones dropped, %u ms still queued (plays out)", s->label, s->packets,
-         s->silent, queued * 1000u / VQ_RATE);
-    if (s->lost || s->bad)
-        LOGI(TAG, "%s: %lu packets lost (%lu filled in), %lu not decoded", s->label, s->lost, s->concealed, s->bad);
+    LOGI(TAG, "%s closed: %lu packets, %lu silent ones dropped, %u ms still queued (plays out)", label, packets, silent,
+         queued * 1000u / VQ_RATE);
+    if (lost || bad)
+        LOGI(TAG, "%s: %lu packets lost (%lu filled in), %lu not decoded", label, lost, concealed, bad);
 }
 
 void voice_connection(int on)

@@ -2,6 +2,8 @@
  * Run-time init for a blob linked with -c (ROM model) and no RTS: zero .bss/.far, then copy the COFF
  * .cinit records (the walk of RTS autoinit.c: {len, addr, data}, aligned to 8, ending at len 0).
  * From ti-cgt/proof/blob_init.c, made C89 (declarations first).
+ * pcim's state (.pcimstate, after .far) is left alone: the IPC hooks may be using it already (a pass-through call
+ * in another task, the lock and watchdog pcim_init made from the first hook call); it is zero in the loaded image.
  */
 #include <stdint.h>
 extern far int __cinit__;                           /* linker: start of .cinit, -1 if none */

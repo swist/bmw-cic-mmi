@@ -78,6 +78,9 @@ int cp_wireless_page_phone(struct cp_wireless *w, int force);
 /* bt_stack_recall / bt_stack_recall_hold (bt/bt_stack.h). */
 int cp_wireless_recall(struct cp_wireless *w, const char *peer_mac, int force);
 void cp_wireless_recall_hold(struct cp_wireless *w, int off);
+/* bt_stack_relink (bt/bt_stack.h), and the phone's Wi-Fi association is ended with it, so that the call brings it back
+ * as Disconnect and Connect would. Not when the phone on our Wi-Fi is known as another one than peer_mac. Its returns. */
+int cp_wireless_relink(struct cp_wireless *w, const char *peer_mac, int force);
 void cp_wireless_drop_bt(struct cp_wireless *w);
 void cp_wireless_mark_manual_disconnect(struct cp_wireless *w, const char *peer_mac);
 void cp_wireless_clear_manual_disconnect(struct cp_wireless *w);

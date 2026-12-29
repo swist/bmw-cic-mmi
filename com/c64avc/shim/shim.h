@@ -40,6 +40,9 @@ typedef struct shim_stats {
     uint32_t pool_hold_max;         /* longest stretch we held the pool in one go, htime counts (all session) */
     uint32_t n_l2_bad_run;          /* PC only: decoder ran with a corrupted L2 image (a bug) */
     uint32_t n_row_hook;            /* decoder row hook calls */
+    uint32_t n_row_l2_fail;         /* of which the L2 code could not be put back: the decode call gave up */
+    uint32_t n_slice_bad;           /* slice NALs whose first_mb_in_slice does not parse (truncated) */
+    uint32_t n_in_overflow;         /* slices dropped at the switch to collecting: the picture would not fit */
 } shim_stats_t;
 extern shim_stats_t shim_stats;
 

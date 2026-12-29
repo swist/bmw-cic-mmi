@@ -149,7 +149,9 @@ typedef void (*rgbout_pool_fn)(int take);
 void rgbout_set_pool_fn(rgbout_pool_fn f);
 
 /* The decoder instance goes away (algFree, task context, outside process): a transfer still running is
- * stopped between two segments and the DSP block's state set to 0. */
+ * stopped between two segments and the DSP block's state set to 0; a picture converted part-way is given up,
+ * the clock block stops (clkpub_stop), and the session is forgotten (mailbox, cfg, VUI): no PCI transfer of
+ * ours until the next SEI. */
 void rgbout_stop(void);
 
 typedef struct rgbout_stats {

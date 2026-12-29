@@ -168,6 +168,17 @@ done
 
 # ---- 3. HDD files (/mnt/hbdebug/cpl) ----
 if [ "$FLASH_OK" = 1 ] && [ -d "$CDIR" ]; then
+    # A running CarPlay is told to stop feeding the DSP, and the DSP link (in RAM, to the patched image in $CDIR) is
+    # removed before $CDIR goes: left behind, it would point at nothing, and the DSP's next reboot (a disc, Android
+    # Auto) would not find its image until the CIC restarts. Only CarPlay's own link is removed (dspload checks).
+    : >/dev/shmem/cpl.live.stop && echo "CPL_LIVE_STOP_ASKED" || echo "CPL_LIVE_STOP_FAILED"
+    if [ -n "$REBOOT_BIN" ]; then
+        "$REBOOT_BIN" release "$CDIR/dvd_dm642_cpl.bin"
+        RC=$?
+        [ "$RC" = 0 ] && echo "DSP_LINK_RELEASED" || echo "DSP_LINK_RELEASE_FAILED rc=$RC (gone at the CIC's restart)"
+    else
+        echo "DSP_LINK_NOT_RELEASED (no dspload; gone at the CIC's restart)"
+    fi
     HCHG=0
     for F in "$CDIR"/* "$CDIR"/.[!.]*; do
         if [ -f "$F" ] || [ -d "$F" ] || [ -L "$F" ]; then

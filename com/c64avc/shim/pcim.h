@@ -3,8 +3,15 @@
  *
  *  - One lock (a BIOS semaphore, count 1) for the master. BMW's IPC engine takes it through two hooks: dspload
  *    re-points its only pci_master_read call (0x81eed4d4) and its only pci_master_write call (0x81eed594) to
- *    pcim_ipc_read / pcim_ipc_write (blob header v2 words +0x24 / +0x28). Until pcim_init ran the hooks pass
- *    straight through (the lock pointer is 0 in the loaded .bss).
+ *    pcim_ipc_read / pcim_ipc_write (blob header v2 words +0x24 / +0x28). On the DSP the first hook call of a DSP
+ *    boot runs pcim_init; until pcim_init ran the hooks pass straight through (the lock pointer is 0 in the loaded
+ *    image). pcim's own state lies outside .bss/.far, so blob_init (the shim's first call) leaves it as it is.
+ *  - The IPC waits for its transfer's completion forever, and BMW's pci_isr serves only MASTEROK: a master or
+ *    target abort (no MASTEROK), a transfer that does not end, or a completion that never reaches BMW's handler
+ *    would stop the IPC task, and with it every DSP -> host message, for good. A watchdog task (every 10 ms, made by
+ *    pcim_init) and every wait for the lock (pcim_kick) catch that: the transfer is started again (3 times), then
+ *    given to BMW's handler as ended and the lock released. An abort that comes with a MASTEROK is started again
+ *    by the dispatcher the same way.
  *  - The MASTEROK handler slot [1] of pci_event_handlers (0x8191e1b0) is replaced at pcim_init by a dispatcher:
  *    a completion of the IPC's transfer goes to BMW's handler and then frees the master, one of ours wakes the
  *    shim or starts the next piece of a job. So a completion is never given to the wrong owner.
@@ -46,6 +53,9 @@ enum {
 int pcim_init(void);
 /* 1 when dspload put our hooks into the IPC's call sites (seen by a hook call since pcim_init), else 0 */
 int pcim_hooks_seen(void);
+/* Task: an IPC transfer that aborted, does not end or lost its completion is started again or completed (see
+ * above). The watchdog and every wait for the lock call it; the PC simulation calls it directly. */
+void pcim_kick(void);
 
 /* dir 0 = PCI -> DSP (prefetchable read), 1 = DSP -> PCI (write). dsp: DSP-side buffer (L2 or SDRAM, word
  * aligned; SDRAM sources must be written back first), bus: PCI address, n: bytes (4..0xFFFC, multiple of 4). */
@@ -104,6 +114,10 @@ typedef struct pcim_stats {
     uint32_t aborts, timeouts, busy;
     uint32_t jobs, job_segs, yields;
     uint32_t hwi_releases;      /* pcim_start transfers whose lock the MASTEROK handler released directly */
+    /* the IPC's transfers (pcim_kick): ended in an abort, started again, flushed for not ending, ended without
+     * their completion reaching BMW's handler, given to BMW's handler as ended (no retry left) */
+    uint32_t ipc_aborts, ipc_retries, ipc_stalls, ipc_lost, ipc_unwedged;
+    uint32_t wd;                /* the watchdog task: 1 made, -1 TSK_create failed, 0 none (not yet, the PC) */
 } pcim_stats_t;
 extern pcim_stats_t pcim_stats;
 

@@ -44,6 +44,7 @@ without the DSP decoder blobs (the TI tools are then not needed).
 | `CIC_L6_Release B0903-500-0846A` Build 43 | 2008/11/10 | 2021600   | ❌     |
 | `CIC_L6_Release B0909-500-0920E` Build 84 | 2009/05/27 | 2026684   | 🟡     |
 | `CIC_L6_Release B1003-500-0947B` Build 51 | 2009/11/13 | 2026684   | 🟡     |
+| `CIC_L6_Release B1003-500-0947D` Build 53 | 2010/03/25 | 2026684   | 🟡     |
 | `CIC_L6_1009 B1009-500-1019C` Build 91    | 2010/05/06 | 2356132   | 🟡     |
 | `CIC_L6_1009 B1009-500-1023AJ` Build 100  | 2010/06/09 | 2356132   | 🟡     |
 | `CIC_L6_1009 B1009-500-1023B` Build 103   | 2010/06/14 | 2362232   | 🟡     |
@@ -61,6 +62,7 @@ without the DSP decoder blobs (the TI tools are then not needed).
 | `CIC_L6_1107 B1107-501-1123S` Build 46    | 2012/04/05 | 2363004   | ✅     |
 | `CIC_L6_1203 B1203-490-1135A` Build 68    | 2011/08/31 | 2363004   | 🟢     |
 | `CIC_L6_1203 B1203-490-1143A` Build 72    | 2011/10/21 | 2363004   | 🟢     |
+| `CIC_L6_1203 B1203-490-1203A` Build 100   | 2012/01/12 | 2363004   | 🟢     |
 | `CIC_L6_1203 B1203-490-1215A` Build 105   | 2012/04/05 | 2363004   | 🟢     |
 | `CIC_L5_1107 B1107-501-1121A` Build 12    | 2011/05/20 | 2363004   | 🟢     |
 | `CIC_L5_1203 B1203-490-1207A` Build 77    | 2012/02/09 | 2363004   | 🟢     |
@@ -121,6 +123,7 @@ touches; if it cannot be written, the mark stays on the choice before.
 - **Always**.
 
 "With lights on" and "At night" need the car's signals. The line under the choices shows what the car says now.
+They are read on every CIC version CarPlay supports; in a car they have been tested on `B1107-501-1123B`.
 
 ## Settings on the CIC (Settings button)
 
@@ -188,10 +191,13 @@ fills the whole screen. Off by default.
 To turn it on, tick **CIC messages** in CarPlay's [Settings](#settings-on-the-cic-settings-button), or put an empty file
 `popups.on` in `CPLSET/` on the stick before installing.
 
+Where the plugin cannot take the CIC's own side panels away (an untried HmiMain build), the switch does nothing: CarPlay
+runs as without it, and `plugin.log` says `no popups over CarPlay`.
+
 ## Languages
 
-The CarPlay page follows the language set on the CIC: the button labels, the settings page with its title and the
-status line are shown in English, German, French, Italian, Spanish, Dutch, Portuguese, Polish, Russian,
+The CarPlay page follows the language set on the CIC: the button labels, the status line and the Settings, "Dark mode"
+and "Phones" pages with their titles are shown in English, German, French, Italian, Spanish, Dutch, Portuguese, Polish, Russian,
 Simplified Chinese (mmi.language 11; any other language, including Traditional Chinese: English).
 CPPlugin.so looks once a second, and when the page opens, at which language HmiMain shows its own menus in, so a
 language that is known late or changed shows up while the page is open. It finds this through HmiMain's exported symbols

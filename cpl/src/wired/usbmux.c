@@ -467,12 +467,19 @@ struct cp_stream *usbmux_connect(struct usbmux *m, uint16_t port, int timeout_ms
         if (!wait_changed(m, &until))
             break;
     enum conn_state st = c->state;
-    if (st == C_CONNECTING)
-        c->state = C_CLOSED;
+    if (st != C_CONNECTED) {   /* nobody has it yet, and the reader looks connections up under m->lock */
+        struct conn **pp = &m->conns;
+        while (*pp != c)
+            pp = &(*pp)->next;
+        *pp = c->next;
+    }
     pthread_mutex_unlock(&m->lock);
     if (st != C_CONNECTED) {
         LOGW(TAG, "port %u: %s", port, st == C_CONNECTING ? "no answer" : "refused");
-        return NULL;   /* stays on the list; freed by usbmux_stop */
+        pthread_mutex_destroy(&c->write_lock);
+        free(c->ib);
+        free(c);
+        return NULL;
     }
     LOGD(TAG, "connected to port %u (local %u)", port, c->sport);
     return &c->base;

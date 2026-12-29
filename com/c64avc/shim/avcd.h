@@ -13,8 +13,21 @@
 
 #include <stdint.h>
 
+/* avcd_out.error_code: 0, or status flags in bits 8..14 (shim.c shifts them to XDM extendedError bits 9..15, the
+ * names vdd prints) and the decoder's own error number in the low byte (avcd_c64avc.c: -C64AVC_ERR_*, AVCD_E_*) */
+#define AVCD_ST_CONCEALED    (1u << 8)      /* XDM_APPLIEDCONCEALMENT */
+#define AVCD_ST_INSUFFICIENT (1u << 9)      /* XDM_INSUFFICIENTDATA */
+#define AVCD_ST_CORRUPT_DATA (1u << 10)     /* XDM_CORRUPTEDDATA (get-picture: vdd copies it to the picture) */
+#define AVCD_ST_CORRUPT_HDR  (1u << 11)     /* XDM_CORRUPTEDHEADER */
+#define AVCD_ST_UNSUP_INPUT  (1u << 12)     /* XDM_UNSUPPORTEDINPUT */
+#define AVCD_ST_UNSUP_PARAM  (1u << 13)     /* XDM_UNSUPPORTEDPARAM */
+#define AVCD_ST_FATAL        (1u << 14)     /* XDM_FATALERROR */
+#define AVCD_ERR_CODE(e)     ((e) & 0xffu)
+enum { AVCD_E_PARAM = 1, AVCD_E_MEM = 2, AVCD_E_BITSTREAM = 3, AVCD_E_UNSUPPORTED = 4, AVCD_E_NO_SPS = 5,
+       AVCD_E_NO_PPS = 6, AVCD_E_NO_REF = 7, AVCD_E_CORRUPT = 8 };
+
 typedef struct avcd_out {
-    uint32_t error_code;        /* decoder error code (bits 8..16 = status flags, low byte = codec error) */
+    uint32_t error_code;        /* see AVCD_ST_* / AVCD_E_* above */
     uint32_t bytes_consumed;
     uint32_t frame_decoded;     /* nonzero when a frame was decoded */
     uint32_t output_present;    /* a picture was written to the output planes */
@@ -64,8 +77,10 @@ void avcd_chg_arm(avcd_t *d, uint8_t *rows, uint32_t n);
 void avcd_chg_take(avcd_t *d, int *full);
 void avcd_chg_forget(avcd_t *d);
 
-/* Row hook: the decoder calls it once per MB row when set; the shim installs its yield handler here. */
-extern void (*ih264d_bmw_row_hook)(void);
+/* Row hook: the decoder calls it once per MB row when set; the shim installs its yield handler here. Nonzero: the
+ * decoder's L2 code is not usable (the shim could not put it back): the decoder abandons the picture at once,
+ * without running any more of that code (c64avc_dec_finish_mb_row), and returns C64AVC_ERR_MEM. */
+extern int (*ih264d_bmw_row_hook)(void);
 
 /* 0 on success, else a nonzero decoder error code. */
 uint32_t avcd_create(avcd_t *d, avcd_alloc_fn fa, avcd_free_fn ff, void *mem_ctx, int display_order);
