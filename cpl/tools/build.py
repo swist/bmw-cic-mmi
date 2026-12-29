@@ -241,7 +241,8 @@ class Tool:
             raise SystemExit(f'QNX SH toolchain not found in {self.bin}')
         self.env = os.environ.copy()
         self.env['PATH'] = str(self.bin) + os.pathsep + self.env['PATH']
-        self.direct = None if os.name == 'nt' else False   # None: not known yet (compile)
+        self.direct = None if os.name == 'nt' else False   # None: not known yet (check_direct)
+        self.obj = None   # the build's obj directory, for check_direct's files
 
     def run(self, tool, args):
         cmd = [str(self.bin / exe(tool))] + [str(a) for a in args]
@@ -264,24 +265,46 @@ class Tool:
 
     def compile(self, tool, args, o):
         """Compiles or assembles one file to the object o. On Windows without the compiler driver's fork, which is what
-        fails there: the driver only says which commands it would run (-###), and they are run from here. The first
-        object is made both ways, and only if the two are the same are the others made like this."""
+        fails there: the driver only says which commands it would run (-###), and they are run from here, once
+        check_direct has found that this makes the same object."""
         args = args + ['-o', o]
-        if self.direct is False:
-            self.run(tool, args)
-            return
-        why = self.stages(tool, args, Path(o))
-        if self.direct and not why:
-            return
-        if why:
+        if self.direct is None:
+            self.check_direct()
+        if self.direct:
+            why = self.stages(tool, args, Path(o))
+            if not why:
+                return
             # Also the way to a real error in a source file: the driver says it as ever.
-            print(f'  {why}: the compiler driver does ' + ('this one' if self.direct else 'it'), flush=True)
-            self.run(tool, args)
-            self.direct = bool(self.direct)   # not even the first one: no more tries
-            return
-        mine = Path(o).read_bytes()
+            print(f'  {why}: the compiler driver does this one', flush=True)
         self.run(tool, args)
-        self.direct = Path(o).read_bytes() == mine
+
+    def check_direct(self):
+        """Makes one small object both ways. A small file of its own, not the build's first: that one can be the largest,
+        when a build that stopped goes on, and the driver may need many tries. Found the same, it is remembered in the
+        build directory for these compilers."""
+        progs = [self.bin / exe('ntosh-gcc-3.3.5')] + sorted((self.host / 'usr/lib/gcc-lib').rglob('cc1*'))
+        key = hashlib.sha256(repr([(str(p), p.stat().st_size, p.stat().st_mtime_ns) for p in progs]
+                                  ).encode()).hexdigest()[:16]
+        self.obj.mkdir(parents=True, exist_ok=True)
+        ok, c, o = (self.obj / f'direct{x}' for x in ('.ok', '.c', '.o'))
+        if ok.is_file() and ok.read_text() == key:
+            self.direct = True
+            return
+        print('  checking the compiler with a small file (heap errors here are tried again)', flush=True)
+        c.write_text('extern int g(const char *, int);\nstatic int n;\n'
+                     'int f(int a, int b)\n{\n    n += a * b;\n    return b ? g("direct", n / b) : n;\n}\n')
+        args = ['-m4', '-ml', '-D_QNX_SOURCE', '-fPIC', '-Os', '-Wall', '-c', c, '-o', o]
+        o.unlink(missing_ok=True)
+        why = self.stages('ntosh-gcc-3.3.5', args, o)
+        if why:
+            print(f'  {why}: the compiler driver does them all', flush=True)
+            self.direct = False
+            return
+        mine = o.read_bytes()
+        self.run('ntosh-gcc-3.3.5', args)
+        self.direct = o.read_bytes() == mine
+        if self.direct:
+            ok.write_text(key)
         print('  the compiler is run without its driver from here on (checked: same object)' if self.direct else
               '  the compiler without its driver makes another object: the driver does them all', flush=True)
 
@@ -556,6 +579,7 @@ def build_libcicplay(t, b, mbedtls):
                         + sorted((SRC / 'cic').glob('aec_sse_*_sh4.S')),
                         b / 'obj/cicplay', ['-m4', '-ml', '-fPIC'])
     hmi_o = b / 'obj/cicplay/plugin_cpl_hmi.o'
+    print('  cicplay cpl_hmi.cpp (large, takes a while)', flush=True)
     t.compile('ntosh-g++-3.3.5', ['-m4', '-ml', '-D_QNX_SOURCE', '-fPIC', '-Os', '-fno-exceptions', '-fno-rtti',
                               '-I' + rel(SRC / 'cic'), '-I' + rel(SRC / 'plugin'),
                               '-c', rel(SRC / 'plugin/cpl_hmi.cpp')], hmi_o)
@@ -674,6 +698,7 @@ def main():
         raise SystemExit(f'mbed TLS 3.6 not found at {mbedtls} (set MBEDTLS_DIR)')
     cp_ver = version()
     t = Tool()
+    t.obj = b / 'obj'
 
     blobs = {} if args.no_blob else {img: h264_blob(img) for img in DSP_IMAGES}
 
