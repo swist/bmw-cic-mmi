@@ -19,12 +19,12 @@
 #include "cpl_wifi_codecs.h"
 #include "voice_gain_db.h"
 #ifdef __QNX__
+#include <unistd.h>   /* lseek: its off_t is not long here, so it is not declared below (cpl_wifi_codecs.h includes this too) */
 extern "C" {
 int open(const char*, int, ...);
 int write(int, const void*, unsigned int);
 int close(int);
 int read(int, void*, unsigned int);
-long lseek(int, long, int);
 int getpid(void);
 int fsync(int);
 int unlink(const char*);
