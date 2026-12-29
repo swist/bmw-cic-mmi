@@ -35,6 +35,10 @@
 #define T_UPDATE_BOTH "Update both" /* both plugins are on the CIC */
 #define T_INSTALL_CPL "Install CarPlay"
 #define T_UPDATE_CPL "Update CarPlay"
+#define T_BUILDS "Choose CarPlay build" /* the stick has more than one; also the title of their list */
+#define T_BUILD_ON_CIC "%s (on the car)"
+#define T_BUILDS_HINT "Press to install"
+#define T_BUILDS_MORE "Press to install. %d more not shown"
 #define T_INSTALL_AA "Install Android Auto"
 #define T_UPDATE_AA "Update Android Auto"
 #define T_UNINSTALL_CPL "Uninstall CarPlay" /* also the title of its question  \

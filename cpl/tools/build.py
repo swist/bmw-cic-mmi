@@ -22,6 +22,8 @@ Requirements:
   * Python 3.9+
 
 Usage:  python3 cpl/tools/build.py [--out DIR] [--no-blob]    (DIR defaults to cpl/out)
+        python3 cpl/tools/build.py --menu [--out DIR]         only the install menu (com/instmenu), needs QNX alone:
+                                    DIR/menu/ has copie_scr.sh and INSTMENU/, to copy over a stick that has CPL/
 Result: DIR/usb/                    copy its contents to the root of a FAT32 USB stick:
           copie_scr.sh              encoded CarPlay installer (cpl/installer/copie_scr.plain.sh)
           CPL/                      CPPlugin.so, libcicplay.so, auxsrc, cicaalive, dspload,
@@ -685,14 +687,67 @@ def build_dspload(t, b):
     return out
 
 
+MENU = REPO / 'com/instmenu'
+MENU_GF = ('gf_dev_attach gf_display_attach gf_surface_attach_by_sid gf_surface_get_info gf_surface_free gf_context_create '
+           'gf_context_set_surface gf_context_set_fgcolor gf_draw_begin gf_draw_end gf_draw_rect gf_draw_flush').split()
+MENU_LMGR = ('lmgrComponentConnect lmgrComponentDisconnect lmgrRegisterDisplayable lmgrUnregisterDisplayable lmgrGetVfb '
+             'lmgrUpdateVfb lmgrShowDisplayables').split()
+
+
+def menu_script(p, ver):
+    return p.read_text().replace('\r\n', '\n').replace('@VERSION@', ver).encode()
+
+
+def build_menu(t, out, b, ver):
+    """The install menu, for CarPlay: DIR/menu/. Android Auto's installer (INSTMENU/aa.sh) is not made here; one that is on
+    the stick stays when these files are copied over it."""
+    print('== install menu', ver, flush=True)
+    stubs = b / 'stubs'
+    stubs.mkdir(parents=True, exist_ok=True)
+    libs = [stub_lib(t, stubs, 'libproject_qnxapp_collect_srvlayermanager_client.so', MENU_LMGR),
+            stub_lib(t, stubs, 'libgf.so.1', MENU_GF)]
+    h = b / 'version/instmenu.h'      # not a -D: see package_version
+    h.parent.mkdir(parents=True, exist_ok=True)
+    h.write_bytes(f'#define IM_VERSION "{ver}"\n'.encode())
+    o = b / 'instmenu.o'
+    t.compile('ntosh-gcc-3.3.5', ['-m4', '-ml', '-std=gnu99', '-D_QNX_SOURCE', '-Os', '-Wall', '-fno-strict-aliasing',
+                              '-include', rel(h), '-I' + rel(SRC / 'plugin'), '-c', rel(MENU / 'src/instmenu.c')], o)
+    exe_ = b / 'instmenu'
+    t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', o] + libs + ['-o', exe_])
+    t.run('ntosh-strip', [exe_])
+    menu = out / 'menu'
+    if menu.exists():
+        shutil.rmtree(menu)
+    d = menu / 'INSTMENU'
+    d.mkdir(parents=True)
+    shutil.copyfile(exe_, d / 'instmenu')
+    (d / 'cpl.sh').write_bytes(menu_script(ROOT / 'installer/copie_scr.plain.sh', ver))
+    (d / 'uninstall.sh').write_bytes(menu_script(MENU / 'installer/uninstall.plain.sh', ver))
+    for name in ('LICENSE.md', 'NOTICE.md'):
+        shutil.copyfile(MENU / name, d / name)
+    sys.path.insert(0, str(AA / 'tools'))
+    from encdec_sh import transform  # noqa: E402
+    (menu / 'copie_scr.sh').write_bytes(transform(menu_script(MENU / 'installer/copie_scr.plain.sh', ver)))
+    check_no_host_paths(menu, out)
+    for f in sorted(menu.rglob('*')):
+        if f.is_file():
+            print(f'  {f.relative_to(menu).as_posix():28s} {f.stat().st_size:9d}')
+    print(f'== menu: {menu} (copy its contents over the stick)')
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--out', default=str(ROOT / 'out'))
     ap.add_argument('--no-blob', action='store_true', help='stick without the H.264 DSP blobs (CPL/h264blob*.bin)')
+    ap.add_argument('--menu', action='store_true', help='build only the install menu (DIR/menu/)')
     args = ap.parse_args()
     out = Path(args.out)
     b = out / 'build'
     b.mkdir(parents=True, exist_ok=True)
+    if args.menu:
+        t = Tool()
+        t.obj = b / 'obj'
+        return build_menu(t, out, b, version())
     mbedtls = Path(os.environ.get('MBEDTLS_DIR', AA / 'third_party/mbedtls'))
     if not (mbedtls / 'library/ecdsa.c').exists():
         raise SystemExit(f'mbed TLS 3.6 not found at {mbedtls} (set MBEDTLS_DIR)')

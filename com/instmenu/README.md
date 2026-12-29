@@ -20,6 +20,13 @@ A supported build before B1107 (B0909, B1003, B1009, B1103: the older USB host d
 **Update Recommended** in place of **CIC Supported**: the whole menu is offered, and updating the CIC's software to a
 B1107 or later build is recommended. A coding text stays as it is.
 
+**Choose CarPlay build** is there when the stick has more CarPlay builds than the one in `CPL/`: every folder named
+`CPL-<something>` that is complete (what the build put in `CPL/`, decoder files included). It lists them, `CPL` first, and
+marks the one that is on the CIC, compared byte for byte. A press installs that build with its own installer; nothing on
+the stick is renamed or changed, and **Update CarPlay** goes on installing `CPL`. A folder is listed by its name, or by the
+first line of a `BUILD.TXT` in it (up to 35 characters). `CPLSET` is one for all builds. An incomplete folder is not
+offered; `INSTALL.TXT` says why (`BUILD_NOT_OFFERED`). Up to eight builds are shown.
+
 A plugin already on the CIC (its `.so` in the flash's `Plugins/` folder; files left on the hard disk alone do not count)
 has **Update CarPlay** or **Update Android Auto** instead (its installer replaces only the files that differ; **Update both** when both are there), and **Uninstall CarPlay** or **Uninstall Android Auto**.
 Uninstall asks once more, then removes that plugin (flash and hard disk, with its settings and pairing) and restarts
@@ -61,6 +68,11 @@ latest when the CIC restarts. If the menu cannot find the iDrive controller, it 
 
 Each plugin is installed by its own stick's installer, unchanged, so the result is the same as with the separate
 sticks.
+
+## Build
+
+`python3 cpl/tools/build.py --menu --out DIR` builds the menu alone, for CarPlay, into `DIR/menu/`: `copie_scr.sh` and
+`INSTMENU/`. Copy them over a stick that has `CPL/`.
 
 ## Use
 

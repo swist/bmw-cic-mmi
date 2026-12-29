@@ -10,6 +10,7 @@
  *                         then Install both (when the stick carries both plugins; Update both
  *                         when both are installed), Install CarPlay, Install Android Auto (cpl,
  *                         aa: what the stick carries; Update ... for one that is installed),
+ *                         Choose CarPlay build (more than one on the stick, /tmp/inst_builds: a list of them),
  *                         Uninstall CarPlay, Uninstall Android Auto (has-cpl, has-aa: what is
  *                         installed on the CIC; each asks once more), Config, Close. Config:
  *                         Auto-open and Drive side (LHD/RHD) toggles (CarPlay installed or on the
@@ -21,7 +22,7 @@
  *                         restarts the CIC) or Later. Every text on the screen but the bottom left line:
  *                         instmenu_text.h.
  *                         The choice goes to
- *                         /tmp/inst_choice ("both", "cpl", "aa", "uncpl", "unaa", "cancel", or
+ *                         /tmp/inst_choice ("both", "cpl", "cpl <line of /tmp/inst_builds>", "aa", "uncpl", "unaa", "cancel", or
  *                         "none <code>" when there is no menu), then the progress of /tmp/inst_progress is shown until
  *                         it says it is done. Bottom right of the menus: the launcher's copy of the
  *                         plugins' logs to the stick (/tmp/inst_logs).
@@ -109,6 +110,7 @@ extern int lmgrShowDisplayables(int *cids, int n, int display);
 #define STATEF "/tmp/instmenu.state"
 #define LOGSTATUS "/tmp/inst_logs"
 #define REBOOTF "/tmp/inst_reboot"
+#define BUILDS "/tmp/inst_builds"
 #define CPL_DIR "/mnt/hbdebug/cpl"
 #define FS0_DEV "/dev/fs0"
 #ifndef IM_VERSION /* the stick's version, given by the build */
@@ -1250,11 +1252,30 @@ static int uninstall_menu_build(const char *code, item *it, screen *s) {
     return 2;
 }
 
+/* The CarPlay builds on the stick, Back first: a press on one installs it. Read once, when the menu starts. */
+static im_builds g_builds;
+
+static int builds_menu_build(item *it, screen *s) {
+    static char label[IM_MAX_BUILDS][64], code[IM_MAX_BUILDS][16];
+    int i, n = 0;
+    it[n].label = T_BACK; it[n++].code = "back";
+    for (i = 0; i < g_builds.n; i++) {
+        snprintf(label[i], sizeof label[i], g_builds.on_cic[i] ? T_BUILD_ON_CIC : "%s", g_builds.name[i]);
+        snprintf(code[i], sizeof code[i], "cpl %d", g_builds.line[i]);
+        it[n].label = label[i]; it[n++].code = code[i];
+    }
+    menu_screen(s, T_BUILDS, it, n);
+    if (g_builds.more) snprintf(s->sub, sizeof s->sub, T_BUILDS_MORE, g_builds.more);
+    else im_copy(s->sub, T_BUILDS_HINT, sizeof s->sub);
+    return n;
+}
+
 /* cpl, aa: on the stick; inst_cpl, inst_aa: installed on the CIC. Returns the number of items. */
 static int main_menu_build(int cpl, int aa, int inst_cpl, int inst_aa, item *it) {
     int n = 0;
     if (cpl && aa) { it[n].label = inst_cpl && inst_aa ? T_UPDATE_BOTH : T_INSTALL_BOTH; it[n++].code = "both"; }
     if (cpl) { it[n].label = inst_cpl ? T_UPDATE_CPL : T_INSTALL_CPL; it[n++].code = "cpl"; }
+    if (cpl && g_builds.n > 0) { it[n].label = T_BUILDS; it[n++].code = "builds"; }
     if (aa) { it[n].label = inst_aa ? T_UPDATE_AA : T_INSTALL_AA; it[n++].code = "aa"; }
     if (inst_cpl) { it[n].label = T_UNINSTALL_CPL; it[n++].code = "ask-uncpl"; }
     if (inst_aa) { it[n].label = T_UNINSTALL_AA; it[n++].code = "ask-unaa"; }
@@ -1279,7 +1300,7 @@ static void main_menu_screen(screen *s, const item *it, int n, int support) {
 }
 
 static int run(int has_cpl, int has_aa, int inst_cpl, int inst_aa) {
-    item mainv[IM_MAX_ITEMS], cfgv[IM_MAX_ITEMS], askv[2], rsv[2];
+    item mainv[IM_MAX_ITEMS], cfgv[IM_MAX_ITEMS], bldv[IM_MAX_ITEMS], askv[2], rsv[2];
     const item *items;
     int nmain = 0, ncfg = 0, n, pid, rc, i, done = 0, redraw, changed = 0, restart = 0, support, toggled;
     int editing = 0, edit_row = 0; /* the disconnect delay is being set: the knob turns em, not m */
@@ -1298,6 +1319,8 @@ static int run(int has_cpl, int has_aa, int inst_cpl, int inst_aa) {
 
     cic_env_init(&cenv);
 
+    im_builds_read(BUILDS, &g_builds);
+    say("builds: %d, %d more not shown", g_builds.n, g_builds.more);
     nmain = main_menu_build(has_cpl, has_aa, inst_cpl, inst_aa, mainv);
 
     memset(&k, 0, sizeof k);
@@ -1446,6 +1469,9 @@ static int run(int has_cpl, int has_aa, int inst_cpl, int inst_aa) {
             } else if (!strncmp(code, "ask-", 4)) {
                 n = uninstall_menu_build(code, askv, &s);
                 items = askv;
+            } else if (!strcmp(code, "builds")) {
+                n = builds_menu_build(bldv, &s);
+                items = bldv;
             } else if (!strcmp(code, "askpair")) {
                 n = pairing_menu_build(askv, &s);
                 items = askv;
@@ -1520,7 +1546,7 @@ static int run(int has_cpl, int has_aa, int inst_cpl, int inst_aa) {
                 }
                 done = strcmp(code, "cancel") ? 2 : 1;
                 if (!strncmp(code, "un", 2)) { doing = T_UNINSTALLING; failed = T_UNINSTALL_FAILED; }
-                else if ((!strcmp(code, "cpl") && inst_cpl) || (!strcmp(code, "aa") && inst_aa) ||
+                else if ((!strncmp(code, "cpl", 3) && inst_cpl) || (!strcmp(code, "aa") && inst_aa) ||
                          (!strcmp(code, "both") && inst_cpl && inst_aa)) {
                     doing = T_UPDATING;
                     failed = T_UPDATE_FAILED;
