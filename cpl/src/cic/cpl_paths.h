@@ -333,6 +333,10 @@
 #define CPL_VOLBAR_OFF CPL_DIR "/volbar.off"
 #define CPL_VOLBAR_MARK CPL_DIR "/volbar.run"
 
+/* Switch, experimental: the phone is offered a touchscreen beside the knob (which stays the primary input), and a tilt
+ * to the left or right is sent as a swipe across the picture instead of a held tilt. Read at each Connect. */
+#define CPL_TOUCH_ON CPL_DIR "/touch.on"
+
 /* Native 1280x480 route, the only CarPlay video route: the phone is offered
  * the picture mode's size (CPL_WIDE_MM_W x CPL_WIDE_MM_H), and the DSP writes YCbCr 4:2:2 into surfaces of our own on
  * hardware layer L1 (gf 6), which converts to RGB itself. A Connect is refused
@@ -382,7 +386,8 @@
 #define CICPLAY_IN_KNOB 1 /* a = wheel detents (signed), b = 0 */
 /* Held tilt: a = x (-1 west, 1 east), b = y (-1 north, 1 south), sent as full
  * deflection; 0, 0 = let go. It stays until the next IN_TILT (the wheel and
- * buttons carry it). 0, 0 is taken even when the queue is full. */
+ * buttons carry it). 0, 0 is taken even when the queue is full. With
+ * CPL_TOUCH_ON a west or east one is one swipe, sent at once, and holds nothing. */
 #define CICPLAY_IN_TILT 2
 /* Which side the driver sits on, told to the phone in /info's rightHandDrive at
  * session start (iOS puts CarPlay's dock on the driver's side). One digit: 0

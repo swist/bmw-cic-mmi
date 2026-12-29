@@ -1683,8 +1683,63 @@ static const char *request_ui_url(int target)
     return NULL;
 }
 
+/* touch.on: the size of the touchscreen offered to the phone, 0 without one. Set before the input thread starts. */
+static int g_touch_w = 0, g_touch_h = 0;
+static int g_tilt_held = 0;                /* the phone was told to hold a tilt; input thread */
+
+/* One finger across the middle half of the picture, against the tilt: a tilt to the right brings what is on the right,
+ * the next page. It is lifted while it moves, which iOS takes as a flick. g_lock is free between the reports (the worker
+ * needs it), and the inputs after this one wait until the finger is up. */
+#define SWIPE_MOVES 12
+#define SWIPE_MOVE_MS 15
+static int swipe_x(int dir, int move)
+{
+    int from = dir > 0 ? g_touch_w * 3 / 4 : g_touch_w / 4;
+    return from - dir * (g_touch_w / 2) * move / SWIPE_MOVES;
+}
+
+static int swipe_report(int dir, int move, int down)
+{
+    pthread_mutex_lock(&g_lock);
+    int rc = g_airplay ? airplay_touch(g_airplay, 0, swipe_x(dir, move), g_touch_h / 2, down != 0) : -1;
+    pthread_mutex_unlock(&g_lock);
+    return rc;
+}
+
+static void swipe_send(const struct input_event *e)
+{
+    int dir = e->a > 0 ? 1 : -1, move = 0, rc;
+    if (g_tilt_held) {         /* from up or down straight to the side: the phone lets go of that one first */
+        pthread_mutex_lock(&g_lock);
+        if (g_airplay)
+            airplay_tilt(g_airplay, 0, 0);
+        pthread_mutex_unlock(&g_lock);
+        g_tilt_held = 0;
+    }
+    rc = swipe_report(dir, 0, 1);
+    if (rc == 0 && e->at_us)
+        il_input(e->at_us);
+    while (rc == 0 && move < SWIPE_MOVES) {
+        struct timespec ts = {0, SWIPE_MOVE_MS * 1000000L};
+        nanosleep(&ts, NULL);
+        rc = swipe_report(dir, ++move, 1);
+    }
+    int up = swipe_report(dir, move, 0);   /* also after a failed move: no finger stays down */
+    LOGI(TAG, "tilt %s: swipe x %d -> %d, y %d: rc %d, lifted rc %d", dir > 0 ? "right" : "left", swipe_x(dir, 0),
+         swipe_x(dir, move), g_touch_h / 2, rc, up);
+}
+
 static void input_send(const struct input_event *e)
 {
+    if (e->kind == CICPLAY_IN_TILT && g_touch_w) {
+        if (e->a) {
+            swipe_send(e);
+            return;
+        }
+        if (!e->b && !g_tilt_held)
+            return;            /* the end of a tilt that was a swipe: the phone holds nothing */
+        g_tilt_held = e->b != 0;
+    }
     pthread_mutex_lock(&g_lock);
     if (e->kind == CICPLAY_IN_LOCATION) {
         if (g_iap2 && g_location_wanted)
@@ -1754,6 +1809,7 @@ static int input_start(pthread_t *t)
     pthread_mutex_lock(&g_inq_lock);
     g_inq_head = g_inq_tail = 0;
     g_inq_rest = 0;
+    g_tilt_held = 0;
     g_loc_in_ms = 0;
     g_inq_run = 1;
     pthread_mutex_unlock(&g_inq_lock);
@@ -2162,9 +2218,17 @@ static void *worker(void *arg)
     LOGI(TAG, "display offered %dx%d (native, L1), view area %dx%d, %dx%d mm", ac.width_px, ac.height_px,
          ac.view_areas[0].width, ac.view_areas[0].height, ac.width_mm, ac.height_mm);
     /* iDrive, no touchscreen: declare the display knob-only (no touch) so iOS uses knob-navigation UI
-     * (declaring touch alongside knob causes directional pushes to pan maps instead of moving focus). */
+     * (declaring touch alongside knob causes directional pushes to pan maps instead of moving focus). touch.on does
+     * declare it, for the swipes (swipe_send). */
     ac.knob_primary = true;
-    LOGI(TAG, "display offered knob-only (features knobs, no touchscreen)");
+    ac.knob_and_touch = access(CPL_TOUCH_ON, F_OK) == 0;
+    g_touch_w = ac.knob_and_touch ? ac.width_px : 0;
+    g_touch_h = ac.knob_and_touch ? ac.height_px : 0;
+    if (ac.knob_and_touch)
+        LOGI(TAG, "touch.on: display offered with knob (primary) and touchscreen %dx%d, tilt left/right swipes",
+             g_touch_w, g_touch_h);
+    else
+        LOGI(TAG, "display offered knob-only (features knobs, no touchscreen)");
     {
         FILE *f = fopen(CPL_DRIVE_TXT, "r");
         int v = 0;

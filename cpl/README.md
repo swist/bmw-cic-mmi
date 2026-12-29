@@ -250,6 +250,22 @@ On a CIC whose software is not as expected, `split.on` shows the CIC's messages 
 split screen was tried in a car on B1107-501-1121A; HmiMain is laid out the same in B1107-501-1123C, B1107-501-1123S,
 B1203-490-1135A and B1203-490-1215A.
 
+## Swiping with the knob
+
+Experimental, off by default, not tried in a car yet. With an empty file `touch.on` in `CPLSET/` on the stick, the iPhone
+is offered a touchscreen beside the iDrive knob, and a tilt to the left or right (`pan`, or `split` while the split screen
+is closed) is sent as one finger swipe across the picture: right for the next page, left for the one before. The knob
+stays the primary input; up and down tilts, turning and pushing are sent as before. A stick without the file turns it off
+again; it takes effect at the next Connect.
+
+What to know before trying it:
+
+- the swipe goes to whatever CarPlay shows: on a map it moves the map once per tilt, instead of panning while held;
+- iOS may lay CarPlay out differently, or treat the knob differently, once a touchscreen is offered.
+
+`cicplay.log` says `touch.on: display offered with knob (primary) and touchscreen` at the Connect and `tilt right: swipe`
+for each swipe.
+
 ## Wi-Fi codecs (lossless music over Wi-Fi)
 
 **Settings > Wi-Fi codecs** has a checkbox for each codec music is offered to the iPhone in over Wi-Fi. The iPhone picks one of

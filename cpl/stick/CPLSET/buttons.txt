@@ -39,7 +39,7 @@
 #   back         CarPlay Back
 #   knob_left    One step of CarPlay's knob to the left
 #   knob_right   One step of CarPlay's knob to the right
-#   pan          Pan the map while held (tilt_* only)
+#   pan          Pan the map while held (tilt_* only; tilt_left and tilt_right swipe instead with touch.on)
 #   split        Beside the CIC's split screen: right = into it, left = back to CarPlay; else as pan
 #                (tilt_* only; the split screen shows beside CarPlay with split.on)
 #   cic_home     Leave CarPlay display to CIC Main Menu (keeps background audio)

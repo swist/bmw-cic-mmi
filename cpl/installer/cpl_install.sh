@@ -28,9 +28,10 @@
 # the install menu's Config, whose choice a stick without it keeps.
 CPL_SET_ONLY="logs.on name.txt drive.txt buttons.txt offdelay.txt popups.on volbar.off apnnav.on voicegain.txt"
 # The Wi-Fi codecs (README, "Wi-Fi codecs"), as the stick has them.
+# touch.on: experimental, a tilt left or right swipes (README, "Swiping with the knob").
 # split.on: the CIC's split screen may stay open beside CarPlay (README, "The split screen beside CarPlay").
 # split_arc.off: with it, the pane without the arc at its left edge.
-CPL_SWITCHES="nosvs.on split.on split_arc.off wifi_pcm.on wifi_alac.on wifi_lpcm.off"
+CPL_SWITCHES="nosvs.on split.on split_arc.off touch.on wifi_pcm.on wifi_alac.on wifi_lpcm.off"
 [ -f "$USB/CPLSET/switches.list" ] && CPL_SWITCHES="$CPL_SWITCHES $(cat "$USB/CPLSET/switches.list")"
 
 cpl_switches() {
