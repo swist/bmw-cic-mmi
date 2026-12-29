@@ -161,7 +161,7 @@ static int serve_want_idr(volatile uint32_t *want_idr, int self, enum key_frame_
     if (g_hook) {
         uint32_t ask = *want_idr;
         if (ask) {
-#if defined(__GNUC__) && (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 1))
+#ifdef __GCC_HAVE_SYNC_COMPARE_AND_SWAP_4   /* GCC 13 for the SH4 has none: it would call a function nobody has */
             if (!__sync_bool_compare_and_swap((uint32_t *)want_idr, ask, 0u)) {
                 uint32_t cur = *want_idr;
                 if (cur && cur != KEY_FRAME_CATCH_UP) {
