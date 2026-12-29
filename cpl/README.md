@@ -275,9 +275,9 @@ PDC. Muted, it shows a crossed loudspeaker; not in a call, Siri or a navigation 
 default; to turn it off, untick **Volume bar** in CarPlay's [Settings](#settings-on-the-cic-settings-button), or put an empty
 file `volbar.off` in `CPLSET/` on the stick before installing.
 
-A handset next to the bar means a call, an arrow a navigation prompt, the loudspeaker everything else. The car does not tell
-the prompts' volume, only the steps of the knob and of the steering wheel's volume buttons, so the bar counts those made
-while a prompt plays. That is an estimate until the volume has been turned as far as it goes during prompts once.
+A handset next to the bar means a call or Siri, an arrow a navigation prompt, the loudspeaker everything else. The car does
+not tell the prompts' volume, only the steps of the knob and of the steering wheel's volume buttons, so the bar counts those
+made while a prompt plays. That is an estimate until the volume has been turned as far as it goes during prompts once.
 
 How far the volume goes differs between cars, and between music and voice (Siri, calls). The bar starts with 0 to 60 and 9 to
 48, goes further when the volume does, and learns a scale's end when the knob is turned two more steps there. The car does

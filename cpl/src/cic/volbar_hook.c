@@ -37,8 +37,6 @@
 #include "cpl_paths.h"
 #include "volbar.h"
 
-int cicplay_call_state(void);        /* cicplay.c */
-
 #define E_ADD 5
 #define E_IN 8
 #define E_NOTIFY 15
@@ -103,7 +101,7 @@ static int g_nav;                   /* a prompt plays */
 static int g_kind = VOLBAR_MUSIC, g_other;     /* g_other: the source has changed, so the next value starts a new round */
 static int icon_now(void)
 {
-    return g_kind == VOLBAR_VOICE && cicplay_call_state() != CPL_CALL_IDLE ? VOLBAR_PHONE : VOLBAR_SPEAKER;
+    return g_kind == VOLBAR_VOICE ? VOLBAR_PHONE : VOLBAR_SPEAKER;
 }
 static void show_as(int level, int kind, int icon)
 {
