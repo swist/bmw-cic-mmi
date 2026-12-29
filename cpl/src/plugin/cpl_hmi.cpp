@@ -689,13 +689,14 @@ static void visible_event(int vis) {
     if (g_logs) clog_val("page 410 visible (-1 not known)", vis);
     if (vis < 0) return;
     int hidden_now = shown && !vis;   /* a real leave, however soon after the picture came */
+    int back_now = !shown && vis && !g_live_user;   /* back before the display was hidden or stopped (leave_hold) */
     shown = vis;
     g_leave_gone_ms = vis ? 0 : mono_ms();
     if (!vis) { tilt_release("page hidden"); tui_keys_release("page hidden"); }
     if (cam_page_event(vis, 1)) return;
     if (g_live_disp) {
         if (!vis && (hidden_now || (unsigned long)(mono_ms() - g_live_disp_ms) > 2000UL)) { leave_mark(0); g_leave_gone_ms = mono_ms(); g_live_user = 0; g_focus_left = 1; screen_visible_sync(); clog("page 410 hidden -> leave CarPlay display"); }
-        return;
+        if (!back_now) return;   /* no other event follows: after RADIO its application is set again below, else CarPlay is back */
     }
     if (vis && g_focus_left && g_cp_polling) {
         if (src_away()) { clog("page 410 visible right after another audio source took over -> not a return, CarPlay stays off"); src_page_back(); return; }
