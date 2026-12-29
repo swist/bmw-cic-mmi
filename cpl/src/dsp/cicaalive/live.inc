@@ -296,6 +296,21 @@ static void nt_report(void)       /* every 5 s */
 /* ---------------- video-only clock wait ---------------- */
 #define VO_CLOCK_WAIT_US 2000000u        /* no DSP clock this long after the first IDR: vonly.err.no_clock -> new session */
 
+/* ---------------- a DSP session that decodes nothing ----------------
+ * Seen in a car's log (29 Dec 2026): after a DSP session that got the stream header and no picture, the next one threw
+ * its first packet away, and that packet is the header. The DSP then had no SPS/PPS: every NAL failed (avc: err
+ * libavc=0x6), its first picture lay 32 bytes earlier in the ES ring than usual (the size of the SPS and PPS), and new
+ * key frames could not help, as the header is sent once per avcC. A new DSP session cures it, as Disconnect and Connect
+ * did. In 21 good sessions the first sign of decoding came 207..337 ms after the first IDR. */
+#define ND_WAIT_US 1500000u              /* no sign of decoding this long after the first IDR: new DSP session */
+#define ND_TRIES 3u                      /* at most this often per cicaalive: then libcicplay's no-picture limit ends it */
+static unsigned g_nd_tries;
+static int no_decode(uint64_t now)       /* after nt_check. The clock not running has its own check */
+{
+    return g_clk && g_nt.idr_us && !g_nt.decoding && !(g_nt.have_rgb && g_nt.rgb_dec) &&
+           now - g_nt.idr_us > ND_WAIT_US && g_nd_tries < ND_TRIES;
+}
+
 /* ---------------- catch-up / frame dropping (option vpics=N) ----------------
  * When heavy scenes temporarily take longer to decode than the incoming frame interval, keeping only a
  * few pictures in flight to the DSP (video_wait: vpics) lets the excess wait in the host ring where it
@@ -390,13 +405,15 @@ static void vf_base(uint64_t now)
     pthread_mutex_lock(&g_clkmu); why = vf_page(&ds, &dec); pthread_mutex_unlock(&g_clkmu);
     if (why == VFD_OK) vf_decoded(why, ds, dec, now);
 }
-static void vf_lost(ring_hdr *r, uint64_t now)
+/* none: the DSP decoded nothing in this session (no_decode), so every picture sent to it is reported although the count
+ * is not readable: libcicplay's session goes on, and pictures counted sent for good would make the DSP skip output. */
+static void vf_lost(ring_hdr *r, uint64_t now, int none)
 {
     unsigned i, n, k = 0; int live;
     (void)vf_inflight(now, &live);
     n = g_vf.w - g_vf.r;
     if (!n) return;
-    if (!g_vf.dok) {
+    if (!g_vf.dok && !none) {
         lg("VONLY session end: %u pictures sent to this DSP session not seen decoded or shown; the decoded count is not readable (%.*s): not reported as dropped",
            n, (int)strcspn(vfd_why[g_vf.dwhy], ":"), vfd_why[g_vf.dwhy]);
         return;
@@ -447,7 +464,7 @@ static ring_hdr *ring_open(void)
     return r;
 }
 
-/* one DSP session. 0 normal end, 1 error, 2 DSP clock did not start */
+/* one DSP session. 0 normal end, 1 error, 2 DSP clock did not start, 3 the DSP decodes nothing */
 static int live_once(ring_hdr *r, uint32_t vlead)
 {
     uint32_t cfg_gen = 0; int have_hdr = 0, waiting_idr = 1, rc = 0, pic_sent = 0, dbg_low = 0;
@@ -517,6 +534,12 @@ static int live_once(ring_hdr *r, uint32_t vlead)
                (unsigned)((now - g_nt.idr_us) / 1000u), g_nt.sent_all, g_nt.decoding ? "seen" : "not seen",
                cb_why_name(cb_why), cb_n, g_vo_noclock);
             rc = 2; break;
+        }
+        if (no_decode(now)) {
+            g_nd_tries++;
+            lg("vonly.err.no_decode: ERROR no sign of a decoded picture %u ms after the first IDR (%lu pictures sent, stream header lost?): new DSP session, try %u of %u",
+               (unsigned)((now - g_nt.idr_us) / 1000u), g_nt.sent_all, g_nd_tries, ND_TRIES);
+            rc = 3; break;
         }
         vclk_update(now);   /* update video PTS clock (slewed after a rebase) */
         if (r->cfg_len && r->cfg_gen != cfg_gen) {          /* new SPS/PPS */
@@ -602,19 +625,20 @@ static int live_once(ring_hdr *r, uint32_t vlead)
     lg("VBUF session end: ES ring count checked against the DSP's frm_start lines: %u pictures were counted, %u not", g_vb.ok, g_vb.bad);
     pthread_mutex_unlock(&g_vb.mu);
     dsp_close();
-    vf_lost(r, now_us());   /* after Stop, the DSP's final block is in the mailbox page */
+    vf_lost(r, now_us(), rc == 3);   /* after Stop, the DSP's final block is in the mailbox page */
     return rc;
 }
 
 /* Run live_once until stopped: a fatal DSP error (see on_cmd) or a session whose DSP clock
- * fails to start within VO_CLOCK_WAIT_US (rc 2) starts a fresh DSP session automatically
+ * fails to start within VO_CLOCK_WAIT_US (rc 2) or that decodes nothing (rc 3) starts a fresh DSP session automatically
  * instead of exiting cicaalive, so the video stream recovers on its own. */
 static int live_session(ring_hdr *r, uint32_t vlead)
 {
     for (;;) {
         int rc = live_once(r, vlead);
-        if (stop_requested() || (rc != 2 && !d.fatal)) return rc == 2 ? 1 : rc;
+        if (stop_requested() || (rc != 2 && rc != 3 && !d.fatal)) return rc == 2 ? 1 : rc == 3 ? 0 : rc;
         if (rc == 2) { lg("DSP clock did not start -> new DSP session"); usleep(300000); }
+        else if (rc == 3) usleep(300000);
         else lg("DSP error -> new DSP session");
     }
 }

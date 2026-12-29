@@ -466,10 +466,17 @@ void cpr_reader_dropped(uint32_t word)
     uint32_t lo = word & 0xffffu, d;
     pthread_mutex_lock(&g_lock);
     if (g_mb && g_stream_on && g_session && g_sent_on && word >> 16 == (g_session & 0xffffu) && lo != g_drop_lo) {
+        uint32_t room = g_sent - 1 - g_drop;
         d = (lo - g_drop_lo) & 0xffffu;
         g_drop_lo = lo;
-        /* never to 0: the DSP takes sent 0 as a host without the counter */
-        g_drop = g_drop + d < g_sent ? g_drop + d : g_sent - 1;
+        /* never to 0: the DSP takes sent 0 as a host without the counter. What does not fit yet (every record so far
+         * dropped: cicaalive began a new DSP session) is taken at a later call, after the next record */
+        if (d > room) {
+            if (d < 0x8000u)
+                g_drop_lo = (lo - (d - room)) & 0xffffu;
+            d = room;
+        }
+        g_drop += d;
         g_mb[CPR_H_SENT] = g_sent - g_drop;
     }
     pthread_mutex_unlock(&g_lock);
