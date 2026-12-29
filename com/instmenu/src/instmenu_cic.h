@@ -503,7 +503,7 @@ static int im_apnnav_toggle(const im_cic_env *env, int *new_state,
  * through: every phone's pairing and the CIC's own pairing identities, so every phone pairs again as with a new car.
  * Bluetooth link keys (the Phones list), the phones' AirPlay keys, the CIC's AirPlay and screen mirroring identities,
  * the Wi-Fi password, and IM_PAIR_WIRED_DIR. The MFi identity (<cpl_dir>/mfi), the switches and the echo delay
- * (state/echo_ms.txt) stay. */
+ * (state/echo_path_ms.txt) stay. */
 static const char *const kImPairFiles[] = {"bt_bonds.txt", "airplay-pairings", "airplay-identity", "mirror-identity",
                                            "wifi_psk.txt"};
 #define IM_PAIR_FILES (int)(sizeof kImPairFiles / sizeof kImPairFiles[0])
