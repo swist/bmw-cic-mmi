@@ -32,6 +32,8 @@
 #include "cpl_paths.h"
 #include "volbar.h"
 
+int cicplay_call_state(void);        /* cicplay.c */
+
 #define E_ADD 5
 #define E_IN 8
 #define E_NOTIFY 15
@@ -43,8 +45,12 @@
 #define TABLE_COUNT 116             /* the connection table's object: how many, and where (8 bytes each, id first) */
 #define TABLE_ENTRIES 132
 #define MUTE_ID 0x08                /* listed next to the source while muted */
+#define VOICE_ID 0x31               /* listed during Siri and a CarPlay call: the car has another volume for them */
+#define NAV_ID 0x58                 /* listed during CarPlay's navigation prompts */
 #define OP_STATUS 12                /* MOST: the value */
-#define TOP_DEFAULT 60              /* the highest volume seen; a higher one moves it */
+#define LOW_MAX 15                  /* only up to here a value can be the low end, */
+#define STEP_MAX 3                  /* the knob's: a larger step can be another source's volume, listed late */
+#define TWICE_MS 3000               /* an end is learned from two repeats this close */
 #define SILENT_MS 5000              /* no value for so long: the car may have slept, ask again */
 #define ASK_GAP_MS 3000
 #define EARLY_GAP_MS 1000           /* until it was asked once: the proxy may not be connected yet */
@@ -81,19 +87,33 @@ static unsigned now_ms(void)
 static int readable(uintptr_t a) { return a >= 0x07000000u && a < 0x70000000u && !(a & 3); }
 static uintptr_t word(uintptr_t a) { return *(volatile uintptr_t *)a; }
 
+/* The scales are 0 to this until their ends in this car are learned. */
+static const int k_top[VOLBAR_KINDS] = {60, 50, 40};
+static int may_be_top(int kind, int v) { return v * 3 >= k_top[kind] * 2; }
+
+static int g_kind = VOLBAR_MUSIC, g_other;     /* g_other: the source has changed, so the next value starts a new round */
+static int icon_now(void)
+{
+    if (g_kind == VOLBAR_NAV)
+        return VOLBAR_ARROW;
+    return g_kind == VOLBAR_VOICE && cicplay_call_state() != CPL_CALL_IDLE ? VOLBAR_PHONE : VOLBAR_SPEAKER;
+}
 static void show(int level)
 {
     S->level = level;
+    S->low = S->ends[g_kind][0];
+    S->top = S->ends[g_kind][1];
+    S->icon = icon_now();
     S->dark = cpl_hmi_dark();
     ++S->shows;
     sem_post(&S->sem);
 }
 
-/* Turned on at 0 or at the top, the car sends the same value again, to each of HmiMain's objects (seen in a drive's log:
+/* Turned on at an end of the scale, the car sends the same value again, to each of HmiMain's objects (seen in a drive's log:
  * more than one round there, one round everywhere else). So an object that gets the value a second time means the knob,
  * unless we have just asked. */
 static unsigned g_ask_ms;
-static int turned_on(uintptr_t self, int volume, int changed)
+static int turned_on(uintptr_t self, int changed)
 {
     static uintptr_t had[8];
     static unsigned n;
@@ -108,16 +128,41 @@ static int turned_on(uintptr_t self, int volume, int changed)
     }
     had[0] = self;
     n = 1;                          /* a new round */
-    return (volume == 0 || volume == S->top) && !(g_asked && now_ms() - g_ask_ms < ANSWER_MS);
+    return !(g_asked && now_ms() - g_ask_ms < ANSWER_MS);
 }
 
 static int g_volume = -1, g_muted = -1;        /* -1 not known yet: the first is what it was, not a change */
+static void learn(int end, int v)
+{
+    if (S->ends[g_kind][end] == v)
+        return;
+    S->ends[g_kind][end] = v;
+    ++S->learned;
+}
+
 static void volume_in(uintptr_t self, int v)
 {
-    int was = g_volume, again = turned_on(self, v, v != was);
+    static int last = -1;
+    static unsigned last_ms;
+    int was = g_volume, again = turned_on(self, v != was || g_other), step = !g_other && was >= 0 && abs(v - was) <= STEP_MAX;
+    if (g_other)
+        last = -1;
+    g_other = 0;
     g_volume = v;
-    if (v > S->top)
-        S->top = v;
+    if (again && v != S->ends[g_kind][0] && v != S->ends[g_kind][1]) {
+        unsigned t = now_ms();      /* not an end we know: one, if it comes twice more in a row. Once can be the car alone */
+        int end = v <= LOW_MAX ? 0 : 1, twice = v == last && t - last_ms < TWICE_MS;
+        last = v;
+        last_ms = t;
+        again = twice && (v <= LOW_MAX || may_be_top(g_kind, v));
+        if (again)
+            learn(end, v);
+    } else if (v != was)
+        last = -1;
+    if (step && v < S->ends[g_kind][0])        /* beyond an end: that was none */
+        learn(0, v);
+    if (step && v > S->ends[g_kind][1])
+        learn(1, v);
     if (was >= 0 && (v != was || again))
         show(v == was && g_muted == 1 ? 0 : v);
 }
@@ -125,11 +170,21 @@ static void volume_in(uintptr_t self, int v)
 static void table_in(uintptr_t self)
 {
     uintptr_t a = word(self + TABLE_ENTRIES);
-    int n = *(volatile unsigned char *)(self + TABLE_COUNT), i, muted = 0, was = g_muted;
+    int n = *(volatile unsigned char *)(self + TABLE_COUNT), i, muted = 0, kind = VOLBAR_MUSIC, was = g_muted;
     if (!word(self + AT_VALID) || !readable(a))
         return;
-    for (i = 0; i < n; ++i)
-        muted |= *(volatile unsigned short *)(a + 8 * i) == MUTE_ID;
+    for (i = 0; i < n; ++i) {
+        int id = *(volatile unsigned short *)(a + 8 * i);
+        muted |= id == MUTE_ID;
+        if (id == VOICE_ID)
+            kind = VOLBAR_VOICE;    /* a prompt during a call is on this one too */
+        else if (id == NAV_ID && kind != VOLBAR_VOICE)
+            kind = VOLBAR_NAV;
+    }
+    if (g_kind != kind) {
+        g_kind = kind;
+        g_other = 1;
+    }
     g_muted = muted;
     if (was >= 0 && muted != was && g_volume >= 0)
         show(muted ? 0 : g_volume);
@@ -350,6 +405,29 @@ static int mark(void)
     return ok;
 }
 
+static int number(const char *object, const char *key)
+{
+    const char *p = object ? strstr(object, key) : NULL, *end = object ? strchr(object, '}') : NULL;
+    return p && end && p < end ? atoi(p + strlen(key)) : -1;
+}
+
+static void load_ends(struct volbar_shared *s)
+{
+    static const char *const source[VOLBAR_KINDS] = {"\"music\"", "\"voice\"", "\"navigation\""};
+    char b[1024];
+    int fd = open(CPL_VOLBAR_JSON, O_RDONLY), n = fd < 0 ? 0 : (int)read(fd, b, sizeof b - 1), k;
+    if (fd >= 0)
+        close(fd);
+    b[n > 0 ? n : 0] = 0;
+    for (k = 0; k < VOLBAR_KINDS; ++k) {
+        const char *o = strstr(b, source[k]);
+        int low = number(o, "\"min\":"), top = number(o, "\"max\":");
+        int good = low >= 0 && low <= LOW_MAX && may_be_top(k, top) && top <= 100;
+        s->ends[k][0] = good ? low : 0;
+        s->ends[k][1] = good ? top : k_top[k];
+    }
+}
+
 static int make_shared(void)        /* once in HmiMain's life */
 {
     struct volbar_shared *s;
@@ -381,7 +459,7 @@ static int make_shared(void)        /* once in HmiMain's life */
         munmap(s, sizeof *s);
         return -1;
     }
-    s->top = TOP_DEFAULT;
+    load_ends(s);
     s->pid = (unsigned)getpid();
     s->magic = VOLBAR_MAGIC;
     S = s;                          /* kept for the process: hook() may use it at any time */

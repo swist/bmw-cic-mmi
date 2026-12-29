@@ -9,11 +9,18 @@
 #define VOLBAR_MAGIC 0x31424c56u
 #define VOLBAR_APP 60               /* in HmiMain's application manager: the application in front (the camera guard reads it too) */
 
+/* Each has a scale of its own. Voice: Siri and calls; music: all the rest */
+enum { VOLBAR_MUSIC, VOLBAR_VOICE, VOLBAR_NAV, VOLBAR_KINDS };
+enum { VOLBAR_SPEAKER, VOLBAR_PHONE, VOLBAR_ARROW };  /* icons */
+
 struct volbar_shared {
     volatile unsigned magic;
     sem_t sem;                      /* posted when something below has changed */
     volatile unsigned shows;        /* how often the bar was to be shown: another number, show it */
-    volatile int level, top;        /* what it shows, 0 = muted or no volume */
+    volatile int level, low, top;   /* what it shows, 0 = muted or no volume, and the scale's ends */
+    volatile int ends[VOLBAR_KINDS][2];        /* each scale's low and top, as learned */
+    volatile unsigned learned;      /* how often an end was learned: another number, the bar's process saves them */
+    volatile int icon;
     volatile int dark;              /* CarPlay is dark ("Dark mode") */
     volatile int quit;              /* the bar's process is to end */
     volatile unsigned pid, app_at, app_vptr;   /* HmiMain and its application manager, for the bar to read; app_at 0: not found */

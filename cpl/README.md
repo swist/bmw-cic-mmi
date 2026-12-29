@@ -275,6 +275,14 @@ PDC. Muted, it shows a crossed loudspeaker. On by default; to turn it off, untic
 [Settings](#settings-on-the-cic-settings-button), or put an empty file `volbar.off` in `CPLSET/` on the stick before
 installing.
 
+A handset next to the bar means a call, an arrow a navigation prompt, the loudspeaker everything else. It is not known yet
+whether the knob changes a prompt's volume in a way the bar is told of: in the one car tried, the bar did not show then.
+
+How far the volume goes differs between cars, and between music, voice (Siri, calls) and navigation. The bar starts with 0 to
+60, 50 and 40, goes further when the volume does, and learns a scale's end when the knob is turned two more steps there. It keeps
+them in `/mnt/hbdebug/cpl/volbar.json`: `source`, `channel` (the audio connection; `other` is all but the two named), `max` and
+`min`. To start over, delete that file and restart the CIC.
+
 `libcicplay.so` is told of each change by HmiMain; it is loaded at the CIC's start for this also with Auto-open off. The
 picture is drawn by a small program of its own, `volbar`, on a hardware layer nobody uses. Over CarPlay it is dark
 while [Dark mode](#dark-mode) has CarPlay dark, otherwise light: also with **Never**, when the iPhone's own look is not

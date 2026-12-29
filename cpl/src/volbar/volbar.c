@@ -59,16 +59,43 @@ static u32 now_ms(void)
     return (u32)t.tv_sec * 1000u + (u32)t.tv_nsec / 1000000u;
 }
 
+static struct volbar_shared *S;
+
 /* One line to plugin.log, as the plugin's own (cpl_hmi.cpp, clog): only while logging is on. */
-static void say(const char *what, int v)
+static void line(const char *text)
 {
     char b[120];
     int n, f;
     if (access(CPL_LOGS_ON, F_OK) != 0 || (f = open(CPL_LOGDIR "/plugin.log", O_WRONLY | O_CREAT | O_APPEND, 0644)) < 0)
         return;
-    n = snprintf(b, sizeof b, "%u volume bar: %s=%d\n", now_ms(), what, v);
+    n = snprintf(b, sizeof b, "%u volume bar: %s\n", now_ms(), text);
     (void)!write(f, b, n < (int)sizeof b ? n : (int)sizeof b - 1);
     close(f);
+}
+static void say(const char *what, int v)
+{
+    char b[80];
+    snprintf(b, sizeof b, "%s=%d", what, v);
+    line(b);
+}
+
+/* The scales' ends, for the next start. Here, because HmiMain's HMI thread writes no files. */
+static void save_ends(void)
+{
+    static const char *const source[VOLBAR_KINDS][2] = {{"music", "other"}, {"voice", "0x31"}, {"navigation", "0x58"}};
+    char b[512];
+    int n = snprintf(b, sizeof b, "{\"sources\": [\n"), k, f, ok;
+    for (k = 0; k < VOLBAR_KINDS; ++k)
+        n += snprintf(b + n, sizeof b - n, "  {\"source\": \"%s\", \"channel\": \"%s\", \"max\": %d, \"min\": %d}%s\n", source[k][0],
+                      source[k][1], S->ends[k][1], S->ends[k][0], k < VOLBAR_KINDS - 1 ? "," : "");
+    n += snprintf(b + n, sizeof b - n, "]}\n");
+    if ((f = open(CPL_VOLBAR_JSON ".new", O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0) return;
+    ok = write(f, b, n) == n && fsync(f) == 0;
+    close(f);
+    if (!ok || rename(CPL_VOLBAR_JSON ".new", CPL_VOLBAR_JSON) != 0) unlink(CPL_VOLBAR_JSON ".new");
+    snprintf(b, sizeof b, "learned (min-max): music %d-%d, voice %d-%d, navigation %d-%d", S->ends[0][0], S->ends[0][1],
+             S->ends[1][0], S->ends[1][1], S->ends[2][0], S->ends[2][1]);
+    line(b);
 }
 
 /* ---------------- our layer ---------------- */
@@ -206,7 +233,6 @@ static void hide(void)
 }
 
 /* The application HmiMain has in front, -1 if not known. Only asked while the bar is up or about to be. */
-static struct volbar_shared *S;
 static int application(void)
 {
     static int fd = -1;
@@ -237,7 +263,7 @@ static int screen(void)
 }
 
 static int now_look = -2;
-static void show(int v, int top)
+static void show(void)                         /* S->level */
 {
     struct state s;
     int k = screen(), rc, was_look = now_look;
@@ -248,7 +274,7 @@ static void show(int v, int top)
         shown = 0; let_go();
     }
     if (mine < 0 && claim() != 0) return;
-    look_paint((enum look)k, v, top);
+    look_paint((enum look)k, S->level, S->low, S->top, S->icon);
     draw();
     if (shown && k == was_look) return;        /* only another level: the layer shows what is drawn, look_after() the rest */
     rc = place((enum look)k);
@@ -257,14 +283,14 @@ static void show(int v, int top)
     shown = 1;
 }
 
-static void look_after(int v, int top)         /* while it is up */
+static void look_after(void)                   /* while it is up */
 {
     struct state s;
-    if (screen() != now_look) { show(v, top); return; }
+    if (screen() != now_look) { show(); return; }
     if (look_at(mine, &s) != 0) return;
     if (!s.on || !is_ours(&s)) {
         now_look = -2;                         /* switched off or changed by somebody: all of it anew */
-        show(v, top);
+        show();
         return;
     }
     move_to(nl - 1);
@@ -288,7 +314,7 @@ static int graphics(void)                      /* 0: ready; -1: not yet; 1: neve
 
 int main(void)
 {
-    u32 done = 0, until = 0, looked = 0;
+    u32 done = 0, until = 0, looked = 0, saved = 0;
     int i, rc, fd;
     for (i = 3; i < 200; ++i) close(i);        /* HmiMain's */
     fd = shm_open(VOLBAR_SHM, O_RDWR, 0);
@@ -299,18 +325,23 @@ int main(void)
     if (rc) { say("no graphics, layers", nl); return 2; }
 
     while (!S->quit) {
-        if (!shown && S->shows == done) { sem_wait(&S->sem); continue; } /* asleep here nearly all of the time */
+        if (!shown && S->shows == done) {
+            if (S->learned != saved) { saved = S->learned; save_ends(); }
+            sem_wait(&S->sem);                 /* asleep here nearly all of the time */
+            continue;
+        }
         if (S->shows != done) {
             done = S->shows;
-            show(S->level, S->top);
+            show();
             looked = now_ms();
             until = looked + SHOW_MS;
         }
         if (shown && (int)(now_ms() - until) >= 0) hide();
         if (shown) usleep(TICK_MS * 1000);
-        if (shown && S->shows == done && now_ms() - looked >= LOOK_MS) { looked = now_ms(); look_after(S->level, S->top); }
+        if (shown && S->shows == done && now_ms() - looked >= LOOK_MS) { looked = now_ms(); look_after(); }
     }
     hide();
     let_go();
+    if (S->learned != saved) save_ends();
     return 0;
 }

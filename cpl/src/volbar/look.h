@@ -1,6 +1,7 @@
 /* The bar's picture, 400 x 52 pixels: CarPlay light, CarPlay dark, iDrive. Whole numbers only. */
 #ifndef VOLBAR_LOOK_H
 #define VOLBAR_LOOK_H
+#include "volbar.h"
 typedef unsigned char u8;
 typedef unsigned int u32;
 #define BAR_W 400
@@ -68,12 +69,37 @@ static int in_icon(int x, int y, int waves, int muted)
     }
     return 0;
 }
-static void icon(int x, int y, int waves, int muted, u32 c)
+
+/* The same size, for a call: a handset, lying along the diagonal a, b across it. */
+static int in_phone(int x, int y)
+{
+    int dx = x - 112, dy = y - 96, a = iabs(dx + dy) * 181 / 256, b = (dx - dy) * 181 / 256;
+    return (a <= 92 && b <= a * a / 700 - 14 && b >= a * a / 420 - 42) || in_round(a - 44, b + 30, 50, 60, 14);
+}
+/* For the navigation: an arrow, two triangles that share the line from its tip to its notch. */
+static int in_three(int x, int y, const short *p)
+{
+    int i, left = 0;
+    for (i = 0; i < 6; i += 2) {
+        int n = (i + 2) % 6;
+        left += (p[n] - p[i]) * (y - p[i + 1]) >= (p[n + 1] - p[i + 1]) * (x - p[i]);
+    }
+    return left == 3;
+}
+static int in_arrow(int x, int y)
+{
+    static const short half[2][6] = {{198, 8, 102, 104, 20, 86}, {198, 8, 120, 182, 102, 104}};
+    return in_three(x, y, half[0]) || in_three(x, y, half[1]);
+}
+static void icon(int x, int y, int waves, int muted, int kind, u32 c) /* kind: VOLBAR_SPEAKER ...; muted is the same for all */
 {
     int px, py, i, j;
     for (py = 0; py < ICON_H; ++py) for (px = 0; px < ICON_W; ++px) {
         int n = 0;
-        for (j = 1; j < 8; j += 2) for (i = 1; i < 8; i += 2) n += in_icon(px * 8 + i, py * 8 + j, waves, muted);
+        for (j = 1; j < 8; j += 2) for (i = 1; i < 8; i += 2) {
+            int u = px * 8 + i, v = py * 8 + j;
+            n += muted || kind == VOLBAR_SPEAKER ? in_icon(u, v, waves, muted) : kind == VOLBAR_PHONE ? in_phone(u, v) : in_arrow(u, v);
+        }
         if (n) pic[y + py][x + px] = mix(pic[y + py][x + px], c, n, 16);
     }
 }
@@ -94,30 +120,31 @@ static void look_frame(enum look k, u32 back)  /* all but what moves */
     }
 }
 
-static void look_paint(enum look k, int v, int top) /* v 0..top; 0 = the crossed loudspeaker */
+static void look_paint(enum look k, int v, int low, int top, int kind) /* v low..top; 0 = the crossed loudspeaker */
 {
-    static int framed = -1, icon_was;
-    int x, y, w, waves = !v ? 0 : 1 + (v * 3 > top) + (v * 3 > top * 2);
+    static int framed = -1, icon_was, kind_was;
+    int x, y, w, at = v < low ? 0 : v > top ? top - low : v - low, all = top - low;
+    int waves = !v ? 0 : 1 + (at * 3 > all) + (at * 3 > all * 2);
     u32 back = k == LOOK_IDRIVE ? 0x141312u : k == LOOK_DARK ? 0x2c2c2eu : 0xfafafcu;
     u32 ink = k == LOOK_IDRIVE ? 0xccb484u : k == LOOK_DARK ? 0xffffffu : 0x1c1c1eu;
-    if (v > top) v = top;
     if (framed != (int)k) { look_frame(k, back); framed = (int)k; icon_was = -1; }
-    if (icon_was != waves) {
+    if (icon_was != waves || kind_was != kind) {
         int ix = k == LOOK_IDRIVE ? 18 : 20, iy = k == LOOK_IDRIVE ? 15 : 12;
         for (y = 0; y < ICON_H; ++y) for (x = 0; x < ICON_W; ++x) pic[iy + y][ix + x] = SOLID(back);
-        icon(ix, iy, waves, !v, SOLID(ink));
+        icon(ix, iy, waves, !v, kind, SOLID(ink));
         icon_was = waves;
+        kind_was = kind;
     }
     if (k == LOOK_IDRIVE) {
         fill(66 * 8, 18 * 8, 312 * 8, 17 * 8, 0, 0x4b4946u);
         fill(67 * 8, 19 * 8, 310 * 8, 15 * 8, 0, 0x121110u);
-        w = 306 * v / top;
+        w = 306 * at / all;
         for (y = 0; y < 13; ++y)
             for (x = 0; x < w; ++x) pic[20 + y][69 + x] = SOLID(gold[y]);
     } else {
         for (y = 19; y < 27; ++y) for (x = 66; x < 376; ++x) pic[y][x] = SOLID(back); /* its round ends are mixed with this */
         fill(66 * 8, 19 * 8, 310 * 8, 8 * 8, 32, k == LOOK_DARK ? 0x636366u : 0xd1d1d6u);
-        w = 310 * 8 * v / top;
+        w = 310 * 8 * at / all;
         if (w && w < 64) w = 64;               /* never narrower than it is round */
         if (w) fill(66 * 8, 19 * 8, w, 8 * 8, 32, ink);
     }

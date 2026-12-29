@@ -348,6 +348,8 @@
 /* Switch, experimental: the phone is offered a touchscreen beside the knob (which stays the primary input), and a tilt
  * to the left or right is sent as a swipe across the picture instead of a held tilt. Read at each Connect. */
 #define CPL_TOUCH_ON CPL_DIR "/touch.on"
+/* The ends of its scales in this car, as learned: source, channel (audio connection), max and min of each. */
+#define CPL_VOLBAR_JSON CPL_DIR "/volbar.json"
 
 /* Native 1280x480 route, the only CarPlay video route: the phone is offered
  * the picture mode's size (CPL_WIDE_MM_W x CPL_WIDE_MM_H), and the DSP writes YCbCr 4:2:2 into surfaces of our own on
