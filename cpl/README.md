@@ -271,12 +271,12 @@ for each swipe.
 ## Volume bar
 
 The CIC shows the volume for 3 seconds after it changes: over CarPlay, the iDrive menus and films, but not over a camera or
-PDC. Muted, it shows a crossed loudspeaker. On by default; to turn it off, untick **Volume bar** in CarPlay's
+PDC. Muted, it shows a crossed loudspeaker; not in a call, Siri or a navigation prompt: a call at least is heard all the same. On by default; to turn it off, untick **Volume bar** in CarPlay's
 [Settings](#settings-on-the-cic-settings-button), or put an empty file `volbar.off` in `CPLSET/` on the stick before
 installing.
 
-A handset next to the bar means a call, an arrow a navigation prompt, the loudspeaker everything else. It is not known yet
-whether the knob changes a prompt's volume in a way the bar is told of: in the one car tried, the bar did not show then.
+A handset next to the bar means a call, an arrow a navigation prompt, the loudspeaker everything else. The arrow is not seen
+yet: when the knob is turned during a prompt, HmiMain is told of the turn, but of no volume (a B1107-501-1123S car's log).
 
 How far the volume goes differs between cars, and between music, voice (Siri, calls) and navigation. The bar starts with 0 to
 60, 50 and 40, goes further when the volume does, and learns a scale's end when the knob is turned two more steps there. It keeps

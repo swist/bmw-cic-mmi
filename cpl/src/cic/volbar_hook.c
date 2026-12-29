@@ -164,13 +164,13 @@ static void volume_in(uintptr_t self, int v)
     if (step && v > S->ends[g_kind][1])
         learn(1, v);
     if (was >= 0 && (v != was || again))
-        show(v == was && g_muted == 1 ? 0 : v);
+        show(v == was && g_muted == 1 && g_kind == VOLBAR_MUSIC ? 0 : v);
 }
 
 static void table_in(uintptr_t self)
 {
     uintptr_t a = word(self + TABLE_ENTRIES);
-    int n = *(volatile unsigned char *)(self + TABLE_COUNT), i, muted = 0, kind = VOLBAR_MUSIC, was = g_muted;
+    int n = *(volatile unsigned char *)(self + TABLE_COUNT), i, muted = 0, kind = VOLBAR_MUSIC, was = g_muted, same;
     if (!word(self + AT_VALID) || !readable(a))
         return;
     for (i = 0; i < n; ++i) {
@@ -181,12 +181,14 @@ static void table_in(uintptr_t self)
         else if (id == NAV_ID && kind != VOLBAR_VOICE)
             kind = VOLBAR_NAV;
     }
-    if (g_kind != kind) {
+    same = g_kind == kind;
+    if (!same) {
         g_kind = kind;
         g_other = 1;
     }
     g_muted = muted;
-    if (was >= 0 && muted != was && g_volume >= 0)
+    /* Mute is listed during a call too, which is heard all the same: only music and the like get the crossed loudspeaker. */
+    if (was >= 0 && muted != was && g_volume >= 0 && kind == VOLBAR_MUSIC && same)
         show(muted ? 0 : g_volume);
 }
 
