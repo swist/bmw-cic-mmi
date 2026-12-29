@@ -37,8 +37,9 @@
 #define AGREE 16                    /* 4 ms: two estimates this close agree */
 #define CONF_ONE 14.0f              /* not found yet: accept a single high-confidence estimate immediately rather than
                                        waiting several seconds for two agreeing ones while echo passes through */
-#define NEAR 160                    /* 40 ms: a move of the echo this small needs two estimates that agree (one within
-                                       AGREE is taken at once); a larger one, FAR_RUN of them or two above CONF_ONE.
+#define NEAR 160                    /* 40 ms: a move of the echo this small is taken at once, as where the clocks'
+                                       drift cannot be taken out the echo is that far off after a short pause; a
+                                       larger one needs FAR_RUN estimates that agree or two above CONF_ONE.
                                        Estimates share sound (2 s windows, a smoothed spectrum), so two weak ones in a
                                        row say little: in a car's logs such pairs moved a good reference by 200..400 ms
                                        in the middle of a call, and the echo passed until it was found again */
@@ -188,10 +189,8 @@ static int believed(struct aec_delay *d, int at)
     d->prev4 = at;
     if (!known)
         return d->run >= 2 || d->conf >= CONF_ONE;
-    if (off <= AGREE || (!d->locked && off <= NEAR))
-        return 1;
     if (off <= NEAR)
-        return d->run >= 2;
+        return 1;
     return d->run >= FAR_RUN || d->strong >= 2;
 }
 

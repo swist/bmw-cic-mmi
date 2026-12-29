@@ -1744,6 +1744,7 @@ struct mic_state {
     unsigned long aec_frames, aec_far, ref_samples, ref_got;
     double aec_e_mic, aec_e_out;   /* energy of the frames with far-end sound, before and after */
     uint64_t aec_us;               /* time spent in process */
+    uint64_t run_us;               /* ... and with it in the reference, the tracker and the microphone's drift */
     struct timeline cap_tl;        /* where each FACBMIC block was captured (cap_main) */
     struct aec_delay *dt;          /* where the echo is (aec_delay.h): fed the raw mic and the reference as placed */
     int16_t *ref_raw;              /* the reference as placed, for the tracker */
@@ -1857,7 +1858,7 @@ static void aec_stats_reset(struct mic_state *m)
 {
     m->aec_frames = m->aec_far = m->ref_samples = m->ref_got = 0;
     m->aec_e_mic = m->aec_e_out = 0;
-    m->aec_us = 0;
+    m->aec_us = m->run_us = 0;
 }
 
 /* ref_read's table: a Hann-windowed sinc for each place between two samples, unity gain at DC. */
@@ -2008,6 +2009,7 @@ static void echo_text(struct mic_state *m, char *buf, int cap)
 /* n mic samples captured from slot on (0: unknown) through the canceller, in place. */
 static void aec_run(struct mic_state *m, int16_t *mono, int n, uint64_t slot)
 {
+    const uint64_t start = now_us();
     int i = 0, F = m->aec_frame;
     if (slot) {
         /* how much later than at the start the echo is, between the two timelines, for the clocks alone */
@@ -2052,6 +2054,7 @@ static void aec_run(struct mic_state *m, int16_t *mono, int n, uint64_t slot)
     memcpy(mono, m->aec_out, sizeof(int16_t) * (size_t)n);
     m->aec_outn -= n;
     memmove(m->aec_out, m->aec_out + n, sizeof(int16_t) * (size_t)m->aec_outn);
+    m->run_us += now_us() - start;
 }
 
 /* Siri without the canceller: n samples captured from slot on, silent while Siri's speech is heard. A change takes one
@@ -2082,10 +2085,11 @@ static void aec_log(struct mic_state *m)
     echo_text(m, delay, sizeof(delay));
     snprintf(drift, sizeof(drift), "clock drift %+.1f ms %s (mic %+.2f ms/s)", m->drift_ms,
              m->drift_out ? "taken out" : "so far, not steady", m->cap_tl.drift.rate * 1000);
-    LOGI(TAG, "echo canceller %s: %lu frames (%lu us each), %lu with far-end sound: %.1f dB less on those; reference "
-              "%lu of %lu samples (FABSDS played); %s; %s; %s; mic timeline placed again after %lu xruns (locked, the queue "
+    LOGI(TAG, "echo canceller %s: %lu frames (%lu us each, %lu with the reference and the tracker), %lu with "
+              "far-end sound: %.1f dB less on those; reference %lu of %lu samples (FABSDS played); %s; %s; %s; mic timeline placed again after %lu xruns (locked, the queue "
               "said %+ld..%+ld ms from it)",
-         g_aec_ops->name, m->aec_frames, m->aec_frames ? (unsigned long)(m->aec_us / m->aec_frames) : 0, m->aec_far, db,
+         g_aec_ops->name, m->aec_frames, m->aec_frames ? (unsigned long)(m->aec_us / m->aec_frames) : 0,
+         m->aec_frames ? (unsigned long)(m->run_us / m->aec_frames) : 0, m->aec_far, db,
          m->ref_got, m->ref_samples, extra, delay, drift, m->cap_tl.resyncs, slots_ms(m->cap_tl.err_min),
          slots_ms(m->cap_tl.err_max));
     aec_stats_reset(m);
@@ -2513,8 +2517,9 @@ static void *cap_main(void *arg)
                 {
                     /* The block ends where what is still queued in the device begins. */
                     int q = g_dev_ops->queued(&dev);
-                    uint64_t end = aec_slot(now_us()) - (uint64_t)(q > 0 ? q : 0);
+                    uint64_t us = now_us(), end = aec_slot(us) - (uint64_t)(q > 0 ? q : 0);
                     slot = tl_place(&m.cap_tl, end - (uint64_t)frames, q >= 0, frames, dev.xruns);
+                    m.run_us += now_us() - us;
                 }
             } else if (now - last_data > CAP_NO_DATA_MS * 1000u) {
                 LOGW(TAG, "FACBMIC gives no data for %d ms: reopened", CAP_NO_DATA_MS);
