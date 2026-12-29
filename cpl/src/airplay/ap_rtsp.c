@@ -95,6 +95,8 @@ static const char *status_text(int status)
         return "Bad Request";
     case 404:
         return "Not Found";
+    case 470:
+        return "Connection Authorization Required";
     case 500:
         return "Internal Server Error";
     default:

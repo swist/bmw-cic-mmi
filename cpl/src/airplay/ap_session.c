@@ -854,6 +854,13 @@ static int handle(struct ap_session *s, const struct ap_rtsp_msg *req, struct ap
     bool post = strcmp(req->method, "POST") == 0;
     *content_type = NULL;
 
+    /* Until pair-verify is done (the control channel is encrypted from then on), only pairing is served: an iPhone
+     * sends nothing else before it. */
+    if (!s->encrypted && !(post && (ends_with(req->path, "/pair-setup") || ends_with(req->path, "/pair-verify")))) {
+        LOGW(TAG, "%s %s before pair-verify: refused", req->method, ap_rtsp_log_path(req));
+        return 470;
+    }
+
     if (strcmp(req->method, "SETUP") == 0) {
         int status = handle_setup(s, req, body);
         if (status == 200)
