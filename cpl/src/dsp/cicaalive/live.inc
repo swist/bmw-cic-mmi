@@ -301,7 +301,7 @@ static void nt_report(void)       /* every 5 s */
  * its first packet away, and that packet is the header. The DSP then had no SPS/PPS: every NAL failed (avc: err
  * libavc=0x6), its first picture lay 32 bytes earlier in the ES ring than usual (the size of the SPS and PPS), and new
  * key frames could not help, as the header is sent once per avcC. A new DSP session cures it, as Disconnect and Connect
- * did. In 21 good sessions the first sign of decoding came 207..337 ms after the first IDR. */
+ * did. In 25 good sessions the first sign of decoding came 207..337 ms after the first IDR. */
 #define ND_WAIT_US 1500000u              /* no sign of decoding this long after the first IDR: new DSP session */
 #define ND_TRIES 3u                      /* at most this often per cicaalive: then libcicplay's no-picture limit ends it */
 static unsigned g_nd_tries;
