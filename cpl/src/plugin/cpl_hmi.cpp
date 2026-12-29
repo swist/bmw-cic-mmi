@@ -433,6 +433,7 @@ static volatile int g_focus_left = 0;     /* picture left by a focus loss (MENU,
  * 410 was gone after it (0 not yet). See leave_hold(). */
 static volatile long g_leave_ms = 0, g_leave_gone_ms = 0;
 static volatile int g_leave_key = 0, g_leave_app = -1;
+static volatile int g_leave_pic = 0;      /* 1: our picture was on the screen then and has not been given back since */
 /* split.on: the application at a focus loss CarPlay stayed for. g_cam_app follows the next one before page 410 is hidden,
  * and leave_mark, called only then, would no longer see that the application changed. -1 none. */
 static volatile int g_stay_app = -1;
@@ -736,6 +737,7 @@ static void visible_event(int vis) {
     if (g_logs) clog_val("page 410 visible (-1 not known)", vis);
     if (vis < 0) return;
     int hidden_now = shown && !vis;   /* a real leave, however soon after the picture came */
+    int back_now = !shown && vis && !g_live_user;   /* back before the display was hidden or stopped (leave_hold) */
     shown = vis;
     g_page_vis = vis;
     g_leave_gone_ms = vis ? 0 : mono_ms();
@@ -743,7 +745,7 @@ static void visible_event(int vis) {
     if (cam_page_event(vis, 1)) return;
     if (g_live_disp) {
         if (!vis && (hidden_now || page_left("page 410 hidden"))) { leave_mark(0); g_leave_gone_ms = mono_ms(); g_live_user = 0; g_focus_left = 1; screen_visible_sync(); clog("page 410 hidden -> leave CarPlay display"); }
-        return;
+        if (!back_now) return;   /* no other event follows: after RADIO its application is set again below, else CarPlay is back */
     }
     if (vis && g_focus_left && g_cp_polling) {
         if (src_away()) { clog("page 410 visible right after another audio source took over -> not a return, CarPlay stays off"); src_page_back(); return; }
@@ -1596,13 +1598,16 @@ static int show_refused_over() {
 static void leave_mark(int key) {
     if (!g_live_disp || !g_live_user) return;
     long now = mono_ms();
+    g_leave_pic = g_cp_l1_state && g_cp_l1_state() == CPL_L1ST_TAKEN;
     g_leave_key = key; g_leave_app = g_stay_app >= 0 ? g_stay_app : g_cam_app; g_leave_gone_ms = 0; g_stay_app = -1;
     g_leave_ms = now ? now : 1;
 }
 static void stay_mark() { g_stay_app = g_cam_app; }
 /* Page 410 stays in front for about a second after the user has left (0.85 to 1.1 s in the car's logs), and its window
  * for the terminal's picture is see-through: without our picture it is a green, noisy or black square in BMW's frame. So
- * our picture stays until page 410 is gone (and a moment more, for the next page to be drawn), at most this long. */
+ * our picture stays until page 410 is gone (and a moment more, for the next page to be drawn), at most this long.
+ * Only a picture that was on the screen, and only until it is first given back (g_leave_pic): a first picture that comes
+ * after the user has left is not shown, nor does one that has gone come back. */
 enum { CPL_LEAVE_HOLD_MS = 2000, CPL_LEAVE_SETTLE_MS = 150 };
 /* CPL_L1AUTO_NO_VIEW: 1 only if the user has left CarPlay for another page and no camera / PDC / video view is up. A
  * focus loss alone does not tell: it is also the first sign of a view. So either a key of the user's took them away or
@@ -1619,10 +1624,12 @@ static int left_no_view() {
 /* 1 while our picture stays up after the user has left (above). Any sign of a view, or not being sure of none, ends it
  * at once. Memory only, any thread. */
 static int leave_hold() {
-    if (g_bye || !left_no_view()) return 0;
+    if (!user_left() || !g_leave_pic) return 0;   /* user_left first: leave_mark has set the rest by then */
     long now = mono_ms(), gone = g_leave_gone_ms;
-    if ((unsigned long)(now - g_leave_ms) >= (unsigned long)CPL_LEAVE_HOLD_MS) return 0;
-    return !gone || (unsigned long)(now - gone) < (unsigned long)CPL_LEAVE_SETTLE_MS;
+    if (!g_bye && left_no_view() && (unsigned long)(now - g_leave_ms) < (unsigned long)CPL_LEAVE_HOLD_MS &&
+        (!gone || (unsigned long)(now - gone) < (unsigned long)CPL_LEAVE_SETTLE_MS)) return 1;
+    g_leave_pic = 0;   /* a no is final for this leave */
+    return 0;
 }
 /* libcicplay's flip thread (cicplay_l1_arm), its L1 mutex held: no call into libcicplay, no log, only memory read. May
  * our picture be on screen now: what rgb_tick and rgb_show check, without L1's own state (libcicplay's). Asked at the
@@ -1635,9 +1642,10 @@ static int l1_auto(int ev) {
     if (g_bye) return 0;
     if (g_cam_b && cam_view_mem()) {
         if (!g_cam_seen) { g_cam_seen_app = cam_app(); g_cam_seen = 1; }
+        g_leave_pic = 0;
         return 0;
     }
-    if (!g_iba_layer || g_disp_hidden || *(volatile unsigned long*)iba_a(0x091fda28UL) != 0) return 0;
+    if (!g_iba_layer || g_disp_hidden || *(volatile unsigned long*)iba_a(0x091fda28UL) != 0) { g_leave_pic = 0; return 0; }
     if (leave_hold()) return 1;
     return !(user_left() || (g_cam_b && (g_cam || (g_cam_left && !g_live_user))));
 }
