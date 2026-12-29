@@ -7225,6 +7225,7 @@ static void hmi_destroy() {
     g_prep_stop = 1;
     mme_stop("plugin quit");   /* first: a paused owner's manual sync is not left paused */
     keys_restore();
+    split_unhook();
     fs_unhook();
     clamp_restore();
     tilt_release("plugin destroyed");

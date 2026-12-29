@@ -2005,7 +2005,7 @@ int cicplay_stopping(void);
 static int split_width(void)
 {
     FILE *f = fopen(CPL_SPLIT_TXT, "r");
-    int v, w = CPL_SPLIT_WIDTH;
+    int v, w = access(CPL_SPLIT_ARC_OFF, F_OK) == 0 ? CPL_SPLIT_WIDTH_NO_ARC : CPL_SPLIT_WIDTH;
     if (f) {
         if (fscanf(f, "%d", &v) == 1 && (v == 760 || v == 800 || v == 840))
             w = v;

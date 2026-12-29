@@ -287,7 +287,8 @@
 #define CPL_HEIGHT 480
 #define CPL_UI_WIDTH 720
 #define CPL_SPLIT_WIDTH 760 /* what the CIC's split screen leaves: the arc of its pane starts at 764 at the top */
-/* 760, 800 or 840 in place of CPL_SPLIT_WIDTH: wider runs under the pane's arc instead of leaving black beside it */
+#define CPL_SPLIT_WIDTH_NO_ARC 838 /* the pane starts at 838, with a black line, and lies over CarPlay */
+/* 760, 800 or 840 in place of these two: wider runs under the pane's arc instead of leaving black beside it */
 #define CPL_SPLIT_TXT CPL_DIR "/split_width.txt"
 #define CPL_WIDE_MM_W 209
 #define CPL_WIDE_MM_H 78
@@ -323,6 +324,8 @@
 /* Switch: popups.on, and the CIC's split screen may stay open beside CarPlay (cpl_split.cpp). The installer then takes
  * CPPlugin-split.xml. */
 #define CPL_SPLIT_ON CPL_DIR "/split.on"
+/* Switch, with split.on: no arc at the pane's left edge while CarPlay has the focus, and CPL_SPLIT_WIDTH_NO_ARC. */
+#define CPL_SPLIT_ARC_OFF CPL_DIR "/split_arc.off"
 
 /* The volume is shown for 3 s after each change (volbar_hook.c). Switch: volbar.off (Volume bar on the Settings page) = not.
  * CPL_VOLBAR_MARK is only there while that starts: found at two starts in a row, it is switched off. */
