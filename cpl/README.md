@@ -271,17 +271,19 @@ for each swipe.
 ## Volume bar
 
 The CIC shows the volume for 3 seconds after it changes: over CarPlay, the iDrive menus and films, but not over a camera or
-PDC. Muted, it shows a crossed loudspeaker; not in a call, Siri or a navigation prompt: a call at least is heard all the same. On by default; to turn it off, untick **Volume bar** in CarPlay's
-[Settings](#settings-on-the-cic-settings-button), or put an empty file `volbar.off` in `CPLSET/` on the stick before
-installing.
+PDC. Muted, it shows a crossed loudspeaker; not in a call, Siri or a navigation prompt: they are heard all the same. On by
+default; to turn it off, untick **Volume bar** in CarPlay's [Settings](#settings-on-the-cic-settings-button), or put an empty
+file `volbar.off` in `CPLSET/` on the stick before installing.
 
-A handset next to the bar means a call, an arrow a navigation prompt, the loudspeaker everything else. The arrow is not seen
-yet: when the knob is turned during a prompt, HmiMain is told of the turn, but of no volume (a B1107-501-1123S car's log).
+A handset next to the bar means a call, an arrow a navigation prompt, the loudspeaker everything else. The car does not tell
+the prompts' volume, only the steps of the knob and of the steering wheel's volume buttons, so the bar counts those made
+while a prompt plays. That is an estimate until the volume has been turned as far as it goes during prompts once.
 
-How far the volume goes differs between cars, and between music, voice (Siri, calls) and navigation. The bar starts with 0 to
-60, 50 and 40, goes further when the volume does, and learns a scale's end when the knob is turned two more steps there. It keeps
-them in `/mnt/hbdebug/cpl/volbar.json`: `source`, `channel` (the audio connection; `other` is all but the two named), `max` and
-`min`. To start over, delete that file and restart the CIC.
+How far the volume goes differs between cars, and between music and voice (Siri, calls). The bar starts with 0 to 60 and 9 to
+48, goes further when the volume does, and learns a scale's end when the knob is turned two more steps there. The car does
+not tell navigation's ends, so voice's are taken for it: an assumption. They are kept in `/mnt/hbdebug/cpl/volbar.json`:
+`source`, `channel` (the audio connection; `other` is all but the two named), `max` and `min`, and navigation's `level`. To
+start over, delete that file and restart the CIC.
 
 `libcicplay.so` is told of each change by HmiMain; it is loaded at the CIC's start for this also with Auto-open off. The
 picture is drawn by a small program of its own, `volbar`, on a hardware layer nobody uses. Over CarPlay it is dark

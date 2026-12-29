@@ -79,22 +79,23 @@ static void say(const char *what, int v)
     line(b);
 }
 
-/* The scales' ends, for the next start. Here, because HmiMain's HMI thread writes no files. */
+/* The scales' ends and the prompts' volume, for the next start. Here, because HmiMain's HMI thread writes no files. */
 static void save_ends(void)
 {
     static const char *const source[VOLBAR_KINDS][2] = {{"music", "other"}, {"voice", "0x31"}, {"navigation", "0x58"}};
     char b[512];
     int n = snprintf(b, sizeof b, "{\"sources\": [\n"), k, f, ok;
     for (k = 0; k < VOLBAR_KINDS; ++k)
-        n += snprintf(b + n, sizeof b - n, "  {\"source\": \"%s\", \"channel\": \"%s\", \"max\": %d, \"min\": %d}%s\n", source[k][0],
-                      source[k][1], S->ends[k][1], S->ends[k][0], k < VOLBAR_KINDS - 1 ? "," : "");
+        n += snprintf(b + n, sizeof b - n, "  {\"source\": \"%s\", \"channel\": \"%s\", \"max\": %d, \"min\": %d%s", source[k][0],
+                      source[k][1], S->ends[k][1], S->ends[k][0], k == VOLBAR_NAV ? "" : "},\n");
+    n += snprintf(b + n, sizeof b - n, ", \"level\": %d}\n", S->nav);
     n += snprintf(b + n, sizeof b - n, "]}\n");
     if ((f = open(CPL_VOLBAR_JSON ".new", O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0) return;
     ok = write(f, b, n) == n && fsync(f) == 0;
     close(f);
     if (!ok || rename(CPL_VOLBAR_JSON ".new", CPL_VOLBAR_JSON) != 0) unlink(CPL_VOLBAR_JSON ".new");
-    snprintf(b, sizeof b, "learned (min-max): music %d-%d, voice %d-%d, navigation %d-%d", S->ends[0][0], S->ends[0][1],
-             S->ends[1][0], S->ends[1][1], S->ends[2][0], S->ends[2][1]);
+    snprintf(b, sizeof b, "scales (min-max): music %d-%d, voice %d-%d, navigation %d-%d at %d", S->ends[0][0], S->ends[0][1],
+             S->ends[1][0], S->ends[1][1], S->ends[2][0], S->ends[2][1], S->nav);
     line(b);
 }
 
@@ -314,6 +315,7 @@ static int graphics(void)                      /* 0: ready; -1: not yet; 1: neve
 
 int main(void)
 {
+    int there = access(CPL_VOLBAR_JSON, F_OK) == 0;     /* the file is made at the first start */
     u32 done = 0, until = 0, looked = 0, saved = 0;
     int i, rc, fd;
     for (i = 3; i < 200; ++i) close(i);        /* HmiMain's */
@@ -326,7 +328,7 @@ int main(void)
 
     while (!S->quit) {
         if (!shown && S->shows == done) {
-            if (S->learned != saved) { saved = S->learned; save_ends(); }
+            if (S->learned != saved || !there) { there = 1; saved = S->learned; save_ends(); }
             sem_wait(&S->sem);                 /* asleep here nearly all of the time */
             continue;
         }

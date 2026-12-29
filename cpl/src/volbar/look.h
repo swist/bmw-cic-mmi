@@ -131,7 +131,7 @@ static void look_paint(enum look k, int v, int low, int top, int kind) /* v low.
     if (icon_was != waves || kind_was != kind) {
         int ix = k == LOOK_IDRIVE ? 18 : 20, iy = k == LOOK_IDRIVE ? 15 : 12;
         for (y = 0; y < ICON_H; ++y) for (x = 0; x < ICON_W; ++x) pic[iy + y][ix + x] = SOLID(back);
-        icon(ix, iy, waves, !v, kind, SOLID(ink));
+        icon(ix, iy, waves, !v && kind != VOLBAR_ARROW, kind, SOLID(ink));
         icon_was = waves;
         kind_was = kind;
     }

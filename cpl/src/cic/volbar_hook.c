@@ -11,7 +11,12 @@
  * HmiMain does not ask the car for the volume (seen on a CIC: no message until asked, then each step within a few ms). So
  * its object is looked for once and asked to report changes (entry 15, HmiMain's own function), on the HMI thread: hook()
  * does it when some value comes in, the car's speed for one. It asks again when the values were silent for a while or the
- * proxy was not connected, as after the car slept. */
+ * proxy was not connected, as after the car slept.
+ *
+ * A navigation prompt has a volume of its own, but the car tells it nowhere: asked during a prompt, CVolumeActual is the
+ * music's. The knob's clicks are told, and the steering wheel's buttons: one message for each step, also while one is held
+ * (a B1107-501-1123S car's logs). So the prompts' volume is counted. It is right once it has been turned as far as it goes:
+ * the count stops at the ends as the volume does. */
 #include <devctl.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -51,6 +56,8 @@ int cicplay_call_state(void);        /* cicplay.c */
 #define LOW_MAX 15                  /* only up to here a value can be the low end, */
 #define STEP_MAX 3                  /* the knob's: a larger step can be another source's volume, listed late */
 #define TWICE_MS 3000               /* an end is learned from two repeats this close */
+#define CLICKS_MAX 40               /* in one message of the knob; 6 is the most seen */
+#define ONE_GONE_MS 60000           /* the object that counts was silent for so long: another one may */
 #define SILENT_MS 5000              /* no value for so long: the car may have slept, ask again */
 #define ASK_GAP_MS 3000
 #define EARLY_GAP_MS 1000           /* until it was asked once: the proxy may not be connected yet */
@@ -61,10 +68,11 @@ int cicplay_call_state(void);        /* cicplay.c */
 typedef int (*in_fn)(void *, void *);
 typedef int (*notify_fn)(void *);
 
-/* The volume, the audio connections, and values that come in all the time: they only lend the HMI thread, for asking. */
-enum { K_VOLUME, K_TABLE, K_KINDS, K_ALL = K_KINDS + 4 };
+/* The volume, the audio connections, the knob, the steering wheel, and values that come in all the time: those lend the HMI thread. */
+enum { K_VOLUME, K_TABLE, K_KNOB, K_WHEEL, K_KINDS, K_ALL = K_KINDS + 4 };
 static const char *const k_class[K_ALL] = {
     "_ZTVN15CPxyAudioMaster13CVolumeActualE", "_ZTVN20CPxyConnectionMaster27CHighSyncConnectionTableExtE",
+    "_ZTVN17CPxyCECenterStack20CAudioVolumeButtonCSE", "_ZTVN22CPxyControlElementsMFL18CAudioVolumeButtonE",
     "_ZTVN11CPxyVehicle9CCarSpeedE", "_ZTVN11CPxyVehicle10CCarSpeed2E",
     "_ZTVN11CPxyVehicle13CEngineStatusE", "_ZTVN11CPxyVehicle8CMileageE"};
 static struct { uintptr_t vptr, *slot; in_fn orig; volatile uintptr_t object; } H[K_ALL];
@@ -87,27 +95,28 @@ static unsigned now_ms(void)
 static int readable(uintptr_t a) { return a >= 0x07000000u && a < 0x70000000u && !(a & 3); }
 static uintptr_t word(uintptr_t a) { return *(volatile uintptr_t *)a; }
 
-/* The scales are 0 to this until their ends in this car are learned. */
-static const int k_top[VOLBAR_KINDS] = {60, 50, 40};
+/* The scales until their ends in this car are learned: music, voice. As in the two cars seen. */
+static const int k_low[VOLBAR_NAV] = {0, 9}, k_top[VOLBAR_NAV] = {60, 48};
 static int may_be_top(int kind, int v) { return v * 3 >= k_top[kind] * 2; }
 
+static int g_nav;                   /* a prompt plays */
 static int g_kind = VOLBAR_MUSIC, g_other;     /* g_other: the source has changed, so the next value starts a new round */
 static int icon_now(void)
 {
-    if (g_kind == VOLBAR_NAV)
-        return VOLBAR_ARROW;
     return g_kind == VOLBAR_VOICE && cicplay_call_state() != CPL_CALL_IDLE ? VOLBAR_PHONE : VOLBAR_SPEAKER;
 }
-static void show(int level)
+static void show_as(int level, int kind, int icon)
 {
     S->level = level;
-    S->low = S->ends[g_kind][0];
-    S->top = S->ends[g_kind][1];
-    S->icon = icon_now();
+    S->low = S->ends[kind][0];
+    S->top = S->ends[kind][1];
+    S->icon = icon;
     S->dark = cpl_hmi_dark();
     ++S->shows;
     sem_post(&S->sem);
 }
+
+static void show(int level) { show_as(level, g_kind, icon_now()); }
 
 /* Turned on at an end of the scale, the car sends the same value again, to each of HmiMain's objects (seen in a drive's log:
  * more than one round there, one round everywhere else). So an object that gets the value a second time means the knob,
@@ -132,11 +141,21 @@ static int turned_on(uintptr_t self, int changed)
 }
 
 static int g_volume = -1, g_muted = -1;        /* -1 not known yet: the first is what it was, not a change */
+/* The prompts' ends are told by nobody: voice's are taken for them. */
+static void nav_as_voice(struct volbar_shared *s)
+{
+    int *e = (int *)s->ends[VOLBAR_NAV];
+    e[0] = s->ends[VOLBAR_VOICE][0];
+    e[1] = s->ends[VOLBAR_VOICE][1];
+    s->nav = s->nav < e[0] ? e[0] : s->nav > e[1] ? e[1] : s->nav;
+}
+
 static void learn(int end, int v)
 {
     if (S->ends[g_kind][end] == v)
         return;
     S->ends[g_kind][end] = v;
+    nav_as_voice(S);
     ++S->learned;
 }
 
@@ -144,7 +163,7 @@ static void volume_in(uintptr_t self, int v)
 {
     static int last = -1;
     static unsigned last_ms;
-    int was = g_volume, again = turned_on(self, v != was || g_other), step = !g_other && was >= 0 && abs(v - was) <= STEP_MAX;
+    int was = g_volume, again = turned_on(self, v != was || g_other) && !g_nav, step = !g_other && was >= 0 && abs(v - was) <= STEP_MAX;
     if (g_other)
         last = -1;
     g_other = 0;
@@ -167,46 +186,72 @@ static void volume_in(uintptr_t self, int v)
         show(v == was && g_muted == 1 && g_kind == VOLBAR_MUSIC ? 0 : v);
 }
 
+/* A message of the knob or the wheel: down (1), up (2) or neither (0), and the steps. Each of HmiMain's objects gets it: one
+ * of them counts. */
+static void knob_in(int k, uintptr_t self, int way, int clicks)
+{
+    static struct { uintptr_t one; unsigned ms; } from[2];
+    unsigned t = now_ms();
+    int v;
+    k = k == K_WHEEL;
+    if (self != from[k].one && from[k].one && t - from[k].ms < ONE_GONE_MS)
+        return;
+    from[k].one = self;
+    from[k].ms = t;
+    if (!g_nav || (way != 1 && way != 2) || clicks < 1 || clicks > CLICKS_MAX)
+        return;
+    v = S->nav + (way == 1 ? -clicks : clicks);
+    way = S->nav;
+    S->nav = v;
+    nav_as_voice(S);
+    if (S->nav != way)
+        ++S->learned;
+    show_as(S->nav, VOLBAR_NAV, VOLBAR_ARROW);
+}
+
 static void table_in(uintptr_t self)
 {
     uintptr_t a = word(self + TABLE_ENTRIES);
-    int n = *(volatile unsigned char *)(self + TABLE_COUNT), i, muted = 0, kind = VOLBAR_MUSIC, was = g_muted, same;
+    int n = *(volatile unsigned char *)(self + TABLE_COUNT), i, muted = 0, nav = 0, kind = VOLBAR_MUSIC, was = g_muted, same;
     if (!word(self + AT_VALID) || !readable(a))
         return;
     for (i = 0; i < n; ++i) {
         int id = *(volatile unsigned short *)(a + 8 * i);
         muted |= id == MUTE_ID;
+        nav |= id == NAV_ID;
         if (id == VOICE_ID)
-            kind = VOLBAR_VOICE;    /* a prompt during a call is on this one too */
-        else if (id == NAV_ID && kind != VOLBAR_VOICE)
-            kind = VOLBAR_NAV;
+            kind = VOLBAR_VOICE;
     }
-    same = g_kind == kind;
-    if (!same) {
+    nav = nav && kind != VOLBAR_VOICE;
+    same = g_kind == kind && g_nav == nav;
+    g_nav = nav;
+    if (g_kind != kind) {
         g_kind = kind;
         g_other = 1;
     }
     g_muted = muted;
-    /* Mute is listed during a call too, which is heard all the same: only music and the like get the crossed loudspeaker. */
-    if (was >= 0 && muted != was && g_volume >= 0 && kind == VOLBAR_MUSIC && same)
+    /* Mute is listed during a call and a prompt too, but they are heard all the same: no crossed loudspeaker then. */
+    if (was >= 0 && muted != was && g_volume >= 0 && kind == VOLBAR_MUSIC && !nav && same)
         show(muted ? 0 : g_volume);
 }
 
-/* The volume's proxy: its state, 0 if it is not connected; -1: the object is not what it was. */
-static int proxy_state(void)
+/* The proxy of the volume, the knob or the wheel: its state, 0 if it is not connected; -1: the object is not what it was. */
+static int proxy_state(int k)
 {
-    uintptr_t o = H[K_VOLUME].object, p;
-    if (!o || word(o) != H[K_VOLUME].vptr || !readable(p = word(o + AT_PROXY)))
+    uintptr_t o = H[k].object, p;
+    if (!o || word(o) != H[k].vptr || !readable(p = word(o + AT_PROXY)))
         return -1;
     return word(p + PROXY_LINK) ? (int)(word(p + PROXY_STATE) & 0xff) : 0;
 }
+
+static void ask(int k) { ((notify_fn)((uintptr_t *)(H[k].vptr - 8))[E_NOTIFY])((void *)H[k].object); }
 
 static void ask_if_due(void)
 {
     static unsigned last_call, last_ask;
     static int want, asked_in;      /* asked_in: the state it was asked in. HmiMain's function may refuse in 1: again in 2 */
     unsigned t = now_ms();
-    int c = proxy_state(), go = 0;
+    int c = proxy_state(K_VOLUME), go = 0;
     pthread_mutex_lock(&g_in);
     if (!g_asked || c <= 0 || c != asked_in || t - last_call > SILENT_MS || (!g_seen && t - last_ask > NO_ANSWER_MS))
         want = 1;
@@ -223,13 +268,28 @@ static void ask_if_due(void)
     }
     pthread_mutex_unlock(&g_in);
     if (go)
-        ((notify_fn)((uintptr_t *)(H[K_VOLUME].vptr - 8))[E_NOTIFY])((void *)H[K_VOLUME].object);
+        ask(K_VOLUME);
+}
+
+/* The knob or the wheel: once in each state of its proxy, and whenever the volume was asked for again. */
+static void ask_for_steps(int k)
+{
+    static unsigned with[2];
+    static int asked_in[2];
+    int c = proxy_state(k), i = k == K_WHEEL, go;
+    pthread_mutex_lock(&g_in);
+    go = g_asked && c > 0 && (c != asked_in[i] || with[i] != g_ask_ms);
+    asked_in[i] = c;
+    with[i] = g_ask_ms;
+    pthread_mutex_unlock(&g_in);
+    if (go)
+        ask(k);
 }
 
 static int hook(void *self, void *message)
 {
     uintptr_t m = (uintptr_t)message, v = *(uintptr_t *)self, data;
-    int k, rc, value = -1;
+    int k, rc, value = -1, clicks = 0;
     for (k = 0; k < K_ALL && H[k].vptr != v; ++k) {}
     if (k == K_ALL)
         return 0;                   /* cannot be: only the classes in H lead here */
@@ -238,19 +298,29 @@ static int hook(void *self, void *message)
     if (k == K_VOLUME && m && *(unsigned char *)(m + 8) == OP_STATUS && word(m + 24) == 1 &&
         (data = word(m + 16)) >= 0x07000000u && data < 0x70000000u)
         value = *(unsigned char *)data;
+    if ((k == K_KNOB || k == K_WHEEL) && m && *(unsigned char *)(m + 8) == OP_STATUS && word(m + 24) == (k == K_KNOB ? 2 : 4) &&
+        (data = word(m + 16)) >= 0x07000000u && data < 0x70000000u) {
+        value = *(unsigned char *)(data + (k == K_KNOB ? 0 : 2));
+        clicks = k == K_KNOB ? *(unsigned char *)(data + 1) : 1;
+    }
     rc = H[k].orig(self, message);
     if (!S->quit && (k == K_TABLE || (value >= 0 && value <= 100))) {
         pthread_mutex_lock(&g_in);
         if (k == K_TABLE)
             table_in((uintptr_t)self);
+        else if (k == K_KNOB || k == K_WHEEL)
+            knob_in(k, (uintptr_t)self, value, clicks);
         else {
             g_seen = 1;
             volume_in((uintptr_t)self, value);
         }
         pthread_mutex_unlock(&g_in);
     }
-    if (!S->quit && g_may_ask)
+    if (!S->quit && g_may_ask) {
         ask_if_due();
+        ask_for_steps(K_KNOB);
+        ask_for_steps(K_WHEEL);
+    }
     return rc;
 }
 
@@ -415,19 +485,22 @@ static int number(const char *object, const char *key)
 
 static void load_ends(struct volbar_shared *s)
 {
-    static const char *const source[VOLBAR_KINDS] = {"\"music\"", "\"voice\"", "\"navigation\""};
+    static const char *const source[VOLBAR_NAV] = {"\"music\"", "\"voice\""};
     char b[1024];
-    int fd = open(CPL_VOLBAR_JSON, O_RDONLY), n = fd < 0 ? 0 : (int)read(fd, b, sizeof b - 1), k;
+    int fd = open(CPL_VOLBAR_JSON, O_RDONLY), n = fd < 0 ? 0 : (int)read(fd, b, sizeof b - 1), k, level;
     if (fd >= 0)
         close(fd);
     b[n > 0 ? n : 0] = 0;
-    for (k = 0; k < VOLBAR_KINDS; ++k) {
+    for (k = 0; k < VOLBAR_NAV; ++k) {
         const char *o = strstr(b, source[k]);
         int low = number(o, "\"min\":"), top = number(o, "\"max\":");
         int good = low >= 0 && low <= LOW_MAX && may_be_top(k, top) && top <= 100;
-        s->ends[k][0] = good ? low : 0;
+        s->ends[k][0] = good ? low : k_low[k];
         s->ends[k][1] = good ? top : k_top[k];
     }
+    level = number(strstr(b, "\"navigation\""), "\"level\":");
+    s->nav = level >= 0 ? level : (s->ends[VOLBAR_VOICE][0] + s->ends[VOLBAR_VOICE][1]) / 2;
+    nav_as_voice(s);
 }
 
 static int make_shared(void)        /* once in HmiMain's life */
@@ -477,7 +550,7 @@ static void find_app(void)
 static void run_once(void)
 {
     char b[64];
-    int pid, st = 0, r, i;
+    int pid, st = 0, r, i, k;
     if (!install()) {
         if (!S->quit)
             say("HmiMain's volume not recognised, nothing shown");
@@ -504,6 +577,9 @@ static void run_once(void)
     find_app();
     if (!S->app_at)
         say("no application manager, so no telling a camera or PDC: nothing shown");
+    for (k = K_KNOB; k <= K_WHEEL; ++k)
+        if (!S->quit && H[k].slot && !H[k].object)
+            H[k].object = find((unsigned)H[k].vptr, 0);
     say(g_asked ? "on" : "the volume's proxy is not connected yet");
     wait_ms(WATCH_MS);
     unlink(CPL_VOLBAR_MARK);
