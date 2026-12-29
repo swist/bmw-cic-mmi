@@ -1,6 +1,17 @@
-# Build output (builds and tests run in the tree). Nothing else is kept beside the code: the MFi identity, icons,
-# firmware and every other input or artifact live outside the repo (MFI_DIR, ICONS_DIR, FW_DIR).
+# Build output (builds and tests run in the tree). The MFi identity and the icons stay outside the repo (MFI_DIR,
+# ICONS_DIR).
 out/
 build*/
 *.o
 __pycache__/
+
+# Files from a car or a stick, never committed: fs0.img holds the VIN and owner data, HmiMain, its crash dumps and the
+# DSP image are BMW software, and MFI/ on the stick holds an Apple MFi certificate (.p7b) and key (.pk8). Brackets: a
+# FAT stick can give short names in capitals (FS0.IMG).
+[Ff][Ss]0.[Ii][Mm][Gg]*
+CICVER/
+HmiMain
+HmiMain*.core
+dvd_dm642*.bin
+*.[Pp]7[Bb]
+*.[Pp][Kk]8

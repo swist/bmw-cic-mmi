@@ -161,7 +161,7 @@ The tick is how the setting really is: if its file cannot be written or removed,
 were and the line under the rows says "Not saved". If auto-open cannot run, its row says why: "Auto-open (crash)",
 "(noHMI)", "(noUSB)" or "(pause)"; after a crash and while paused its tick is off. Auto-open is the
 same switch as **Auto-open** in the install menu's **Config**. Everything else is set from the stick (the install menu or
-`CPLSET/`). A stick installed later also sets these: `autostart.off`, `keeppic.on`, `wifi_pcm.on`, `wifi_alac.on` and
+[`CPLSET/`](#settings-on-the-stick-cplset)). A stick installed later also sets these: `autostart.off`, `keeppic.on`, `wifi_pcm.on`, `wifi_alac.on` and
 `wifi_lpcm.off` as the stick has them, `logs.on`, `popups.on`, `volbar.off` and `voicegain.txt` only when the stick has them.
 
 The page is a plain RHMI state. Its rows are `checkbox` components: `model` is a `raBoolModel` (the tick, sent with
@@ -180,6 +180,37 @@ number in `CPLSET/voicegain.txt`. With logging on, `cicplay.log` says `level:` a
 
 The CIC has volumes of its own for speech: turn the volume knob while a prompt is speaking. If music is loud and speech
 is not, check the fader too: set to the rear, it makes speech quiet.
+
+## Settings on the stick (`CPLSET/`)
+
+When CarPlay is installed or updated, from its own stick or from the install menu, the installer copies the files below
+from the stick's `CPLSET/` to the CIC (`/mnt/hbdebug/cpl`). Any other file there is ignored unless `switches.list` names
+it, and `switches.list` itself stays on the stick. `CPLINSTALL.TXT` lists each file copied as `SWITCH_SET` and each one
+removed as `SWITCH_REMOVED`.
+
+Most files are only ever copied: a stick without one leaves the CIC's copy as it is. `nosvs.on` and the files named in
+`switches.list` (see that file on the stick) follow the stick both ways: one the stick does not
+have is removed from the CIC, but not `nosvs.on` on a CIC without the voice control FSC (see its row).
+
+| File | What it sets | No file on the CIC |
+| --- | --- | --- |
+| `buttons.txt` | the button mappings, see [Button remapping](#button-remapping-cplsetbuttonstxt) | the defaults there |
+| `drive.txt` | `0` left-hand drive, `1` right-hand drive: the iPhone puts CarPlay's dock on the driver's side. The stick has `0`, so a right-hand drive car needs `1` there before installing | `0` |
+| `name.txt` | the car's name as the iPhone shows it, and for wireless the dongle's Wi-Fi and Bluetooth name: the first line, 1 to 31 printable ASCII characters. The stick has `BMW` | `BMW CIC` |
+| `maxfps.txt` | the most pictures per second the iPhone may send, 5 to 60. The stick has `25`; a lower number takes load off the CIC | `10` |
+| `offdelay.txt` | the seconds from the car switched off to CarPlay's disconnect, 0 to 30, rounded down to a step of 5 | `5` |
+| `logs.on` | **Logging**, see [Settings](#settings-on-the-cic-settings-button). The stick has one | off |
+| `autostart.off` | **Auto-open** off, see [Settings](#settings-on-the-cic-settings-button). A stick without it turns Auto-open on | Auto-open on |
+| `popups.on` | [CIC messages over CarPlay](#cic-messages-over-carplay) | off |
+| `apnnav.on` | the experimental navigation prompts on Asian CICs, see [Troubleshooting](#troubleshooting) | off |
+| `nosvs.on` | makes the CIC act as if its voice control FSC (`00170001.swt`) were there; the `SVS` coding is still needed. The installer creates it by itself on a CIC without that file (`CPLINSTALL.TXT`: `SVS_FSC_MISSING`, then `SWITCH_AUTO nosvs.on`, or `SWITCH_KEEP nosvs.on` when an empty one is there already) | off |
+| `switches.list` | file names, one per line, that follow the stick both ways as above. Without it `maxfps.txt` and `autostart.off` are not copied at all | (stays on the stick) |
+
+The install menu's **Config** also sets Auto-open, `drive.txt`, `offdelay.txt` and `apnnav.on`, on the CIC and on the
+stick ([install menu](../com/instmenu/README.md)). `name.txt`, `drive.txt`, `maxfps.txt`, `offdelay.txt` and
+`buttons.txt` are read at each Connect. A value the code does not take (outside its range, or a name with other
+characters) counts as no file on the CIC; the installer copies it anyway. `dark.txt` ([Dark mode](#dark-mode)) is set on
+the CIC only; the installer never touches it.
 
 ## CIC messages over CarPlay
 

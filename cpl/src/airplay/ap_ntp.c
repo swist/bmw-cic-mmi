@@ -27,6 +27,10 @@
 #define STEP_THRESHOLD_SEC 0.128
 #define NTP_UNIX_OFFSET 2208988800ull
 #define TWO32 4294967296.0
+/* offset_ns stays between 0 and OFFSET_MAX_NS (about 2155 in NTP time), so adding the monotonic clock, or taking a
+ * screen frame's time (at most 2^32 s) away, never overflows. */
+#define OFFSET_MAX_NS (INT64_MAX - ((int64_t)1 << 60))
+#define NTP_ERA_NS (4294967296LL * 1000000000LL)
 
 struct ap_ntp {
     int fd;
@@ -186,7 +190,15 @@ static void apply_offset(struct ap_ntp *ntp, double offset_sec)
     bool step = !ntp->synced || fabs(offset_sec) > STEP_THRESHOLD_SEC;
     if (!step)
         offset_sec *= SLEW_GAIN;
-    ntp->offset_ns += (int64_t)llround(offset_sec * 1e9);
+    double next = (double)ntp->offset_ns + offset_sec * 1e9;
+    int64_t step_ns = (int64_t)llround(offset_sec * 1e9);
+    /* Our timestamps carry 32 bits of seconds, so an NTP era (2^32 s) more or less changes none of them. A step
+     * measured from them is under 2^31 s, so this keeps offset_ns in range. */
+    if (next > (double)OFFSET_MAX_NS)
+        step_ns -= NTP_ERA_NS;
+    else if (next < 0.0)
+        step_ns += NTP_ERA_NS;
+    ntp->offset_ns += step_ns;
     if (step) {
         for (int i = 0; i < DELAY_WINDOW; i++)
             ntp->delays[i] = INFINITY;

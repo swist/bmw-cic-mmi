@@ -24,6 +24,8 @@ int open(const char*, int, ...);
 int write(int, const void*, unsigned int);
 int close(int);
 int read(int, void*, unsigned int);
+long lseek(int, long, int);
+int getpid(void);
 int fsync(int);
 int unlink(const char*);
 int rename(const char*, const char*);
@@ -244,6 +246,7 @@ static int g_hmi_tid = -1;
  * English texts; tr_append() swaps them for the page only. The status line is made of parts joined by " | ", each
  * looked up on its own. */
 static volatile int g_lang = CPL_LANG_EN;
+static volatile int g_svs_cic_lang = 0;  /* PR3-SVS: raw CIC mmi.language (10 = Traditional Chinese) */
 static unsigned long g_ui_mtx[16];
 static volatile int g_ui_mtx_ready = 0;
 /* The newest status line in English, whoever sent it (this library or CPPlugin.so through cicplay_hmi_status), so a
@@ -2015,6 +2018,274 @@ static const char* volatile g_voice_note = "";
 static int voice_lib() { return g_cp_voice_wanted && g_cp_voice_conn; }
 static int voice_session() { return g_cp_polling && g_cp_busy && g_cp_busy(); }
 static int voice_in_flight() { return g_v.st == V_REQ || g_v.st == V_REL || g_v.st == V_MEDIA; }
+/* PR3-SVS: verified V8R Traditional Chinese (mmi.language == 10) SVS en_US (3)
+ * wake-up on B1203-490-1143A (E89 China) so CIC's own 0x31 brings up 0x2e
+ * automatically. All other PR3 audio, nav (apnnav/0x58), and voice paths remain
+ * completely untouched. Setter runs only on the deferred HMI executor. */
+static int prompt_in_flight();
+static int svs_asn_mode() {
+#ifdef CPL_HMI_HOST_TEST
+    return 0;
+#else
+    return g_svs_cic_lang == 10 && g_iba_profile &&
+           str_eq(g_iba_profile->name, "B1203-490-1143A (E89 China)");
+#endif
+}
+enum { SVS_RETRY_MS = 1000, SVS_CONFIRM_MS = 5000, SVS_MAX_ATTEMPTS = 3, SVS_RESTORE_MS = 20000 };
+struct SvsSnapshot {
+    unsigned int sam, csvs, cur, target, mmi, pxy;
+};
+struct SvsState {
+    volatile int scope;
+    int ready, pending, attempts, locked, probe_result;
+    long sent_at, retry_at, downlink_since;
+    int downlink_waiting, downlink_fallback;
+    SvsSnapshot last;
+    int have_last;
+    /* Ownership starts at an accepted wake request, not merely seeing en_US.
+     * Never restore an already enabled SVS or a different speech object. */
+    SvsSnapshot original;
+    int owned, closing, restore_pending, restore_attempts;
+    long closing_at, restore_at, restore_retry_at;
+};
+static SvsState g_svs;
+static void svs_reset() { g_svs = SvsState(); }
+static int svs_wake_ready() {
+    return g_svs.scope && !g_svs.closing && g_svs.ready && svs_asn_mode() && voice_session() &&
+           !g_bye && !g_iba_suspended && g_in_auto_tick;
+}
+/* Bound waiting from the first 0x31 demand so downlink is never deadlocked if
+ * SVS probe/confirmation is unavailable. */
+static int svs_wait_downlink(long now) {
+    if (!svs_asn_mode()) return 0;
+    if (svs_wake_ready()) return 0;
+    if (g_svs.locked || g_svs.downlink_fallback) return 0;
+    if (!g_svs.downlink_waiting) {
+        g_svs.downlink_waiting = 1; g_svs.downlink_since = now;
+        clog("PR3-SVS: 0x31 waits for SVS en_US confirmation");
+    }
+    if ((unsigned long)(now - g_svs.downlink_since) < (unsigned long)SVS_CONFIRM_MS) return 1;
+    g_svs.downlink_fallback = 1;
+    clog("PR3-SVS: SVS wait limit reached, proceeding with 0x31");
+    return 0;
+}
+static int svs_wake_needs_tick() {
+    return g_svs.scope || (svs_asn_mode() && voice_session() && !g_bye);
+}
+#ifndef CPL_HMI_HOST_TEST
+static int svs_read(int fd, unsigned long addr, void* buf, unsigned n) {
+    if (addr < 0x1000UL || addr > 0x7fffffffUL - n || !n) return 0;
+    if (lseek(fd, (long)addr, 0) != (long)addr) return 0;
+    return read(fd, buf, n) == (int)n;
+}
+static int svs_probe(SvsSnapshot& snap) {
+    if (!g_iba_profile) return -1;
+    if (!str_eq(g_iba_profile->name, "B1203-490-1143A (E89 China)")) return -2;
+    static const unsigned char kSetSig[16] = {
+        0x86, 0x2f, 0x96, 0x2f, 0xc6, 0x2f, 0xe6, 0x2f,
+        0xcb, 0xff, 0x22, 0x4f, 0x20, 0xc7, 0x20, 0xdc
+    };
+    static void* self = 0;
+    static unsigned long pinst = 0, vt = 0;
+    if (!self) self = dlopen(0, 2);
+    if (!self) return -3;
+    if (!pinst) pinst = (unsigned long)dlsym(self, "_ZN17CSpeechAppManager9pInstanceE");
+    if (!vt) vt = (unsigned long)dlsym(self, "_ZTVN11CPxyISpeech12CSVSLanguageE");
+    if (!pinst || !vt || vt > 0x7ffffff7UL || (pinst & 3) || (vt & 3)) return -3;
+    char path[48]; unsigned n = put_str(path, 0, "/proc/");
+    n = put_int(path, n, getpid());
+    n = put_str(path, n, "/as"); path[n] = 0;
+    int fd = open(path, 0);
+    if (fd < 0) return -4;
+    unsigned char sig[16];
+    unsigned int sam = 0, sam_check = 0, fields[8], csvs[32], proxy_check = 0;
+    int result = -5;
+    do {
+        if (!svs_read(fd, 0x08be1fc0UL, sig, sizeof(sig))) break;
+        unsigned i;
+        for (i = 0; i < sizeof(sig); ++i) if (sig[i] != kSetSig[i]) break;
+        if (i != sizeof(sig)) { result = -6; break; }
+        if (!svs_read(fd, pinst, &sam, sizeof(sam))) break;
+        if (!sam) { result = -7; break; }
+        if ((sam & 3u) || sam > 0x7fffffbbUL ||
+            !svs_read(fd, (unsigned long)sam + 0x24, fields, sizeof(fields))) break;
+        unsigned long proxy = fields[0];
+        if (!proxy) { result = -7; break; }
+        if ((proxy & 3u) || proxy > 0x7ffff0ffUL) break;
+        unsigned long lang = proxy + 0x0e1cUL;
+        if (!svs_read(fd, lang, csvs, sizeof(csvs))) break;
+        if (csvs[0] != vt + 8UL) { result = -8; break; }
+        if (!svs_read(fd, pinst, &sam_check, sizeof(sam_check)) ||
+            !svs_read(fd, (unsigned long)sam + 0x24, &proxy_check, sizeof(proxy_check)) ||
+            sam_check != sam || proxy_check != proxy) break;
+        snap.sam = sam; snap.csvs = (unsigned int)lang;
+        snap.cur = fields[(0x38 - 0x24) / 4]; snap.target = fields[(0x3c - 0x24) / 4];
+        snap.mmi = fields[(0x40 - 0x24) / 4]; snap.pxy = csvs[0x7c / 4];
+        result = 1;
+    } while (0);
+    close(fd);
+    return result;
+}
+static int svs_set(const SvsSnapshot& snap, unsigned int lang) {
+    typedef int (*SetSVSLangFn)(void*, unsigned int);
+    return ((SetSVSLangFn)0x08be1fc0UL)((void*)(unsigned long)snap.csvs, lang);
+}
+#endif
+/* A change of UI language or replacement of the speech object invalidates
+ * ownership. Do not send a stale setter call to the new object. */
+#ifndef CPL_HMI_HOST_TEST
+static int svs_same_owner(const SvsSnapshot& snap) {
+    return snap.sam == g_svs.original.sam && snap.csvs == g_svs.original.csvs &&
+           snap.mmi == g_svs.original.mmi;
+}
+static int svs_audio_idle() {
+    static const unsigned short ids[] = { CONN_MIC, CONN_VOICE, 0x58, 0x40, 0x45, 0x90, 0x93 };
+    return g_iba.ready && !g_iba_suspended && g_v.st == V_IDLE &&
+           !g_iba.pending() && !prompt_in_flight() && !g_iba.stopping &&
+           (g_auto_player.phase == AUTO_IDLE || g_auto_player.phase == AUTO_PLAYING) &&
+           hsct_has(ids, sizeof ids / sizeof ids[0], 0) == 0;
+}
+static void svs_restore_tick(long now, int session) {
+    if (!g_svs.owned) { svs_reset(); return; }
+    if (!g_svs.closing) {
+        g_svs.closing = 1; g_svs.closing_at = now; g_svs.ready = 0;
+        clog("PR3-SVS: session ended, waiting to restore original SVS language");
+    }
+    /* Quick reconnect: cancel a restore that has not been accepted. An accepted
+     * restore is observed first, but no further restore is sent during a session. */
+    if (session && !g_svs.restore_pending) {
+        g_svs.closing = 0; g_svs.restore_attempts = 0;
+        clog("PR3-SVS: reconnected, retaining SVS ownership");
+        return;
+    }
+    if ((unsigned long)(now - g_svs.closing_at) >= (unsigned long)SVS_RESTORE_MS) {
+        clog("PR3-SVS: restore deadline expired (not confirmed)");
+        if (session) {
+            g_svs.closing = g_svs.restore_pending = g_svs.restore_attempts = 0;
+        } else svs_reset();
+        return;
+    }
+    if (!g_iba.ready || g_iba_suspended) return;
+    SvsSnapshot snap;
+    if (svs_probe(snap) != 1) return;
+    if (!svs_same_owner(snap)) {
+        clog("PR3-SVS: restore skipped, speech object/UI language changed");
+        svs_reset(); return;
+    }
+    if (snap.cur == g_svs.original.cur && snap.pxy == g_svs.original.pxy) {
+        /* A wake may have been accepted shortly before disconnect; give its
+         * delayed status notification time to arrive before declaring restored. */
+        if (g_svs.pending && (unsigned long)(now - g_svs.sent_at) < (unsigned long)SVS_CONFIRM_MS) return;
+        clog("PR3-SVS: original SVS language CONFIRMED in both status fields");
+        svs_reset(); return;
+    }
+    if ((snap.cur != 3u && snap.cur != g_svs.original.cur) ||
+        (snap.pxy != 3u && snap.pxy != g_svs.original.pxy)) {
+        clog("PR3-SVS: restore skipped, different SVS language selected");
+        svs_reset(); return;
+    }
+    if (g_svs.restore_pending) {
+        if ((unsigned long)(now - g_svs.restore_at) < (unsigned long)SVS_CONFIRM_MS) return;
+        g_svs.restore_pending = 0;
+        clog("PR3-SVS: restore confirmation timeout");
+        if (session) return;
+    }
+    if (session || snap.cur != 3u || snap.pxy != 3u || !svs_audio_idle()) return;
+    if (g_svs.restore_attempts >= SVS_MAX_ATTEMPTS) {
+        clog("PR3-SVS: restore attempts exhausted (not confirmed)");
+        svs_reset(); return;
+    }
+    if (g_svs.restore_attempts && (long)(now - g_svs.restore_retry_at) < 0) return;
+    ++g_svs.restore_attempts;
+    g_svs.restore_retry_at = now + SVS_RETRY_MS;
+    clog_val("PR3-SVS: restore original language", (int)g_svs.original.cur);
+    int rc = svs_set(snap, g_svs.original.cur);
+    clog_val("PR3-SVS: restore setter rc", rc);
+    if (rc == 1) { g_svs.restore_pending = 1; g_svs.restore_at = now; }
+    else if (rc != 0) {
+        clog("PR3-SVS: restore setter rejected (not confirmed)");
+        svs_reset();
+    }
+}
+#endif
+static void svs_wake_tick(long now) {
+#ifdef CPL_HMI_HOST_TEST
+    (void)now;
+#else
+    if (!g_in_auto_tick || pthread_self() != g_iba_tid) return;
+    if (!svs_asn_mode()) {
+        if (g_svs.scope) {
+            clog("PR3-SVS: scope ended, UI language/profile changed; no restore");
+            svs_reset();
+        }
+        return;
+    }
+    int session = voice_session();
+    if (!session || g_svs.closing) {
+        if (g_svs.scope) svs_restore_tick(now, session);
+        return;
+    }
+    if (g_bye) return; /* wait for actual session end, not merely Disconnect press */
+    g_svs.scope = 1;
+    int was_ready = g_svs.ready;
+    g_svs.ready = 0;
+    if (g_iba_suspended || !g_iba.ready) return;
+    SvsSnapshot snap;
+    int result = svs_probe(snap);
+    if (result != g_svs.probe_result) {
+        clog_val("PR3-SVS: probe result", result);
+        g_svs.probe_result = result;
+    }
+    if (result == 1) {
+        if (snap.mmi != 10u || (g_svs.owned && !svs_same_owner(snap))) {
+            if (g_svs.locked && !g_svs.owned) return;
+            clog("PR3-SVS: speech object/UI language changed; no stale restore");
+            svs_reset(); g_svs.scope = 1; g_svs.locked = 1;
+            return;
+        }
+        if (!g_svs.have_last || snap.sam != g_svs.last.sam || snap.csvs != g_svs.last.csvs ||
+            snap.cur != g_svs.last.cur || snap.pxy != g_svs.last.pxy ||
+            snap.target != g_svs.last.target || snap.mmi != g_svs.last.mmi) {
+            clog_val("PR3-SVS: probed OK, sam_lang", (int)snap.cur);
+            clog_val("PR3-SVS: proxy_lang", (int)snap.pxy);
+            clog_val("PR3-SVS: target_lang", (int)snap.target);
+            clog_val("PR3-SVS: mmi_lang", (int)snap.mmi);
+        }
+        g_svs.last = snap; g_svs.have_last = 1;
+        if (snap.cur == 3u && snap.pxy == 3u) {
+            g_svs.ready = 1; g_svs.pending = 0;
+            g_svs.downlink_waiting = g_svs.downlink_fallback = 0;
+            if (!was_ready) clog("PR3-SVS: CONFIRMED en_US (3) in both status fields");
+            return;
+        }
+    }
+    if (was_ready) clog("PR3-SVS: confirmation lost");
+    if (g_svs.pending) {
+        if ((unsigned long)(now - g_svs.sent_at) >= (unsigned long)SVS_CONFIRM_MS) {
+            g_svs.pending = 0; g_svs.locked = 1;
+            clog("PR3-SVS: confirmation timeout");
+        }
+        return;
+    }
+    if (result != 1 || g_svs.locked || g_svs.attempts >= SVS_MAX_ATTEMPTS) return;
+    if (snap.cur != 0u || snap.pxy != 0u) return;
+    if (g_svs.attempts && (long)(now - g_svs.retry_at) < 0) return;
+    if (!svs_audio_idle()) return;
+    ++g_svs.attempts;
+    g_svs.retry_at = now + SVS_RETRY_MS;
+    clog_val("PR3-SVS: wake attempt", g_svs.attempts);
+    int rc = svs_set(snap, 3u);
+    clog_val("PR3-SVS: CSVSLanguage::set(3) rc", rc);
+    if (rc == 1) {
+        if (!g_svs.owned) { g_svs.original = snap; g_svs.owned = 1; }
+        g_svs.pending = 1; g_svs.sent_at = now;
+    }
+    else if (rc != 0 || g_svs.attempts >= SVS_MAX_ATTEMPTS) {
+        g_svs.locked = 1;
+        clog("PR3-SVS: rejected/exhausted");
+    }
+#endif
+}
 /* 0x80 is ours per the player's state (requested, granted, not released). */
 static int media_held() { return g_iba.ready && g_iba.result[CPL_OP_AUDIO] == 1 && !g_iba.sent[CPL_OP_RELEASE]; }
 static int voice_media_displaced() { return g_v.media_displaced; }
@@ -2114,7 +2385,7 @@ static int voice_ptt_wanted(long now) {
 /* The executor worker has to keep ticking for the voice code. */
 static int voice_needs_tick() {
     if (!voice_lib()) return 0;
-    if (g_v.st != V_IDLE || g_v.begin_wait) return 1;
+    if (g_v.st != V_IDLE || g_v.begin_wait || svs_wake_needs_tick()) return 1;
     if (voice_session() && (g_cp_voice_wanted() || voice_ptt_wanted(mono_ms()))) return 1;
     return g_v.media_displaced && g_auto_player.phase == AUTO_PLAYING && g_v.media_tries < CPL_MEDIA_TRIES;
 }
@@ -2150,6 +2421,7 @@ static void voice_tick(void* app, long now) {
     if (!wanted) { g_v.tries = 0; g_v.retry_at = 0; if (g_v.media_tries < CPL_MEDIA_TRIES) g_voice_note = ""; }
     if (wanted && !g_v.begin_wait && (phase == AUTO_IDLE || phase == AUTO_PLAYING) &&
         g_v.tries < CPL_VOICE_TRIES && (long)(now - g_v.retry_at) >= 0) {
+        if (svs_wait_downlink(now)) return;
         if (!voice_issue(V_REQ, CONN_VOICE, now)) voice_refused(now);
         return;
     }
@@ -2786,6 +3058,7 @@ static void auto_tick(void* app) {
         media_unanswered(now);
         g_auto_player.tick(b, now);
         ent_renew_tick(now);
+        svs_wake_tick(now);
         voice_tick(app, now);
         prompt_tick(app, now);
         bg_tick(app, b, now);
@@ -3359,7 +3632,7 @@ static void* cp_poll_thread(void*) {
     if (live_req || close_left()) { clog("CarPlay ended -> stop display"); auto_request(4); }
     /* 0x31 still held (voice with the picture hidden): the worker releases it once it
        sees the session gone; wake it in case it is idle. */
-    if ((g_v.st != V_IDLE || g_p.st != P_IDLE) && !auto_busy_control()) hmi_post(JOB_VOICE);
+    if ((g_v.st != V_IDLE || g_p.st != P_IDLE || g_svs.scope) && !auto_busy_control()) hmi_post(JOB_VOICE);
     keys_restore();
     dsp_release();
     ao_done(g_session_shown, g_bye);
@@ -7063,6 +7336,7 @@ extern "C" const cpl_hmi_ops* cicplay_hmi_bind(const cpl_hmi_host* host) {
 
 /* The CIC's mmi.language number. On a change the settings page and the newest status line go out again. */
 extern "C" void cicplay_hmi_lang(int cic_lang) {
+    g_svs_cic_lang = cic_lang;
     int lang = cpl_lang_from_cic(cic_lang);
     if (lang == g_lang) return;
     g_lang = lang;

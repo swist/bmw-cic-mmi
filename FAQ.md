@@ -33,8 +33,11 @@ How to tell which one you have:
 - **Screen:** CIC HIGH has a wide 8.8" or 10.2" screen. Business has a smaller 6.5" one.
 - **Installer:** `CICINFO.TXT` on the stick names the project, e.g. `CicHighEceUsaRoot` on CIC HIGH.
 
-Support depends on the **HmiMain build**, not the car model or the head unit's part number. The installer writes the
-build to `CICINFO.TXT` on the stick. Compare it with the list in
+Support depends on the **HmiMain build**, not the car model or the head unit's part number. The install menu names it
+in `INSTMENU.TXT` on the stick (`build: HmiMain CIC_L6_..._Release B....-...-.... Build N ...`), on a supported build
+followed by `build: CarPlay's HmiMain profile ...`. On any other build it offers only Extract FS0, or copies FS0 to the
+stick by itself after a 10 s countdown if it cannot read the iDrive knob. If the log says `build name not found`,
+`cpl/tools/extract_fs0.py` prints the build from that copy. Compare it with the list in
 [`cpl/README.md`](cpl/README.md#supported-hmimain-builds).
 
 ### Which iPhones work?
@@ -44,8 +47,8 @@ Wired CarPlay needs **iOS 16 or later**.
 ### What coding does the car need?
 
 `REMOTE_HMI = aktiv` and `SVS = aktiv`, see [`README.md`](README.md#required-cic-coding). Without `REMOTE_HMI` the
-plugin installs but never appears under CD/Multimedia. Cars that came without BMW Apps may also need `A4A`,
-`A4A_REMOTE_APPS`, `TERMINAL_UI` and `CONNECTED_DRIVE` set active.
+plugin installs but never appears under CD/Multimedia, and the install menu says "Coding: REMOTE_HMI not aktiv". Cars
+that came without BMW Apps may also need `A4A`, `A4A_REMOTE_APPS`, `TERMINAL_UI` and `CONNECTED_DRIVE` set active.
 
 ### Which USB port do I use?
 
@@ -63,8 +66,10 @@ your VIN and other private data. Search the open issues first, because your buil
 
 ### Why does the stick do nothing?
 
-No reboot, no `CICINFO.TXT`? Check the port, then that the stick is FAT32 and the zip's contents are at its root,
-not in a folder. Plug it in once the CIC has fully started.
+No menu on the screen and no `INSTALL.TXT` on the stick afterwards? Check the port, then that the stick is FAT32 and the
+zip's contents are at its root, not in a folder. The stick also has to be partitioned as MBR: the CIC runs none of its
+scripts from a GPT stick, which Windows may create. It doesn't need to be under 8 GB: 64 GB sticks work too. Plug it in
+once the CIC has fully started.
 
 ### How do I update to a new release?
 
@@ -107,7 +112,8 @@ Yes, one after the other without a reboot. See [`cpl/README.md`](cpl/README.md#a
 
 ### What do I put in an issue?
 
-- Car, year, HmiMain build and DSP image (from `CICINFO.TXT`), and the release you installed.
+- Car, year, HmiMain build (from `INSTMENU.TXT`), DSP image (the `IMAGE` line in `CPLINSTALL.TXT`), and the release
+  you installed.
 - Phone model and OS version, wired or wireless, and which adapter.
 - With `logs.on` in `CPLSET/`: `CICINFO.TXT`, `CPLINSTALL.TXT` and the `CPLOGS/` folder from the stick.
 

@@ -60,9 +60,16 @@ cpl_switches() {
             continue
             ;;
         esac
+        # A switches.list saved with Windows line ends leaves a CR at the end of each name: a last character no
+        # switch name ends in is cut.
+        N=${N%[!A-Za-z0-9._-]}
+        [ -n "$N" ] || continue
         if [ -f "$USB/CPLSET/$N" ]; then
-            inst "$USB/CPLSET/$N" "$CDIR/$N" 644 || echo "SWITCH_FAILED $N"
-            echo "SWITCH_SET $N"
+            if inst "$USB/CPLSET/$N" "$CDIR/$N" 644; then
+                echo "SWITCH_SET $N"
+            else
+                echo "SWITCH_FAILED $N"
+            fi
         elif [ "$N" = nosvs.on ] && [ "$AUTO_NOSVS" = 1 ]; then
             continue
         elif [ -f "$CDIR/$N" ]; then
