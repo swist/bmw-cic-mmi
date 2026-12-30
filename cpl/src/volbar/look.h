@@ -120,10 +120,11 @@ static void look_frame(enum look k, u32 back)  /* all but what moves */
     }
 }
 
-static void look_paint(enum look k, int v, int low, int top, int kind) /* v low..top; 0 = the crossed loudspeaker */
+/* v of top is filled, so a low end above 0 is not empty: it is heard. 0 = the crossed loudspeaker */
+static void look_paint(enum look k, int v, int top, int kind)
 {
     static int framed = -1, icon_was, kind_was;
-    int x, y, w, at = v < low ? 0 : v > top ? top - low : v - low, all = top - low;
+    int x, y, w, at = v > top ? top : v, all = top;
     int waves = !v ? 0 : 1 + (at * 3 > all) + (at * 3 > all * 2);
     u32 back = k == LOOK_IDRIVE ? 0x141312u : k == LOOK_DARK ? 0x2c2c2eu : 0xfafafcu;
     u32 ink = k == LOOK_IDRIVE ? 0xccb484u : k == LOOK_DARK ? 0xffffffu : 0x1c1c1eu;

@@ -275,7 +275,7 @@ static void show(void)                         /* S->level */
         shown = 0; let_go();
     }
     if (mine < 0 && claim() != 0) return;
-    look_paint((enum look)k, S->level, S->low, S->top, S->icon);
+    look_paint((enum look)k, S->level, S->top, S->icon);
     draw();
     if (shown && k == was_look) return;        /* only another level: the layer shows what is drawn, look_after() the rest */
     rc = place((enum look)k);

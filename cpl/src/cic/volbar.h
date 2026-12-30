@@ -17,7 +17,7 @@ struct volbar_shared {
     volatile unsigned magic;
     sem_t sem;                      /* posted when something below has changed */
     volatile unsigned shows;        /* how often the bar was to be shown: another number, show it */
-    volatile int level, low, top;   /* what it shows, 0 = muted or no volume, and the scale's ends */
+    volatile int level, top;        /* what it shows, 0 = muted or no volume, and what full is */
     volatile int ends[VOLBAR_KINDS][2];        /* each scale's low and top, as learned */
     volatile int nav;               /* the prompts' volume, counted from the knob and the steering wheel */
     volatile unsigned learned;      /* how often these have changed: another number, the bar's process saves them */

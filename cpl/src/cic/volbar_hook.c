@@ -106,7 +106,6 @@ static int icon_now(void)
 static void show_as(int level, int kind, int icon)
 {
     S->level = level;
-    S->low = S->ends[kind][0];
     S->top = S->ends[kind][1];
     S->icon = icon;
     S->dark = cpl_hmi_dark();
