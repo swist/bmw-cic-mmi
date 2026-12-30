@@ -50,9 +50,17 @@ PLUG=/mnt/EFS_RO/Hmi/data/ro/Plugins
 V=/tmp/cpl_dspload
 VER=
 [ -f "$USB/VERSION" ] && read VER <"$USB/VERSION"
-echo "CarPlay installer ${VER:-(no VERSION on the stick)}" >"$LOG" || exit 80
+# VERSION is that of the stick, so of the build in CPL. Another build is named by its folder, and any build by the first
+# line of its BUILD.TXT (without the CR of a file saved on Windows), as the menu lists it.
+HEAD=${VER:-(no VERSION on the stick)}
+[ "$FOLDER" = CPL ] || HEAD="(another build than the stick's $HEAD: see BUILD_FOLDER)"
+NAME=
+[ -f "$PAY/BUILD.TXT" ] && read -r NAME <"$PAY/BUILD.TXT"
+CR=$(print '\r')
+NAME=${NAME%"$CR"}
+echo "CarPlay installer $HEAD" >"$LOG" || exit 80
 exec >>"$LOG" 2>&1
-echo "BUILD_FOLDER $FOLDER"
+print -r -- "BUILD_FOLDER $FOLDER${NAME:+ ($NAME)}"
 flush() {
     /bin/sync 2>/dev/null
     sync 2>/dev/null

@@ -24,7 +24,8 @@ B1107 or later build is recommended. A coding text stays as it is.
 `CPL-<something>` that is complete (what the build put in `CPL/`, decoder files included). It lists them, `CPL` first, and
 marks the one that is on the CIC, compared byte for byte. A press installs that build with its own installer; nothing on
 the stick is renamed or changed, and **Update CarPlay** goes on installing `CPL`. A folder is listed by its name, or by the
-first line of a `BUILD.TXT` in it (up to 35 characters). `CPLSET` is one for all builds. An incomplete folder is not
+first line of a `BUILD.TXT` in it (up to 35 characters). `CPLINSTALL.TXT` names both in its
+`BUILD_FOLDER` line. `CPLSET` is one for all builds. An incomplete folder is not
 offered; `INSTALL.TXT` says why (`BUILD_NOT_OFFERED`). Up to eight builds are shown.
 
 A plugin already on the CIC (its `.so` in the flash's `Plugins/` folder; files left on the hard disk alone do not count)
