@@ -450,7 +450,10 @@ static volatile int g_session_shown = 0;  /* a DSP picture was on screen in this
 static volatile int g_bye = 0;            /* Disconnect pressed since the last Connect */
 /* Background audio (MENU keeps the sound). See "background audio" below. */
 static int g_cam = 0;                         /* camera guard: a camera / PDC view has the screen, nothing of ours is shown */
-static volatile int g_disp_hidden = 0;    /* HMI thread: picture hidden, route, 0x80 and cicaalive kept */
+static volatile int g_disp_hidden = 0;    /* picture hidden, route, 0x80 and cicaalive kept; set on the HMI thread, cleared
+                                             there or by libcicplay's flip thread, which shows it again itself (l1_auto) */
+static volatile int g_back_early = 0;     /* it did, or a late hide was left out: for the poll thread */
+static int g_l1_armed = 0;                /* HMI thread: libcicplay was told to show the next picture itself, and not disarmed since */
 static volatile int g_disp_closed = 0;    /* HMI thread -> poll thread: the player ended (any reason) */
 /* The user left CarPlay for another audio source: the stock RADIO key on the CarPlay page, or another source picked
  * while the picture was hidden. For CPL_SRC_AWAY_MS after it, page 410 shown again or a focus gain is HmiMain's own
@@ -746,6 +749,10 @@ static void visible_event(int vis) {
     if (g_live_disp) {
         if (!vis && (hidden_now || page_left("page 410 hidden"))) { leave_mark(0); g_leave_gone_ms = mono_ms(); g_live_user = 0; g_focus_left = 1; screen_visible_sync(); clog("page 410 hidden -> leave CarPlay display"); }
         if (!back_now) return;   /* no other event follows: after RADIO its application is set again below, else CarPlay is back */
+    } else if (hidden_now && g_disp_hidden && g_live_user) {
+        /* left again before the picture was back: a show still queued would open page 410 over the next page */
+        g_live_user = 0; g_focus_left = 1; screen_visible_sync(); clog("page 410 hidden before the picture was back -> it stays hidden");
+        return;
     }
     if (vis && g_focus_left && g_cp_polling) {
         if (src_away()) { clog("page 410 visible right after another audio source took over -> not a return, CarPlay stays off"); src_page_back(); return; }
@@ -1491,6 +1498,7 @@ static void l1_release(const char* why) {
     if (!g_cp_l1_release) return;
     if (g_rgb_shown) clog(why);
     g_cp_l1_release(why);
+    g_l1_armed = 0;
     /* libcicplay had shown the first picture and no job of ours ran since: its list is taken back by the caller as our
        own would be. After the release, which disarms it: it cannot come up any more. */
     if (g_cp_l1_auto_end && g_cp_l1_auto_end() && !g_menu_hidden) {
@@ -1633,13 +1641,25 @@ static int leave_hold() {
     g_leave_pic = 0;   /* a no is final for this leave */
     return 0;
 }
+/* The picture is hidden, and the user is back: CarPlay wanted (not after RADIO: src_away) and its page in front, or not
+ * known to be gone. The job that shows it again waited 10 s in HmiMain's executor while the CIC started, the phone's
+ * picture there after 24 ms. Memory only, any thread. */
+static int hidden_back() { return g_live_user && !g_focus_left && g_page_vis != 0 && g_cp_polling; }
 /* libcicplay's flip thread (cicplay_l1_arm), its L1 mutex held: no call into libcicplay, no log, only memory read. May
  * our picture be on screen now: what rgb_tick and rgb_show check, without L1's own state (libcicplay's). Asked at the
  * first picture and from then on every 20 ms: a no gives the screen back at once, however late our next job comes.
  * After Disconnect (g_bye, until the next Connect) always no: libcicplay shows its own picture again when this says yes,
  * so a session the user ended would otherwise stay on screen until a stalled job of ours runs. */
 static int l1_auto(int ev) {
-    if (ev == CPL_L1AUTO_SHOWN) { g_session_shown = 1; return 1; }
+    if (ev == CPL_L1AUTO_SHOWN) {
+        g_session_shown = 1;
+        if (g_disp_hidden) {   /* disp_show's part that needs no HMI thread; the next job finds it as after a first picture */
+            g_live_disp_ms = mono_ms(); g_live_disp = 1; g_disp_hidden = 0; g_back_early = 1;
+            /* gone again in this very moment: visible_event has set g_page_vis, but may have seen no display yet */
+            if (g_page_vis == 0) { g_focus_left = 1; g_live_user = 0; }
+        }
+        return 1;
+    }
     if (ev == CPL_L1AUTO_NO_VIEW) return left_no_view();
     if (g_bye) return 0;
     if (g_cam_b && cam_view_mem()) {
@@ -1647,7 +1667,7 @@ static int l1_auto(int ev) {
         g_leave_pic = 0;
         return 0;
     }
-    if (!g_iba_layer || g_disp_hidden || *(volatile unsigned long*)iba_a(0x091fda28UL) != 0) { g_leave_pic = 0; return 0; }
+    if (!g_iba_layer || (g_disp_hidden && !hidden_back()) || *(volatile unsigned long*)iba_a(0x091fda28UL) != 0) { g_leave_pic = 0; return 0; }
     if (leave_hold()) return 1;
     return !(user_left() || (g_cam_b && (g_cam || (g_cam_left && !g_live_user))));
 }
@@ -1687,6 +1707,17 @@ static void l1_lost(const char* why) {
 }
 /* HMI list and menu alpha back (the route itself goes on). */
 static void rgb_hide() { menu_restore(); g_rgb_shown = 0; }
+/* HMI thread: libcicplay shows the next picture l1_auto allows itself, without a job of ours: the first one, or the one
+ * after a return to a hidden picture. Its own show puts up {29}, or with popups.on our {0x100}, the HMI over the picture:
+ * told before the arm. Without cicplay_l1_keep_list it would be {29}: then our job shows the picture. */
+static void l1_arm_show(const char* what) {
+    int pop = popups_on();
+    g_l1_armed = 1;   /* asked once, whatever the answer */
+    g_auto_cid = pop ? 256 : CPL_L1_CID_NONE;
+    if (g_cp_l1_keep_list) g_cp_l1_keep_list(pop ? 256 : 0);
+    if (g_cp_l1_arm && pop && !g_cp_l1_keep_list) clog("L1: popups.on: our next job shows the picture (libcicplay's own show not armed)");
+    else if (g_cp_l1_arm) clog_val(what, g_cp_l1_arm(&l1_auto));
+}
 /* Show step (HMI thread). 0 ok, else why not (status text). */
 static const char* rgb_begin() {
     g_rgb_shown = 0; g_rgb_seen = 0; g_rgb_last = -9; g_rgb_begin_ms = mono_ms();
@@ -1698,13 +1729,7 @@ static const char* rgb_begin() {
     clog_val("RGB: cicplay_rgb_start rc (0 ok; cicplay.log has the steps)", rc);
     if (rc != 0) return CPL_MSG_PIC_SETUP_FAILED;
     g_rgb_active = 1; g_rgb_pending = 0;   /* shown at the first DSP picture */
-    /* libcicplay's own show puts up {29}, or with popups.on our {0x100}, the HMI over the picture: told before the arm.
-       Without cicplay_l1_keep_list it would be {29}: then our job shows the picture. */
-    int pop = popups_on();
-    g_auto_cid = pop ? 256 : CPL_L1_CID_NONE;
-    if (g_cp_l1_keep_list) g_cp_l1_keep_list(pop ? 256 : 0);
-    if (g_cp_l1_arm && pop && !g_cp_l1_keep_list) clog("L1: popups.on: our next job shows the first picture (libcicplay's own show not armed)");
-    else if (g_cp_l1_arm) clog_val("L1: libcicplay shows the first picture itself (0 armed, -1 our next job does)", g_cp_l1_arm(&l1_auto));
+    l1_arm_show("L1: libcicplay shows the first picture itself (0 armed, -1 our next job does)");
     return 0;
 }
 /* 0, or why the display has to stop (status text). */
@@ -3057,7 +3082,12 @@ static void auto_tick(void* app) {
         if (command == 6 || (command == 1 && (phase == AUTO_STARTING || phase == AUTO_PLAYING))) {}
         else if (command == 5) {
             g_show_pending = 0;
-            if (phase == AUTO_PLAYING && bg_keep_ok() && (g_disp_hidden || disp_hide())) {}
+            /* This job can be seconds late: the user is back on CarPlay's page already, with the picture still up. */
+            if (phase == AUTO_PLAYING && !g_disp_hidden && g_live_disp && hidden_back() && g_page_vis > 0) {
+                g_back_early = 1;
+                clog("leave: the user is back already -> picture not hidden");
+            }
+            else if (phase == AUTO_PLAYING && bg_keep_ok() && (g_disp_hidden || disp_hide())) {}
             else if (phase == AUTO_STARTING || phase == AUTO_PLAYING) {
                 clog(bg_keep_ok() ? "leave: picture could not be hidden -> stop display" : "leave: no audio source of our own -> stop display");
                 g_v.begin_wait = 0; g_auto_player.stop(b, now);
@@ -3107,6 +3137,9 @@ static void auto_tick(void* app) {
         const char* why = rgb_tick();
         if (why) { clog("RGB: display stopped, no picture:"); clog(why); g_auto_player.fail(b, why, mono_ms()); }
     }
+    /* Hidden: armed again for the user's return, also after a view, whose end had taken the screen back (cam_tick). */
+    if (g_disp_hidden && !g_l1_armed && g_rgb_active && g_auto_player.phase == AUTO_PLAYING && !g_cam && !session_over())
+        l1_arm_show("L1: hidden; libcicplay shows the picture itself when the user is back (0 armed, -1 our job does)");
     page_watch(app, mono_ms());
     /* A show of this tick found the session over (rgb_show, disp_show): nothing shown, the display stops. */
     if (g_over_stop) {
@@ -3628,6 +3661,10 @@ static void* cp_poll_thread(void*) {
         snap(g_cp_status(), st, sizeof st);
         status_show(app, str_eq(st, CPL_MSG_STATE_RUNNING) && picture_awaited() ? CPL_MSG_CONNECT_AUTO : st);
         int want = g_live_user;
+        if (g_back_early) {   /* no show to ask for; a hide again, should the user have left once more */
+            g_back_early = 0; hidden_req = 0;
+            clog("user back -> the picture is up already, without a job of ours");
+        }
         /* The player ended by itself while the user was away (another source picked,
            the sink taken, an error): nothing is requested any more. */
         if (g_disp_closed) {
@@ -3720,7 +3757,11 @@ static int do_connect(void* app, int automatic) {
         if (g_auto_player.phase == AUTO_BLOCKED && close_retry(app)) return 0;
         /* As AAPlugin: also ask for the display here, in case the poll thread's request
            was dropped while the previous close was still running. */
-        if (!g_live_disp && g_aux && g_cp_video && g_cp_video()) auto_request(1);   /* not before auxsrc's result */
+        if (!g_live_disp && g_aux && g_cp_video && g_cp_video()) {   /* not before auxsrc's result */
+            auto_request(1);
+            /* Hidden: its page now, not when that job runs; the picture comes with it (hidden_back). */
+            if (g_disp_hidden && !g_cam) { clog("Connect with the picture hidden -> open the page"); cam_event(app, EVENT_OPEN_CP); }
+        }
         /* Left less than a second ago: the poll thread has not seen it, so nothing hides the picture or shows it again. */
         else if (g_live_disp && !g_cam) { clog("back before the picture was hidden -> open the page"); cam_event(app, EVENT_OPEN_CP); }
         return 0;
@@ -3755,7 +3796,7 @@ static int do_connect(void* app, int automatic) {
     tui_keys_release("new connect");
     src_away_clear();
     g_screen_vis = -1;
-    g_live_user = 1; g_focus_left = 0; g_session_shown = 0;
+    g_live_user = 1; g_focus_left = 0; g_session_shown = 0; g_back_early = 0;
     screen_visible_sync();
     g_prep_own = ahead;
     g_cp_polling = 1;

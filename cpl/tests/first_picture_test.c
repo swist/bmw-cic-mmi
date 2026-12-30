@@ -82,6 +82,47 @@ static void first_picture(int keep)
     assert(l1_auto_end() == 1);
 }
 
+/* The picture hidden by the plugin (l1_handback, l1_auto_end), armed again, the user back: ours without a job. */
+static void hidden_return(int keep)
+{
+    int cid = keep ? keep : CPL_L1_CID_NONE, hmi[2] = {256, 28}, n;
+    route(keep);
+    may = 1; no_view = 0;
+    l1_flip(0, 0);
+    assert(l1_auto_end() == 2 && l1_take() == 0);
+    if (keep) l1_auto_end();
+    l1_handback("hidden"); l1_auto_end();
+    assert(l1_state() == L1ST_READY);
+    l1_keep_list(keep);
+    may = 0;
+    assert(l1_arm(ask) == 0);
+    n = shows; shown_told = 0;
+    l1_flip(1, 0); L1S.auto_ms = 0; l1_timer();                   /* hidden: nothing, whatever still comes */
+    assert(shows == n && l1_state() == L1ST_READY);
+    l1_show_hook(hmi, 1, 0);                                      /* HmiMain's lists go through untouched */
+    assert(is(1, 256, 0));
+    n = shows;
+    l1_flip(2, 0);                                                /* the only picture, before CarPlay's page is in front */
+    may = 1;
+    L1S.auto_ms = 0; l1_timer();
+    assert(is(1, cid, 0) && shows == n + 1 && shown_told == 1 && l1_state() == L1ST_TAKEN);
+    L1S.auto_ms = 0; l1_timer();
+    assert(shows == n + 1 && shown_told == 1);
+    may = 0; no_view = 1; L1S.auto_ms = 0; l1_timer();            /* left again before any job */
+    assert(is(1, 256, 0) && l1_state() == L1ST_GIVEN);
+    l1_handback("hidden"); assert(l1_auto_end() == 1);
+
+    l1_keep_list(keep);                                           /* a camera view while hidden: not over it */
+    may = 0; l1_arm(ask);
+    l1_show_hook(hmi, 2, 0);
+    may = 1; n = shows;
+    L1S.auto_ms = 0; l1_timer();
+    assert(shows == n && l1_state() == L1ST_BLOCKED);
+    l1_show_hook(hmi, 1, 0);                                      /* over */
+    L1S.last28_ms = -100000; L1S.auto_ms = 0; l1_timer();
+    assert(is(1, cid, 0) && l1_state() == L1ST_TAKEN);
+}
+
 static void session(void)
 {
     static uint32_t mb[4096];
@@ -127,6 +168,8 @@ int main(void)
     session();
     first_picture(0);
     first_picture(256);
+    hidden_return(0);
+    hidden_return(256);
     puts("first_picture_test: ok");
     return 0;
 }

@@ -145,7 +145,9 @@ void l1_handback(const char *why);
  *    L1ST_GIVEN until the plugin has put HmiMain's own alpha and list back (l1_handback, then l1_auto_end). Until then,
  *    and at a camera's list, HmiMain's lists get the menu (256) that its alpha 0 keeps out of them. Until then too, ours
  *    comes back as above once fn(CPL_L1AUTO_MAY) has said 1 for again_ms (the user back while the job still waits).
- *  - l1_handback or a stop disarm it.
+ *  - A picture fn did not allow when it came is shown as soon as fn says 1 (asked every auto_ms), without another one.
+ *  - l1_handback or a stop disarm it. The plugin arms it again once it has hidden the picture and the route goes on: the
+ *    user back on CarPlay's page then has the picture without a job, too.
  * fn runs with the mutex held: it must not call into this file. If the list or the connection fails, the plugin's job
  * shows the picture as without l1_arm. 0 armed. */
 typedef int (*l1_auto_fn)(int ev);

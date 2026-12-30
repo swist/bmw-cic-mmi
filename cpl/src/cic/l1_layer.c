@@ -1540,6 +1540,17 @@ static void auto_again_locked(long long now)
     }
 }
 
+/* Armed, and the picture in front was not allowed when it came: allowed later, it is shown without another one. The
+ * phone sends one picture of a screen that does not change, and after a return it can come before CarPlay's page is in
+ * front. */
+static void auto_wait_locked(long long now)
+{
+    L1S.auto_ms = now;
+    unblock_locked(now);
+    if (L1S.mode_on)
+        auto_show_locked();              /* a take that fails leaves it to the plugin's job, as auto_again_locked's */
+}
+
 static void auto_watch(long long now)
 {
     pthread_mutex_lock(&g_l1m);
@@ -1549,6 +1560,8 @@ static void auto_watch(long long now)
             auto_back_locked("the plugin's checks say no: camera, video or page", 1);
     } else if (L1S.autost == AUTO_BACK && L1S.again) {
         auto_again_locked(now);
+    } else if (L1S.autost == AUTO_ARMED && !L1S.nopic) {
+        auto_wait_locked(now);
     }
     pthread_mutex_unlock(&g_l1m);
 }
@@ -1719,7 +1732,8 @@ int l1_flip(int idx, uint32_t ycc)
 void l1_timer(void)
 {
     long long now = l1_now_ms();
-    if ((L1S.autost == AUTO_SHOWN || L1S.autost == AUTO_HELD || (L1S.autost == AUTO_BACK && L1S.again)) &&
+    if ((L1S.autost == AUTO_SHOWN || L1S.autost == AUTO_HELD || (L1S.autost == AUTO_BACK && L1S.again) ||
+         (L1S.autost == AUTO_ARMED && !L1S.nopic)) &&
         now - L1S.auto_ms >= (long long)g_l1t.auto_ms)
         auto_watch(now);
     if (!L1S.asserting || now - L1S.last_assert_ms < (long long)g_l1t.timer_ms)
