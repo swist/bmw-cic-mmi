@@ -451,6 +451,7 @@ static volatile int g_bye = 0;            /* Disconnect pressed since the last C
 /* Background audio (MENU keeps the sound). See "background audio" below. */
 static int g_cam = 0;                         /* camera guard: a camera / PDC view has the screen, nothing of ours is shown */
 static volatile int g_disp_hidden = 0;    /* HMI thread: picture hidden, route, 0x80 and cicaalive kept */
+static volatile int g_hide_skipped = 0;   /* HMI thread -> poll thread: the user was back before the hide it asked for ran */
 static volatile int g_disp_closed = 0;    /* HMI thread -> poll thread: the player ended (any reason) */
 /* The user left CarPlay for another audio source: the stock RADIO key on the CarPlay page, or another source picked
  * while the picture was hidden. For CPL_SRC_AWAY_MS after it, page 410 shown again or a focus gain is HmiMain's own
@@ -688,17 +689,30 @@ static int page_left(const char* what) {
 }
 static int split_page_stays();
 static void split_focus(int gained);
+/* Page 410 has the focus again although it was never hidden: the user is back before the page of their leave has gone (it
+ * stays in front for about a second), with our picture still up (leave_hold). No visible event comes then, and taken as
+ * no return the picture was hidden under the open page, until a key. Only after a focus loss of that leave: HmiMain
+ * repeats "gained". RADIO's own return of the page is none (src_away). */
+static int focus_back_early(int gained) {
+    static int s_lost;
+    if (gained == 0) s_lost = 1;
+    if (gained <= 0) return 0;
+    int lost = s_lost; s_lost = 0;
+    return lost && g_live_disp && !g_live_user && g_focus_left && g_page_vis > 0 && g_cp_polling && !src_away();
+}
 static void focus_event(int gained, int has_val) {
     if (g_logs && has_val) clog_val("focus event, gained", gained);
     if (has_val && gained > 0) page_seen();
     if (gained > 0) g_stay_app = -1;
     if (has_val) split_focus(gained);
+    int early = has_val && focus_back_early(gained);
     if (cam_page_event(gained, 0)) return;
     tilt_release("focus event");   /* the key-up may go to another page */
     tui_keys_release("focus event");
     /* Parameter 4 (bool): 1 gained, 0 lost. Only the Map path uses it outside a view (not B1009). B1107's HmiMain
        withholds focus events around camera views and repeats "gained" afterwards: gained while shown is not a loss,
        lost while hidden is not a return. Without it: any event while shown is a loss. */
+    if (early) { g_focus_left = 0; g_live_user = 1; screen_visible_sync(); clog("focus back before page 410 was hidden -> stay in CarPlay display"); return; }
     if (has_val && (g_live_disp ? gained != 0 : gained == 0)) return;
     /* MENU / leaving our page while CarPlay is shown -> back to the car UI (session keeps running). */
     if (g_live_disp) {
@@ -2596,7 +2610,10 @@ static int disp_show(void* app, long now) {
     if (g_rgb_active && g_rgb_last == CPL_RGBST_SHOWING) rgb_show();
     src_away_clear();
     clog("display ON again (from background audio)");
-    cam_event(app, EVENT_OPEN_CP);
+    /* In front already (the user came back to the page itself): opened again, HmiMain closes it first, which looks like
+       leaving, and the screen is empty meanwhile. */
+    if (g_page_vis > 0) clog("page 410 is in front already, not opened again");
+    else cam_event(app, EVENT_OPEN_CP);
     return 1;
 }
 struct NativeBackend {
@@ -3049,6 +3066,12 @@ static void auto_tick(void* app) {
         /* 5 = user left (hide, else stop), 6 = user back (show): background audio */
         if ((command == 1 || command == 6) && g_disp_hidden) g_show_pending = 1;
         if (command == 6 || (command == 1 && (phase == AUTO_STARTING || phase == AUTO_PLAYING))) {}
+        /* Back before this ran: hidden now, the page would be empty until the poll thread's next second shows it again. */
+        else if (command == 5 && g_live_user && (phase == AUTO_STARTING || phase == AUTO_PLAYING)) {
+            clog("user back before the hide ran -> the picture stays");
+            if (g_disp_hidden) g_show_pending = 1;
+            g_hide_skipped = 1;
+        }
         else if (command == 5) {
             g_show_pending = 0;
             if (phase == AUTO_PLAYING && bg_keep_ok() && (g_disp_hidden || disp_hide())) {}
@@ -3569,7 +3592,11 @@ static void keys_restore();
 /* The poll thread's second. While the display start waits only for the phone's video or for auxsrc, it ends as soon as both
  * are there. */
 static void poll_wait(int starting) {
-    if (!starting && !leave_hold()) { sleep(1); return; }
+    if (!starting && !leave_hold()) {
+        if (g_live_user) { sleep(1); return; }
+        for (int i = 0; i < 10 && !g_live_user; ++i) { struct timespec t = {0, 100000000}; nanosleep(&t, 0); }   /* back: shown at once */
+        return;
+    }
     if (!starting) {                             /* the picture goes right after the page (leave_hold) */
         for (int i = 0; i < 20 && leave_hold(); ++i) { struct timespec t = {0, 50000000}; nanosleep(&t, 0); }
         return;
@@ -3609,6 +3636,7 @@ static void* cp_poll_thread(void*) {
         aux_ensure();
         status_show(app, snap(g_cp_status(), st, sizeof st));
         int want = g_live_user;
+        if (g_hide_skipped) { g_hide_skipped = 0; hidden_req = 0; }
         /* The player ended by itself while the user was away (another source picked,
            the sink taken, an error): nothing is requested any more. */
         if (g_disp_closed) {
