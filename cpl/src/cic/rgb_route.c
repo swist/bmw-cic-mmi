@@ -973,7 +973,10 @@ static void configure(void)
     struct cpr_config c;
     unsigned gen;
     int i, slot[RGB_NBUF];
-    uint32_t session = cpr_session(&gen), seq = mb[CPR_D_DONE_SEQ];
+    uint32_t session, seq;
+    cpr_session_ahead();                 /* no stream yet: its session id already, not a second configuration then */
+    session = cpr_session(&gen);
+    seq = mb[CPR_D_DONE_SEQ];
     /* The DSP's done_seq for this session: 0 after a new session id (it resets), else what its
      * block shows (it keeps counting across cfg_seq changes). */
     uint32_t ack = mb[CPR_D_MAGIC] == CPR_DSP_MAGIC && session && mb[CPR_D_SESSION] == session ? seq : 0;
@@ -1342,7 +1345,7 @@ int cicplay_l1_take(void)
     return rc;
 }
 
-/* Right after cicplay_rgb_start: the flip thread shows {CPL_L1_CID_NONE} and takes L1 itself at the first picture fn
+/* Right after cicplay_rgb_start: the flip thread shows {CPL_L1_CID_NONE} (or cicplay_l1_keep_list's cid) and takes L1 itself at the first picture fn
  * allows, and gives the screen back as soon as fn says no, also after cicplay_l1_take (l1_layer.h l1_arm). 0 armed. */
 int cicplay_l1_arm(int (*fn)(int ev))
 {
@@ -1385,7 +1388,7 @@ void cicplay_rgb_screen_wait(int waiting, int back)
  * disables gf 6 in layermanager). */
 unsigned long cicplay_l1_hmi_shows(void) { return l1_hmi_shows(); }
 
-/* Before cicplay_l1_take: the plugin's list with its menu layer over L1 stays while L1 is ours (cid; 0 off, as after
+/* Before cicplay_l1_arm or cicplay_l1_take: the plugin's list with its menu layer over L1 stays while L1 is ours (cid; 0 off, as after
  * cicplay_l1_release): HmiMain's lists without cid 28 are not shown then (l1_layer.h l1_keep_list). */
 void cicplay_l1_keep_list(int cid) { l1_keep_list(cid); }
 

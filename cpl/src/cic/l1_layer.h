@@ -190,10 +190,11 @@ int l1_quad_pending(void);
  * answered with ours after l1_take). The
  * plugin re-shows its list only when this count changes, since blindly re-showing blanks L1 each time. */
 unsigned long l1_hmi_shows(void);
-/* Plugin, before l1_take: its list over L1 is kept (cid of its menu layer; 0 off, as after l1_handback). While L1 is
+/* Plugin, before l1_arm or l1_take: its list over L1 is kept (cid of its menu layer; 0 off, as after l1_handback). While L1 is
  * ours, HmiMain's lists on display 0 without cid 28 are then not shown at all: each one garbled the picture for a frame
  * or two until the re-assert (seen in the car with the menu layer over L1), and the plugin's own list is the one HmiMain's
- * would be replaced with anyway. Not counted by l1_hmi_shows. */
+ * would be replaced with anyway. Not counted by l1_hmi_shows. The flip thread's own show (l1_arm) uses this cid's list
+ * instead of {CPL_L1_CID_NONE}. */
 void l1_keep_list(int cid);
 /* Flip thread: picture in surface idx (0..L1_NSURF-1) is the new front (re-assert with it while taken), its ycc
  * word (with CPR_YCC_W, the picture's width: L1's window, written in the same update as the surface). 0: done, and

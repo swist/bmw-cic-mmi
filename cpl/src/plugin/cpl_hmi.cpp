@@ -1207,6 +1207,7 @@ static long g_menu_last = 0;
 static unsigned long g_menu_hmi_seen = 0;   /* cicplay_l1_hmi_shows() at our last show */
 static int g_hmi_alpha = 0;                 /* the menu layer's alpha over CarPlay: 255 with popups.on, else 0 */
 static int popups_on();
+static int g_auto_cid = CPL_L1_CID_NONE;     /* the list of libcicplay's own show (rgb_begin) */
 static int menu_list_cid() { return g_hmi_alpha ? 256 : CPL_L1_CID_NONE; }
 static int text_ptr(unsigned long v) { return v >= 0x08000000UL && v < 0x09000000UL; }
 static LmgrShow lmgr_show_fn() {
@@ -1464,9 +1465,10 @@ static int menu_hide() {
     }
     LmgrShow f = lmgr_show_fn();
     if (g_cp_l1_hmi_shows) g_menu_hmi_seen = g_cp_l1_hmi_shows();
-    /* libcicplay has shown this list already and HmiMain none since: not again, each list blanks L1 for a moment
-       (its list is {29}: with popups.on ours is {0x100}, and libcicplay's own show is not armed then) */
-    if (!g_hmi_alpha && g_cp_l1_auto_end && g_cp_l1_auto_end() == 2) { clog("show list {29}: libcicplay's is up"); g_menu_last = mono_ms(); return 0; }
+    /* libcicplay has shown this list already and HmiMain none since: not again, each list blanks L1 for a moment */
+    if (g_cp_l1_auto_end && g_cp_l1_auto_end() == 2 && g_auto_cid == menu_list_cid()) {
+        clog_val("show list: libcicplay's is up, cid", g_auto_cid); g_menu_last = mono_ms(); return 0;
+    }
     int cids[1] = {menu_list_cid()}, rc = f ? f(cids, 1, 0) : -1;
     if (f) clog_val(g_hmi_alpha ? "show list {0x100} (the HMI over L1): rc" : "show list {29} (nothing of display 0 but L1): rc", rc);
     else clog("show list: lmgrShowDisplayables not found");
@@ -1663,7 +1665,7 @@ static int rgb_show() {
     if (g_cp_l1_keep_list) g_cp_l1_keep_list(g_hmi_alpha ? 256 : 0);
     int rc = g_cp_l1_take();
     clog_val("L1: take (0 taken: capture unbound, picture on L1; 1 later by libcicplay; -1 failed -> display stops)", rc);
-    /* the take hands libcicplay's checks on if an earlier session (without popups.on) armed them; they would put {29} back */
+    /* popups.on: libcicplay's checks end with our take; the HMI is over the picture, and our jobs do the rest */
     if (g_hmi_alpha && g_cp_l1_auto_end) g_cp_l1_auto_end();
     return 1;   /* a failed take: libcicplay's route FAILED at its next poll (capture bound), rgb_tick stops the display */
 }
@@ -1696,8 +1698,12 @@ static const char* rgb_begin() {
     clog_val("RGB: cicplay_rgb_start rc (0 ok; cicplay.log has the steps)", rc);
     if (rc != 0) return CPL_MSG_PIC_SETUP_FAILED;
     g_rgb_active = 1; g_rgb_pending = 0;   /* shown at the first DSP picture */
-    /* libcicplay's own show puts up {29}, without the HMI: with popups.on our job shows the picture, with {0x100} */
-    if (g_cp_l1_arm && popups_on()) clog("L1: popups.on: our next job shows the first picture (libcicplay's own show not armed)");
+    /* libcicplay's own show puts up {29}, or with popups.on our {0x100}, the HMI over the picture: told before the arm.
+       Without cicplay_l1_keep_list it would be {29}: then our job shows the picture. */
+    int pop = popups_on();
+    g_auto_cid = pop ? 256 : CPL_L1_CID_NONE;
+    if (g_cp_l1_keep_list) g_cp_l1_keep_list(pop ? 256 : 0);
+    if (g_cp_l1_arm && pop && !g_cp_l1_keep_list) clog("L1: popups.on: our next job shows the first picture (libcicplay's own show not armed)");
     else if (g_cp_l1_arm) clog_val("L1: libcicplay shows the first picture itself (0 armed, -1 our next job does)", g_cp_l1_arm(&l1_auto));
     return 0;
 }
@@ -3582,6 +3588,16 @@ static void poll_wait(int starting) {
         if (g_aux) return;
     }
 }
+/* The user waits for this session's first picture, and nothing has gone wrong so far (then the reason is on the page). */
+static int picture_awaited() {
+    if (g_session_shown || !g_live_user) return 0;
+    pthread_mutex_lock(g_auto_mtx);
+    int ok = !g_auto_text[0] || str_eq(g_auto_text, CPL_MSG_PLAYER_STARTED) || str_eq(g_auto_text, CPL_MSG_PLAYER_STOPPED) ||
+             str_eq(g_auto_text, CPL_MSG_PLAYER_PREPARING) || str_eq(g_auto_text, CPL_MSG_PLAYER_AUDIO) ||
+             str_eq(g_auto_text, CPL_MSG_PLAYER_PICTURE) || str_eq(g_auto_text, CPL_MSG_PLAYER_WAIT);
+    pthread_mutex_unlock(g_auto_mtx);
+    return ok;
+}
 static void* cp_poll_thread(void*) {
     void* app = g_app;
     char st[96];
@@ -3607,7 +3623,10 @@ static void* cp_poll_thread(void*) {
         poll_wait(g_live_user && !live_req && !(g_cp_video() && g_aux));
         pair_poll();
         aux_ensure();
-        status_show(app, snap(g_cp_status(), st, sizeof st));
+        /* The session runs, but no picture has been on the screen yet: the page says so and not that CarPlay is there.
+           The display start can wait many seconds for HmiMain's thread while the CIC starts. */
+        snap(g_cp_status(), st, sizeof st);
+        status_show(app, str_eq(st, CPL_MSG_STATE_RUNNING) && picture_awaited() ? CPL_MSG_CONNECT_AUTO : st);
         int want = g_live_user;
         /* The player ended by itself while the user was away (another source picked,
            the sink taken, an error): nothing is requested any more. */

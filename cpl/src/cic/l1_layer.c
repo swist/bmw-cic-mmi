@@ -1440,12 +1440,14 @@ static void auto_gone_locked(void)
     again_arm_locked();
 }
 
-/* Our list {CPL_L1_CID_NONE} over the flip thread's own connection, then L1: the plugin's show step. 0 up; 1 the list
+/* The list our picture is shown with: the plugin's menu layer over L1 (l1_keep_list), else nothing of display 0. */
+static int auto_cid(void) { return L1S.keep_cid ? L1S.keep_cid : CPL_L1_CID_NONE; }
+
+/* Our list (auto_cid) over the flip thread's own connection, then L1: the plugin's show step. 0 up; 1 the list
  * refused (nothing changed); -1 the take failed (given back, not tried again by the flip thread). */
 static int auto_up_locked(const char *why)
 {
-    static int cid = CPL_L1_CID_NONE;
-    int rc = L1S.real_show(&cid, 1, 0);
+    int cid = auto_cid(), rc = L1S.real_show(&cid, 1, 0);
     if (rc != 0) {
         LOGW(TAG, "l1.auto.show: list {%d} from the flip thread (%s): rc %d: the plugin's job shows the picture", cid,
              why, rc);
@@ -1486,8 +1488,7 @@ static int auto_show_locked(void)
  * take auto_watch does that within auto_ms, as before). */
 static void auto_answer_locked(void)
 {
-    static int cid = CPL_L1_CID_NONE;
-    int rc, held = L1S.autost == AUTO_HELD;
+    int cid = auto_cid(), rc, held = L1S.autost == AUTO_HELD;
     L1S.auto_ms = l1_now_ms();
     if (!L1S.auto_fn(CPL_L1AUTO_MAY)) {
         if (!held)

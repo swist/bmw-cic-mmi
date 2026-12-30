@@ -156,6 +156,10 @@ void cpr_set_tvofree(int on);
 /* video_open (a new /cpl_live stream): a new session id (never 0, never the last one),
  * written to the host block's session word. Returns it, or 0 when the route is off. */
 uint32_t cpr_session_begin(void);
+/* rgb_route.c, before it configures: with no stream open, the id the next one will have. That stream's
+ * cpr_session_begin takes it as it is, so the route need not be configured a second time, which only a job on the HMI
+ * thread does (up to 7 s later while the CIC starts, and no picture until then). Nothing while a stream is open. */
+void cpr_session_ahead(void);
 /* The current session id (0 = none) and a counter that changes with every new session. */
 uint32_t cpr_session(unsigned *gen);
 

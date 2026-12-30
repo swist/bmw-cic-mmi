@@ -36,6 +36,7 @@ static int g_alloc_tried, g_bar_tried, g_stream_on;
 static volatile int g_tvofree;            /* cpr_set_tvofree */
 static uint32_t g_session, g_last_session;
 static unsigned g_session_gen;
+static int g_session_ahead;              /* g_session was made by cpr_session_ahead and no stream has taken it yet */
 /* Host block's sent word of g_session (cpr_frame_sent): counting once the session's first
  * SEI record is in the ring (g_sent_on); arrival time of record n at g_arrival[n % N]. */
 static uint32_t g_sent;                  /* records put; the host block's word is g_sent - g_drop */
@@ -323,7 +324,7 @@ static void clock_control(uint32_t s)
     g_clock_on = 1;
 }
 
-uint32_t cpr_session_begin(void)
+static uint32_t session_begin(int ahead)
 {
     struct timespec t;
     uint32_t s, flags;
@@ -333,10 +334,25 @@ uint32_t cpr_session_begin(void)
             g_mb[CPC_H_ENABLE] = 0;
         g_clock_on = 0;
         g_session = 0;
+        g_session_ahead = 0;
         g_sent = g_drop = g_drop_lo = 0;
         g_sent_on = 0;
         pthread_mutex_unlock(&g_lock);
         return 0;
+    }
+    if (ahead && (g_clock_on || g_session_ahead)) {   /* a stream is open, or the id is there already */
+        s = g_session;
+        pthread_mutex_unlock(&g_lock);
+        return s;
+    }
+    if (!ahead && g_session_ahead) {     /* the stream the id was made for: the host block has it already */
+        g_session_ahead = 0;
+        s = g_session;
+        clock_control(s);
+        pthread_mutex_unlock(&g_lock);
+        LOGI(TAG, "stream session 0x%08X taken by the stream, the route is configured for it already; DSP clock block "
+                  "control on, period %u ms", (unsigned)s, (unsigned)CPC_PERIOD_MS);
+        return s;
     }
     clock_gettime(CLOCK_MONOTONIC, &t);
     s = (uint32_t)t.tv_nsec ^ ((uint32_t)t.tv_sec << 20) ^ ((uint32_t)getpid() << 8);
@@ -367,15 +383,24 @@ uint32_t cpr_session_begin(void)
     g_mb[CPR_H_SENT] = 0;
     g_mb[CPR_H_FLAGS] = flags = g_tvofree ? CPR_HF_TVOFREE : 0;
     g_mb[CPR_H_SESSION] = s;
-    clock_control(s);
+    g_session_ahead = ahead;
+    if (!ahead)
+        clock_control(s);
     pthread_mutex_unlock(&g_lock);
-    LOGI(TAG, "stream session 0x%08X (mailbox bus 0x%08X); DSP clock block control on, period %u ms",
-         (unsigned)s, (unsigned)g_phys, (unsigned)CPC_PERIOD_MS);
+    if (ahead)
+        LOGI(TAG, "stream session 0x%08X (mailbox bus 0x%08X) made ahead of the stream", (unsigned)s, (unsigned)g_phys);
+    else
+        LOGI(TAG, "stream session 0x%08X (mailbox bus 0x%08X); DSP clock block control on, period %u ms",
+             (unsigned)s, (unsigned)g_phys, (unsigned)CPC_PERIOD_MS);
     if (flags)
         LOGI(TAG, "tvofree: host flags 0x%x: the DSP withholds pictures from tvo while it has enough (its avc: vw lines)",
              (unsigned)flags);
     return s;
 }
+
+uint32_t cpr_session_begin(void) { return session_begin(0); }
+
+void cpr_session_ahead(void) { session_begin(1); }
 
 int cpr_clock_offer(uint32_t *phys, uint32_t *session)
 {
