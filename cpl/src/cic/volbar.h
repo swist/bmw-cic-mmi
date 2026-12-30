@@ -19,7 +19,9 @@ struct volbar_shared {
     volatile unsigned shows;        /* how often the bar was to be shown: another number, show it */
     volatile int level, top;        /* what it shows, 0 = muted or no volume, and what full is */
     volatile int ends[VOLBAR_KINDS][2];        /* each scale's low and top, as learned */
-    volatile int nav;               /* the prompts' volume, counted from the knob and the steering wheel */
+    volatile int nav;               /* the prompts' volume, counted from the knob and the steering wheel, */
+    volatile int start;             /* where it starts: percent of the way from low to top, learned from a call */
+    volatile int call;              /* the volume the first call since HmiMain's start began with, 0: not known */
     volatile unsigned learned;      /* how often these have changed: another number, the bar's process saves them */
     volatile int icon;
     volatile int dark;              /* CarPlay is dark ("Dark mode") */

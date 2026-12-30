@@ -95,6 +95,7 @@ static uintptr_t word(uintptr_t a) { return *(volatile uintptr_t *)a; }
 
 /* The scales until their ends in this car are learned: music, voice. As in the two cars seen. */
 static const int k_low[VOLBAR_NAV] = {0, 9}, k_top[VOLBAR_NAV] = {60, 48};
+#define START 54                    /* percent: a call began at 30 of 9..48 */
 static int may_be_top(int kind, int v) { return v * 3 >= k_top[kind] * 2; }
 
 static int g_nav;                   /* a prompt plays */
@@ -138,12 +139,18 @@ static int turned_on(uintptr_t self, int changed)
 }
 
 static int g_volume = -1, g_muted = -1;        /* -1 not known yet: the first is what it was, not a change */
-/* The prompts' ends are told by nobody: voice's are taken for them. */
+static int g_nav_turned;            /* the prompts' volume was turned since HmiMain's start: no longer where it starts */
+/* The prompts' ends and where they start are told by nobody: voice's are taken for them. */
 static void nav_as_voice(struct volbar_shared *s)
 {
-    int *e = (int *)s->ends[VOLBAR_NAV];
+    int *e = (int *)s->ends[VOLBAR_NAV], all;
     e[0] = s->ends[VOLBAR_VOICE][0];
     e[1] = s->ends[VOLBAR_VOICE][1];
+    all = e[1] - e[0];
+    if (s->call)
+        s->start = ((s->call - e[0]) * 100 + all / 2) / all;
+    if (!g_nav_turned)
+        s->nav = e[0] + (s->start * all + 50) / 100;
     s->nav = s->nav < e[0] ? e[0] : s->nav > e[1] ? e[1] : s->nav;
 }
 
@@ -152,6 +159,23 @@ static void learn(int end, int v)
     if (S->ends[g_kind][end] == v)
         return;
     S->ends[g_kind][end] = v;
+    nav_as_voice(S);
+    ++S->learned;
+}
+
+/* The car starts with a volume of its own for calls and tells it only once it is turned: then the steps so far are taken off.
+ * Only the first time: later calls begin where the last one was left. */
+static int g_steps;                 /* in this call, up less down */
+static void call_began(int v)
+{
+    static int done;
+    if (done || g_kind != VOLBAR_VOICE || !g_steps)
+        return;
+    done = 1;
+    v -= g_steps;
+    if (v <= S->ends[VOLBAR_VOICE][0] || v >= S->ends[VOLBAR_VOICE][1])
+        return;
+    S->call = v;
     nav_as_voice(S);
     ++S->learned;
 }
@@ -165,6 +189,7 @@ static void volume_in(uintptr_t self, int v)
         last = -1;
     g_other = 0;
     g_volume = v;
+    call_began(v);
     if (again && v != S->ends[g_kind][0] && v != S->ends[g_kind][1]) {
         unsigned t = now_ms();      /* not an end we know: one, if it comes twice more in a row. Once can be the car alone */
         int end = v <= LOW_MAX ? 0 : 1, twice = v == last && t - last_ms < TWICE_MS;
@@ -195,14 +220,15 @@ static void knob_in(int k, uintptr_t self, int way, int clicks)
         return;
     from[k].one = self;
     from[k].ms = t;
-    if (!g_nav || (way != 1 && way != 2) || clicks < 1 || clicks > CLICKS_MAX)
+    if ((way != 1 && way != 2) || clicks < 1 || clicks > CLICKS_MAX)
         return;
-    v = S->nav + (way == 1 ? -clicks : clicks);
-    way = S->nav;
-    S->nav = v;
+    v = way == 1 ? -clicks : clicks;
+    g_steps += v;
+    if (!g_nav)
+        return;
+    S->nav += v;
+    g_nav_turned = 1;
     nav_as_voice(S);
-    if (S->nav != way)
-        ++S->learned;
     show_as(S->nav, VOLBAR_NAV, VOLBAR_ARROW);
 }
 
@@ -225,6 +251,7 @@ static void table_in(uintptr_t self)
     if (g_kind != kind) {
         g_kind = kind;
         g_other = 1;
+        g_steps = 0;
     }
     g_muted = muted;
     /* Mute is listed during a call and a prompt too, but they are heard all the same: no crossed loudspeaker then. */
@@ -484,7 +511,7 @@ static void load_ends(struct volbar_shared *s)
 {
     static const char *const source[VOLBAR_NAV] = {"\"music\"", "\"voice\""};
     char b[1024];
-    int fd = open(CPL_VOLBAR_JSON, O_RDONLY), n = fd < 0 ? 0 : (int)read(fd, b, sizeof b - 1), k, level;
+    int fd = open(CPL_VOLBAR_JSON, O_RDONLY), n = fd < 0 ? 0 : (int)read(fd, b, sizeof b - 1), k, start;
     if (fd >= 0)
         close(fd);
     b[n > 0 ? n : 0] = 0;
@@ -495,8 +522,8 @@ static void load_ends(struct volbar_shared *s)
         s->ends[k][0] = good ? low : k_low[k];
         s->ends[k][1] = good ? top : k_top[k];
     }
-    level = number(strstr(b, "\"navigation\""), "\"level\":");
-    s->nav = level >= 0 ? level : (s->ends[VOLBAR_VOICE][0] + s->ends[VOLBAR_VOICE][1]) / 2;
+    start = number(strstr(b, "\"navigation\""), "\"start\":");
+    s->start = start > 0 && start < 100 ? start : START;
     nav_as_voice(s);
 }
 

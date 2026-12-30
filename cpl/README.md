@@ -277,14 +277,16 @@ file `volbar.off` in `CPLSET/` on the stick before installing.
 
 A handset next to the bar means a call or Siri, an arrow a navigation prompt, the loudspeaker everything else. The car does
 not tell the prompts' volume, only the steps of the knob and of the steering wheel's volume buttons, so the bar counts those
-made while a prompt plays. That is an estimate until the volume has been turned as far as it goes during prompts once.
+made while a prompt plays. It starts, after each start of the CIC, where the car starts the calls' volume. That is an
+estimate until the volume has been turned as far as it goes during prompts once.
 
 How far the volume goes differs between cars, and between music and voice (Siri, calls). The bar starts with 0 to 60 and 9 to
 48, goes further when the volume does, and learns a scale's end when the knob is turned two more steps there. The top is a
 full bar; at the bottom of voice's scale a part stays filled (9 of 48), as it is still heard. The car does not tell
 navigation's ends, so voice's are taken for it: an assumption. They are kept in `/mnt/hbdebug/cpl/volbar.json`: `source`,
-`channel` (the audio connection; `other` is all but the two named), `max` and `min`, and navigation's `level`. To start over,
-delete that file and restart the CIC.
+`channel` (the audio connection; `other` is all but the two named), `max` and `min`, and navigation's `start`: where its
+volume starts, in percent of the way from `min` to `max`. That is 54 until the volume is turned in the first call after a
+start of the CIC, which tells it. To start over, delete that file and restart the CIC.
 
 `libcicplay.so` is told of each change by HmiMain; it is loaded at the CIC's start for this also with Auto-open off. The
 picture is drawn by a small program of its own, `volbar`, on a hardware layer nobody uses. Over CarPlay it is dark

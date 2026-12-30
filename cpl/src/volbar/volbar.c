@@ -79,7 +79,7 @@ static void say(const char *what, int v)
     line(b);
 }
 
-/* The scales' ends and the prompts' volume, for the next start. Here, because HmiMain's HMI thread writes no files. */
+/* The scales' ends and where the prompts' volume starts, for the next start. Here, because HmiMain's HMI thread writes no files. */
 static void save_ends(void)
 {
     static const char *const source[VOLBAR_KINDS][2] = {{"music", "other"}, {"voice", "0x31"}, {"navigation", "0x58"}};
@@ -88,14 +88,14 @@ static void save_ends(void)
     for (k = 0; k < VOLBAR_KINDS; ++k)
         n += snprintf(b + n, sizeof b - n, "  {\"source\": \"%s\", \"channel\": \"%s\", \"max\": %d, \"min\": %d%s", source[k][0],
                       source[k][1], S->ends[k][1], S->ends[k][0], k == VOLBAR_NAV ? "" : "},\n");
-    n += snprintf(b + n, sizeof b - n, ", \"level\": %d}\n", S->nav);
+    n += snprintf(b + n, sizeof b - n, ", \"start\": %d}\n", S->start);
     n += snprintf(b + n, sizeof b - n, "]}\n");
     if ((f = open(CPL_VOLBAR_JSON ".new", O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0) return;
     ok = write(f, b, n) == n && fsync(f) == 0;
     close(f);
     if (!ok || rename(CPL_VOLBAR_JSON ".new", CPL_VOLBAR_JSON) != 0) unlink(CPL_VOLBAR_JSON ".new");
-    snprintf(b, sizeof b, "scales (min-max): music %d-%d, voice %d-%d, navigation %d-%d at %d", S->ends[0][0], S->ends[0][1],
-             S->ends[1][0], S->ends[1][1], S->ends[2][0], S->ends[2][1], S->nav);
+    snprintf(b, sizeof b, "scales (min-max): music %d-%d, voice %d-%d, navigation %d-%d from %d%%, first call from %d", S->ends[0][0],
+             S->ends[0][1], S->ends[1][0], S->ends[1][1], S->ends[2][0], S->ends[2][1], S->start, S->call);
     line(b);
 }
 
