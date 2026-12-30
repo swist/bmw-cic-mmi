@@ -2763,6 +2763,8 @@ void cicplay_screen_visible(int visible)
     g_screen_visible = v;
     if (!v)
         g_video_need_idr = 1;
+    else
+        g_want_key_frame = 1;            /* a hide too short for the worker to see: every frame is dropped until an IDR, and nobody else asks for one */
     wake_worker();
 }
 
