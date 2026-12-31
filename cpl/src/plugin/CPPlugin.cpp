@@ -134,8 +134,9 @@ enum {
     MODEL_GAP = 386,         /* the blank line between the buttons and the status */
     MODEL_BTN_FIRST = 440,   /* 440..443: button labels, in CPL_W_BTN_* order */
     ACTION_SET_FIRST = 520, ACTION_SET_ROWS = 3,   /* 520..522: Settings and its rows (cicplay_hmi_settings 0..2) */
-    ACTION_SET_MORE = 525, ACTION_SET_PIC = 12,   /* 525 Dark mode, 526 CIC messages, 527 Wi-Fi codecs, 528..530 the codecs, 531 Radio: 3..9 */
-    ACTION_SET_SPEECH = 534,   /* Speech volume: 10, 535 Volume bar: 11 (532 and 533 are the Wi-Fi codecs page's event and hmiAction) */
+    ACTION_SET_MORE = 525, ACTION_SET_PIC = 12,   /* 525 Dark mode, 526 CIC messages, 531 Radio with CarPlay: 3, 4, 9 */
+    SET_FREE_FIRST = 5, SET_FREE_LAST = 8,   /* 527..530: no such actions (they were the Wi-Fi codecs page) */
+    ACTION_SET_SPEECH = 534,   /* Speech volume: 10, 535 Volume bar: 11 */
     /* 686 Picture and 687..689, the radio buttons of the page it opens: cicplay_hmi_settings 12..15; 16: that page is shown */
     ACTION_PIC_FIRST = 686, ACTION_SET_COUNT = 16, PAGE_PIC = 680, PAGE_PIC_FIRST = 681,
     PAGE_MAIN = 20, PAGE_MAIN_FIRST = 21,
@@ -960,7 +961,7 @@ static void sh_logs_toggle(void* obj) {
     }
     if (sh_hmi) sh_hmi->on_logs(obj, sh_logs);   /* redraws the settings list */
 }
-/* The Settings button and its rows (CPPlugin.xml 520..522, 525..531, 534, 535, 686..689): all of it in libcicplay (cicplay_hmi_settings),
+/* The Settings button and its rows (CPPlugin.xml 520..522, 525, 526, 531, 534, 535, 686..689): all of it in libcicplay (cicplay_hmi_settings),
  * loaded here as Connect does. Each action's handler object is its own byte of sh_set_obj, so one stub tells them apart. */
 static unsigned char sh_set_obj[ACTION_SET_COUNT];
 static bool onSetting(void* obj, const bmw::Parcel&) {
@@ -1295,6 +1296,7 @@ extern "C" void* cpl_create(bmw::IDispatcher& dispatcher, const char* name,
     sh_add(app, ACTION_CONNECT, &onConnect);
     sh_add(app, ACTION_DISCONNECT, &onDisconnect);
     for (int i = 0; i < ACTION_SET_COUNT; ++i) {
+        if (i >= SET_FREE_FIRST && i <= SET_FREE_LAST) continue;
         Handler h; h.object = &sh_set_obj[i]; h.stub = &onSetting;
         app->addHandler(i >= ACTION_SET_PIC ? ACTION_PIC_FIRST + i - ACTION_SET_PIC
                         : i >= ACTION_SET_PIC - 2 ? ACTION_SET_SPEECH + i - (ACTION_SET_PIC - 2)

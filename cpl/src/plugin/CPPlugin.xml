@@ -34,14 +34,9 @@
       <raAction id="522" />
       <raAction id="525" />
       <raAction id="526" />
-      <raAction id="527" />
-      <raAction id="528" />
-      <raAction id="529" />
-      <raAction id="530" />
       <raAction id="531" />
       <raAction id="534" />
       <raAction id="535" />
-      <hmiAction id="533" target="90" />
       <hmiAction id="523" target="600" />
       <raAction id="686" />
       <raAction id="687" />
@@ -71,10 +66,6 @@
       <raDataModel id="553" />
       <raDataModel id="554" />
       <raDataModel id="555" />
-      <raDataModel id="556" />
-      <raDataModel id="557" />
-      <raDataModel id="558" />
-      <raDataModel id="559" />
       <raDataModel id="571" />
       <raBoolModel id="560" value="FALSE" />
       <raBoolModel id="561" value="FALSE" />
@@ -83,10 +74,6 @@
       <raBoolModel id="564" value="FALSE" />
       <raBoolModel id="565" value="FALSE" />
       <raBoolModel id="566" value="FALSE" />
-      <raBoolModel id="567" value="FALSE" />
-      <raBoolModel id="568" value="FALSE" />
-      <raBoolModel id="569" value="FALSE" />
-      <raDataModel id="570" />
       <raBoolModel id="572" value="FALSE" />
       <raDataModel id="573" />
       <raDataModel id="574" />
@@ -141,7 +128,6 @@
           <checkbox id="606" action="526" model="566" textModel="555" />
           <button id="609" action="534" text="Speech volume" model="573" />
           <checkbox id="613" action="535" model="575" textModel="574" />
-          <button id="607" action="527" text="Wi-Fi codecs" model="556" />
           <button id="605" action="525" text="Dark mode" model="554" />
           <button id="612" action="686" text="Picture" model="692" />
           <label id="604" text="" model="553">
@@ -194,16 +180,6 @@
           <label id="35" text="" model="399" />
         </components>
       </hmiState>
-      <hmiState id="90" text="Wi-Fi codecs">
-        <components>
-          <checkbox id="91" action="528" model="567" textModel="557" />
-          <checkbox id="92" action="529" model="568" textModel="558" />
-          <checkbox id="93" action="530" model="569" textModel="559" />
-          <label id="94" text="" model="570">
-            <properties><property id="2" value="false" /></properties>
-          </label>
-        </components>
-      </hmiState>
       <hmiState id="680" text="Picture" textModel="697">
         <components>
           <radiobutton id="681" action="687" model="700" textModel="693" />
@@ -228,7 +204,6 @@
       <actionEvent id="664" action="663" />
       <actionEvent id="407" action="404" />
       <actionEvent id="524" action="523" />
-      <actionEvent id="532" action="533" />
       <actionEvent id="691" action="690" />
     </events>
   </pluginApp>

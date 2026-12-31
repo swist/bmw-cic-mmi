@@ -60,7 +60,6 @@
 #include "cp_mfi.h"
 #include "cpl_messages.h"
 #include "cpl_paths.h"
-#include "cpl_wifi_codecs.h"
 #include "cpl_plan.h"
 #include "../plugin/dark_mode.h"
 #include "dsp_hooks.h"
@@ -337,26 +336,15 @@ static void status(const char *s)
  * Over Wi-Fi the phone sends no LPCM (with only LPCM offered it sets up no audio at all), so media is offered
  * as AAC-LC on stream 102, decoded by the DRA300 (audio_dsp.c). Buffered
  * stream 103 is left disabled (untested on hardware; stream 102 is sufficient). Siri, calls, prompts and the
- * microphone are offered as Opus over Wi-Fi (voice_qnx.c).
- * Over Wi-Fi the set for music is the user's (cpl_wifi_codecs.h, Settings' "Wi-Fi codecs"); voice keeps Opus whatever is
- * ticked. What the phone took is in ap_audio.c's "audio stream type=102" line, or its "declined" line for ALAC, which has
- * no decoder here: then there is no music. */
+ * microphone are offered as Opus over Wi-Fi (voice_qnx.c). */
 static void offer_codecs(struct airplay_config *ac, int wireless)
 {
-    const int set = wireless ? cpl_codecs_read() : CPL_CODEC_LPCM;
-    ac->main_high_aac = (set & CPL_CODEC_AAC) != 0;
-    ac->main_high_alac_probe = (set & CPL_CODEC_ALAC) != 0;
-    ac->main_high_no_lpcm = !(set & CPL_CODEC_LPCM);
+    ac->main_high_aac = wireless != 0;
     ac->voice_opus = wireless != 0;
     ac->main_buffered = false;
     ac->buffered_lead_ms = CPL_HOLD_OUT_MS;   /* not the target: the hold keeps its lead (cpl_paths.h) */
-    if (wireless)
-        LOGI(TAG, "audio offered as%s%s%s (media, stream 102) and Opus (voice)", set & CPL_CODEC_LPCM ? " LPCM" : "",
-             set & CPL_CODEC_AAC ? " AAC-LC" : "", set & CPL_CODEC_ALAC ? " ALAC" : "");
-    else
-        LOGI(TAG, "audio offered as LPCM only (cable)");
-    if (set & CPL_CODEC_ALAC)
-        LOGW(TAG, "ALAC is offered for music; if the phone picks it there is no music (no decoder)");
+    LOGI(TAG, "audio offered as %s", wireless ? "LPCM, AAC-LC (media, stream 102) and Opus (voice)"
+                                              : "LPCM only (cable)");
 }
 
 /* ---------------- media backends (caller holds g_audio_lock / g_video_lock) ---------------- */

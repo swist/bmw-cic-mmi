@@ -146,7 +146,7 @@ is until the CIC restarts; the stretch then stays off for that start (`stretch.h
 
 The CarPlay page has four buttons, Connect, Disconnect, Phones and **Settings**, then a blank line and the status line
 ("Waiting" while there is nothing else to say). Settings opens a page with five rows, each with BMW's own checkbox, the
-**Speech volume** row (see [below](#speech-volume)), and the **Wi-Fi codecs**, **Dark mode** and **Picture** rows, which open a page (see [the codecs](#wi-fi-codecs-lossless-music-over-wi-fi),
+**Speech volume** row (see [below](#speech-volume)), and the **Dark mode** and **Picture** rows, which open a page (see
 [Dark mode](#dark-mode) and [Picture](#picture)): pushing a checkbox row switches it on or off, and the page stays
 open. Back goes to the CarPlay page:
 
@@ -157,15 +157,14 @@ open. Back goes to the CarPlay page:
 | Radio with CarPlay | `keeppic.on` (on) | at once (see [Radio with CarPlay](#radio-with-carplay)) |
 | CIC messages | `popups.on` (on) | the next time CarPlay is shown (see [below](#cic-messages-over-carplay)) |
 | Speech volume | `voicegain.txt` (dB) | the next time a voice speaks |
-| Wi-Fi codecs | `wifi_pcm.on` (no AAC), `wifi_alac.on` (ALAC), `wifi_lpcm.off` (no LPCM) | from the next Connect |
 | Volume bar | `volbar.off` (off) | at once (see [below](#volume-bar)) |
 
 The tick is how the setting really is: if its file cannot be written or removed, the setting and its tick stay as they
 were and the line under the rows says "Not saved". If auto-open cannot run, its row says why: "Auto-open (crash)",
 "(noHMI)", "(noUSB)" or "(pause)"; after a crash and while paused its tick is off. Auto-open is the
 same switch as **Auto-open** in the install menu's **Config**. Everything else is set from the stick (the install menu or
-[`CPLSET/`](#settings-on-the-stick-cplset)). A stick installed later also sets these: `autostart.off`, `keeppic.on`, `wifi_pcm.on`, `wifi_alac.on` and
-`wifi_lpcm.off` as the stick has them, `logs.on`, `popups.on`, `volbar.off` and `voicegain.txt` only when the stick has them.
+[`CPLSET/`](#settings-on-the-stick-cplset)). A stick installed later also sets these: `autostart.off` and `keeppic.on`
+as the stick has them, `logs.on`, `popups.on`, `volbar.off` and `voicegain.txt` only when the stick has them.
 
 The page is a plain RHMI state. Its rows are `checkbox` components: `model` is a `raBoolModel` (the tick, sent with
 `PluginApp::updateModel(unsigned, bool)`), `textModel` the text. HmiMain does not move the tick when a row is pushed, it
@@ -268,24 +267,6 @@ What to know before trying it:
 
 `cicplay.log` says `touch.on: display offered with knob (primary) and touchscreen` at the Connect and `tilt right: swipe`
 for each swipe.
-
-## Wi-Fi codecs (lossless music over Wi-Fi)
-
-**Settings > Wi-Fi codecs** has a checkbox for each codec music is offered to the iPhone in over Wi-Fi. The iPhone picks one of
-the ticked ones; offered all three, it took AAC-LC every time (tried in a car). A change applies from the next Connect: press
-Disconnect, then Connect. The cable is not affected: music is LPCM there.
-
-- **AAC** (default on): AAC-LC, what the iPhone uses for music over Wi-Fi.
-- **ALAC** (default off): lossless. There is no decoder yet: if the iPhone picks it, there is no music.
-- **LPCM** (default on): uncompressed. With LPCM alone the iPhone is known to set up no music stream. LPCM is not put back in
-  order or held like AAC-LC is, so if it does play it may stutter.
-
-At least one stays ticked: unticking the last one ticks AAC. Calls, Siri and prompts use Opus over Wi-Fi whatever is ticked.
-From the stick: an empty `wifi_pcm.on` (no AAC), `wifi_alac.on` (ALAC) or `wifi_lpcm.off` (no LPCM) in `CPLSET/`, then install; an
-install removes the ones the stick does not have.
-
-The answer is in the log (`logs.on`), `CPLOGS/` on the stick after the next install: `audio stream type=102 ... codec=LPCM` (or
-`AAC_LC`), `the phone picked ALAC`, or no `type=102` line at all (the iPhone set up no music stream).
 
 ## Volume bar
 

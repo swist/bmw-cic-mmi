@@ -38,12 +38,6 @@
 #define CPL_AUXSRC CPL_DIR "/auxsrc"
 #define CPL_AUXSRC_STATE "/dev/shmem/cpl.auxsrc"
 #define CPL_NOSVS_ON CPL_DIR "/nosvs.on"
-/* Experiments with what music is offered as over Wi-Fi (cicplay.c offer_codecs), read at each Connect:
- * no AAC-LC, ALAC as well (logged if the phone picks it, not played), no LPCM. Settings' "Wi-Fi codecs" page writes and
- * removes them (cpl_wifi_codecs.h); an install sets each as the stick has it. */
-#define CPL_WIFI_PCM_ON CPL_DIR "/wifi_pcm.on"
-#define CPL_WIFI_ALAC_ON CPL_DIR "/wifi_alac.on"
-#define CPL_WIFI_LPCM_OFF CPL_DIR "/wifi_lpcm.off"
 /* Spawns of auxsrc nosvs, one a second, before the plugin gives up: one failed
  * while the CIC started (pid -1 at 9.8 s) and auxsrc dec2 ran 13 s later. 12
  * fit into the shorter of the auto-open thread's waits. */

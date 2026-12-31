@@ -42,11 +42,6 @@
 #define CPL_MSG_S_LOGS "Logging"
 #define CPL_MSG_S_AUTO "Auto-open"
 #define CPL_MSG_S_RADIO "Radio with CarPlay" /* keeppic.on */
-/* The page of what music is offered in over Wi-Fi, the same in every language */
-#define CPL_MSG_S_CODECS "Wi-Fi codecs"
-#define CPL_MSG_CODEC_AAC "AAC"
-#define CPL_MSG_CODEC_ALAC "ALAC (no decoder yet)"
-#define CPL_MSG_CODEC_LPCM "LPCM"
 #define CPL_MSG_S_POPUPS "CIC messages" /* the CIC's popups over CarPlay (popups.on) */
 #define CPL_MSG_S_SPEECH "Speech volume" /* + ": +6 dB" (voicegain.txt) */
 #define CPL_MSG_S_VOLBAR "Volume bar" /* volbar.off */
