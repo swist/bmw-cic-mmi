@@ -776,7 +776,7 @@ def build_cicaalive(t, b):
     return out
 
 
-# What src/volbar/volbar.c calls of libgf.so.1.
+# What src/volbar/volbar.c and src/statbox/statbox.c call of libgf.so.1.
 GF_SYMBOLS = (
     'gf_dev_attach gf_display_attach gf_layer_attach gf_layer_detach gf_layer_query_state gf_layer_enable gf_layer_disable '
     'gf_layer_set_surfaces gf_layer_set_src_viewport gf_layer_set_dst_viewport gf_layer_set_blending gf_layer_set_chroma '
@@ -785,14 +785,15 @@ GF_SYMBOLS = (
     'gf_draw_rect gf_draw_flush').split()
 
 
-def build_volbar(t, b):
+def build_gf_program(t, b, name):
+    """src/NAME/NAME.c, a program that draws with libgf: volbar, statbox."""
     stubs = b / 'stubs'
     stubs.mkdir(exist_ok=True)
     gf = stub_lib(t, stubs, 'libgf.so.1', GF_SYMBOLS)
-    o = b / 'volbar.o'
+    o = b / f'{name}.o'
     t.compile('ntosh-gcc-3.3.5', ['-m4', '-ml', '-std=gnu99', '-D_QNX_SOURCE', '-O2', '-Wall', '-fno-strict-aliasing',
-                              '-I' + rel(SRC / 'cic'), '-c', rel(SRC / 'volbar/volbar.c')], o)
-    out = b / 'volbar'
+                              '-I' + rel(SRC / 'cic'), '-c', rel(SRC / name / f'{name}.c')], o)
+    out = b / name
     t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', o, gf, '-o', out])
     t.run('ntosh-strip', [out])
     return out
@@ -900,7 +901,8 @@ def main():
         'auxsrc': build_auxsrc(t, b),
         'cicaalive': build_cicaalive(t, b),
         'dspload': build_dspload(t, b),
-        'volbar': build_volbar(t, b),
+        'volbar': build_gf_program(t, b, 'volbar'),
+        'statbox': build_gf_program(t, b, 'statbox'),
     }
 
     usb = out / 'usb'

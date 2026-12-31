@@ -282,6 +282,17 @@ known. If the CIC does not get through its start twice in a row with it, the set
 In a HmiMain that is not in the [table](#supported-hmimain-builds) and in `B0909-500-0920E` nothing is hooked, and the row says
 "Volume bar (noHMI)".
 
+## Statistics over CarPlay
+
+Hold **OPTION** for 1.5 seconds or longer over CarPlay and let go: a small box in CarPlay's top right corner shows, once a
+second, the video's bitrate, pictures per second, the average and longest time between two pictures, the average and longest
+time from a picture's arrival to the screen, how many pictures wait for the decoder at most, and how many never came on screen
+since the box was opened. The same again closes it. A shorter press is OPTION as ever. Only with `option=cic_home`, the default.
+
+The iPhone sends a picture only when something changes: with a still screen, a low bitrate and a long gap are not a stutter.
+The box is drawn by a program of its own, `statbox`, which only runs while the box is open, on a hardware layer nobody uses.
+It goes while CarPlay is not on screen, also under a camera or PDC. It is off after the CIC's start.
+
 ## Languages
 
 The CarPlay page follows the language set on the CIC: the button labels, the status line and the Settings, "Dark mode"

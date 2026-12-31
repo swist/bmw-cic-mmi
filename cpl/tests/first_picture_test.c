@@ -1,6 +1,6 @@
 /* Host test: the first picture without a job on the HMI thread (l1_layer.c l1_arm), also with popups.on's list
  * {256}, and the stream session made ahead of the stream (rgb_mailbox.c). From the repository root:
- * cc -std=gnu99 -O2 -w -I cpl/src/cic -I cpl/src/common cpl/tests/first_picture_test.c -lpthread -ldl -lrt \
+ * cc -std=gnu99 -O2 -w -I cpl/src/cic -I cpl/src/common cpl/tests/first_picture_test.c cpl/src/cic/statbox.c -lpthread -ldl -lrt \
  *    -o /tmp/first_picture_test && /tmp/first_picture_test */
 #include "rgb_mailbox.c"
 #undef TAG

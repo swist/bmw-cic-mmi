@@ -24,7 +24,7 @@ def main():
         exe = Path(d) / 'test'
         subprocess.run([os.environ.get('CC', 'cc'), '-O1', '-g', '-w', '-D_GNU_SOURCE', '-I' + str(ROOT / 'src'),
                         '-I' + str(ROOT / 'src/cic'), '-I' + str(ROOT / 'src/common'), '-I' + str(ROOT.parent / 'com/c64avc'),
-                        str(HERE / 'test_picture_modes.c'), '-o', str(exe), '-lpthread', '-lm', '-ldl'], check=True)
+                        str(HERE / 'test_picture_modes.c'), str(ROOT / 'src/cic/statbox.c'), '-o', str(exe), '-lpthread', '-lm', '-ldl'], check=True)
         if sys.argv[1:2] == ['render']:
             args = sys.argv[2:4] + [os.path.abspath(p) for p in sys.argv[4:]]
             raise SystemExit(subprocess.run([exe, 'render', *args], cwd=d).returncode)

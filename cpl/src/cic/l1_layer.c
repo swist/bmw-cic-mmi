@@ -48,6 +48,7 @@
 #include "l1_layer.h"
 #include "l1_quad.h"
 #include "rgb_mailbox.h"
+#include "statbox.h"
 
 #undef TAG
 #define TAG "l1"
@@ -718,6 +719,7 @@ static void handback_locked(const char *why)
     if (!was && !unbound && !L1S.disable_pending)
         return;
     L1S.asserting = 0;
+    statbox_visible(0);
     L1S.regflip = 0;                     /* learnt again at the next take */
     g_l1api.disable(L1S.layer);
     /* Do not call colour_locked here: writing the reset matrix through the driver at hand-back would overwrite
@@ -1735,6 +1737,7 @@ void l1_timer(void)
         auto_watch_locked(now);
     if (L1S.asserting && now - L1S.last_assert_ms >= (long long)g_l1t.timer_ms)
         keep_locked(A_TIMER);
+    statbox_visible(L1S.asserting && !L1S.paused);
     pthread_mutex_unlock(&g_l1m);
 }
 

@@ -17,6 +17,7 @@
 #include "cpl_paths.h"
 #include "cpl_hmi_api.h"
 #include "voice_gain_db.h"
+#include "statbox.h"
 #ifdef __QNX__
 #include <unistd.h>   /* lseek: its off_t is not long here, so it is not declared below */
 extern "C" {
@@ -5341,6 +5342,7 @@ struct TuiKeySlot {
 };
 static TuiKeyState g_tk;
 static TuiKeySlot g_tui_slots[CPL_BTN_TUI_COUNT];
+static long g_option_ms = 0;     /* OPTION went down (cic_home): held for STATBOX_HOLD_MS it is the statistics box's */
 static int g_tk_appmgr_ready() { return g_tk.appmgr_ok; }
 static void tui_keys_release(const char* why) {
     page_keys_release(why);
@@ -5809,6 +5811,11 @@ static int tui_key_hook(void* self, unsigned key, int pressed, int is_long, int*
             int rc = g_cp_input ? g_cp_input(CICPLAY_IN_BUTTON, ap_btn, 0) : -1;
             clog_btn_action(bname, cpl_action_name(btn_cfg()->action[btn]), "up", rc);
         }
+        if (do_cic_home && btn == CPL_BTN_OPTION && (unsigned long)(mono_ms() - g_option_ms) >= (unsigned long)STATBOX_HOLD_MS) {
+            clog_val("KEY option held -> statistics box, ms", (int)(mono_ms() - g_option_ms));
+            clog(statbox_toggle(&clog) ? "statistics box: on" : "statistics box: off");
+            return 1;
+        }
         if (do_cic_home) {
             char why[48]; unsigned n = put_str(why, 0, bname); n = put_str(why, n, " -> CIC Home"); why[n] = 0;
             tui_go_cic_home(why);
@@ -5836,6 +5843,7 @@ static int tui_key_hook(void* self, unsigned key, int pressed, int is_long, int*
     if (act == CPL_ACT_CIC_HOME) {
         sl.swallowed = 1;
         sl.cic_home_armed = 1;
+        if (btn == CPL_BTN_OPTION) g_option_ms = mono_ms();
         clog_btn_action(bname, "cic_home", "down (on release)", 0);
         return 1;
     }
@@ -7770,6 +7778,7 @@ static void hmi_destroy() {
         typedef void (*Dtor)(void*); ((Dtor)iba_a(0x08d6ed6cUL))(g_iba_target); g_iba_target_live = 0;
     }
     volbar_stop();
+    statbox_stop();
     cpl_meta_hmi_stop();   /* the entertainment page's and status bar's texts put back */
     g_app = 0;
 }

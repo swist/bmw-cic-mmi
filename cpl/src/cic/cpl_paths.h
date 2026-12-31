@@ -342,6 +342,8 @@
 #define CPL_VOLBAR CPL_DIR "/volbar"
 #define CPL_VOLBAR_OFF CPL_DIR "/volbar.off"
 #define CPL_VOLBAR_MARK CPL_DIR "/volbar.run"
+/* The statistics box (statbox.c), started when OPTION is held over CarPlay. */
+#define CPL_STATBOX CPL_DIR "/statbox"
 
 /* Switch, experimental: the phone is offered a touchscreen beside the knob (which stays the primary input), and a tilt
  * to the left or right is sent as a swipe across the picture instead of a held tilt. Read at each Connect. */

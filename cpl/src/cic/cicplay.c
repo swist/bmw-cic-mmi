@@ -79,6 +79,7 @@
 #include "usb_iphone.h"
 #include "video.h"
 #include "rgb_mailbox.h"
+#include "statbox.h"
 #include "usb_qnx.h"
 #include "usb_rtl8821cu_qnx.h"
 #include "voice_qnx.h"
@@ -652,6 +653,7 @@ static void on_video_frame(void *user, int stream_type, const uint8_t *data, siz
         }
         if (g_first_keep)
             gop_add(data, len);
+        statbox_bytes((unsigned)len);
         video_frame_length4(s->video, data, len);
     }
     pthread_mutex_unlock(&g_video_lock);
@@ -964,6 +966,7 @@ static void on_mirror_frame(void *user, const uint8_t *data, size_t len)
     struct session *s = user;
     pthread_mutex_lock(&g_video_lock);
     gop_add(data, len);
+    statbox_bytes((unsigned)len);
     if (s->video)
         video_frame_length4(s->video, data, len);
     pthread_mutex_unlock(&g_video_lock);

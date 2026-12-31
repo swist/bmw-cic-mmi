@@ -44,6 +44,7 @@
 #include "l1_layer.h"
 #include "l1_quad.h"
 #include "rgb_mailbox.h"
+#include "statbox.h"
 
 #undef TAG                               /* the host tests include several of these files */
 #define TAG "rgb"
@@ -470,6 +471,15 @@ static int quad_step(struct flip_ctx *c)
     return 0;
 }
 
+/* A picture came on screen, for the statistics box; also with logging off. known: dec (its access unit) and bl are. */
+static void statbox_picture(struct flip_ctx *c, long long at_us, uint32_t dec, uint32_t skp, int known, int32_t bl)
+{
+    uint64_t came;
+    int delay = known && cpr_sent_arrival(c->session, dec, &came) == 0 ? (int)(at_us - (long long)came) : STATBOX_NONE;
+    statbox_flip(at_us, delay, known ? (int)bl : STATBOX_NONE,
+                 (unsigned)(skp + c->mb[CPR_D_DROPS] + (uint32_t)c->s.older));
+}
+
 /* The one left over from an earlier poll. 0: go on with this poll, 1: not now, -1: the route failed. */
 static int quad_rest(struct flip_ctx *c)
 {
@@ -479,6 +489,8 @@ static int quad_rest(struct flip_ctx *c)
         return rc;
     l1_quad_shown(-1.0, c->mb[CPR_D_CONV_US]);
     c->s.flips++;
+    if (statbox_on())
+        statbox_picture(c, now_us(), 0, c->s.skipped, 0, 0);
     R.flipped_any = 1;
     c->last_activity_us = now_us();
     sent = cpr_sent(&ssn);
@@ -742,6 +754,8 @@ flipped:
     }
     if (c->quad)
         l1_quad_shown(q_lat, mb[CPR_D_CONV_US]);
+    if (statbox_on())
+        statbox_picture(c, t2, dec, skp, known, bl);
     R.flipped_any = 1;
     c->last_activity_us = t2;
     live_mark(mb, t2 / 1000, sent);
