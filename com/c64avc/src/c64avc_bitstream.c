@@ -576,6 +576,13 @@ int c64avc_parse_sps(c64avc_dec_t *dec, const uint8_t *rbsp, uint32_t rbsp_len)
         return C64AVC_ERR_BITSTREAM;
 
     tmp.valid = 1u;
+    if (dec->cur_mb_w != 0u && (tmp.mb_w != dec->cur_mb_w || tmp.mb_h != dec->cur_mb_h)) {
+        /* another picture size: the reference pictures and a picture in progress are the old size's. Drop them
+         * (DPB, neighbour state), keep the parameter sets: the stream goes on from its next IDR. */
+        c64avc_reset(dec, 1);
+        dec->cur_mb_w = 0u;
+        dec->cur_mb_h = 0u;
+    }
     dec->sps[sps_id] = tmp;
     dec->active_sps  = (int8_t)sps_id;
     return C64AVC_OK;

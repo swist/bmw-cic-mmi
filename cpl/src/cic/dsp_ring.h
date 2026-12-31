@@ -41,13 +41,14 @@ typedef struct {
 typedef struct { uint32_t kind, len, idr, pad; uint64_t pts_us; } dsp_vring_rec;
 #define DSP_VRING_BYTES (sizeof(dsp_vring_hdr) + DSP_VRING_DATA)
 
-/* Maps the ring as libcicaa does (shm_open O_CREAT 0666, ftruncate, mmap) and
- * initialises its header if the magic does not match. NULL on failure. Each
- * call makes a mapping of its own (2 MB of HmiMain's address space). */
+/* Maps the ring race-free (O_CREAT|O_EXCL to initialize, else open existing and
+ * wait briefly for DSP_VRING_MAGIC). NULL on failure. Unmap with dsp_vring_unmap(). */
 dsp_vring_hdr *dsp_vring_map(const char *name);
-/* Gives one mapping back; the ring itself and cicaalive's mapping stay. NULL is
- * allowed. */
+/* Unmaps a ring returned by dsp_vring_map() (safe with NULL). */
 void dsp_vring_unmap(dsp_vring_hdr *r);
+/* Reads reader_pid from an existing ring without creating it: 0 with *pid_out set,
+ * 1 if the ring does not exist or is not initialized, -1 on error. */
+int dsp_vring_reader_pid(const char *name, uint32_t *pid_out);
 
 /* Writes one frame record exactly as libcicaa's ring_put() does: 4-aligned
  * records, a wrap marker when the record does not fit at the end, a 4-byte

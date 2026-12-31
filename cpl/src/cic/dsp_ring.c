@@ -1,6 +1,7 @@
 /* Writer for cicaalive's shared-memory video ring (dsp_ring.h). The algorithms
  * are libcicaa's aa_video_native.c (ring_put, worker's config store), so
  * cicaalive sees the same bytes. */
+#include <errno.h>
 #include <fcntl.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -19,28 +20,67 @@ uint64_t dsp_now_us(void)
     return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
 }
 
-static void *map(const char *name, size_t bytes)
-{
-    void *m;
-    int fd = shm_open(name, O_RDWR | O_CREAT, 0666);
-    if (fd < 0)
-        return NULL;
-    if (ftruncate(fd, (off_t)bytes)) {
-        close(fd);
-        return NULL;
-    }
-    m = mmap(0, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    close(fd);
-    return m == MAP_FAILED ? NULL : m;
-}
-
 dsp_vring_hdr *dsp_vring_map(const char *name)
 {
-    dsp_vring_hdr *r = map(name, DSP_VRING_BYTES);
-    if (r && r->magic != DSP_VRING_MAGIC) {
+    int fd, created = 0, i;
+    void *m;
+    dsp_vring_hdr *r;
+    struct stat st;
+    fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0666);
+    if (fd >= 0) {
+        created = 1;
+    } else if (errno == EEXIST) {
+        fd = shm_open(name, O_RDWR, 0666);
+        if (fd < 0)
+            return NULL;
+    } else {
+        return NULL;
+    }
+    if (created) {
+        if (ftruncate(fd, (off_t)DSP_VRING_BYTES) != 0) {
+            close(fd);
+            shm_unlink(name);
+            return NULL;
+        }
+    } else {
+        /* Wait briefly for a concurrent creator to finish ftruncate(). */
+        for (i = 0; i < 50; i++) {
+            if (fstat(fd, &st) == 0 && (size_t)st.st_size >= DSP_VRING_BYTES)
+                break;
+            {
+                struct timespec ts = {0, 2000000L};
+                nanosleep(&ts, NULL);
+            }
+        }
+        if (fstat(fd, &st) != 0 || (size_t)st.st_size < DSP_VRING_BYTES) {
+            if (ftruncate(fd, (off_t)DSP_VRING_BYTES) != 0) {
+                close(fd);
+                return NULL;
+            }
+        }
+    }
+    m = mmap(0, DSP_VRING_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED)
+        return NULL;
+    r = (dsp_vring_hdr *)m;
+    if (created) {
         memset(r, 0, sizeof(*r));
         r->size = DSP_VRING_DATA;
+        BARRIER();
         r->magic = DSP_VRING_MAGIC;
+    } else {
+        /* Wait briefly for a concurrent creator to publish DSP_VRING_MAGIC. */
+        for (i = 0; i < 50 && ((volatile dsp_vring_hdr *)r)->magic != DSP_VRING_MAGIC; i++) {
+            struct timespec ts = {0, 2000000L};
+            nanosleep(&ts, NULL);
+        }
+        if (((volatile dsp_vring_hdr *)r)->magic != DSP_VRING_MAGIC) {
+            memset(r, 0, sizeof(*r));
+            r->size = DSP_VRING_DATA;
+            BARRIER();
+            r->magic = DSP_VRING_MAGIC;
+        }
     }
     return r;
 }
@@ -49,6 +89,36 @@ void dsp_vring_unmap(dsp_vring_hdr *r)
 {
     if (r)
         munmap(r, DSP_VRING_BYTES);
+}
+
+int dsp_vring_reader_pid(const char *name, uint32_t *pid_out)
+{
+    int fd;
+    struct stat st;
+    void *m;
+    const volatile dsp_vring_hdr *r;
+    if (pid_out)
+        *pid_out = 0;
+    fd = shm_open(name, O_RDONLY, 0);
+    if (fd < 0)
+        return errno == ENOENT ? 1 : -1;
+    if (fstat(fd, &st) != 0 || (size_t)st.st_size < sizeof(dsp_vring_hdr)) {
+        close(fd);
+        return 1;
+    }
+    m = mmap(0, sizeof(dsp_vring_hdr), PROT_READ, MAP_SHARED, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED)
+        return -1;
+    r = (const volatile dsp_vring_hdr *)m;
+    if (r->magic != DSP_VRING_MAGIC) {
+        munmap(m, sizeof(dsp_vring_hdr));
+        return 1;
+    }
+    if (pid_out)
+        *pid_out = r->reader_pid;
+    munmap(m, sizeof(dsp_vring_hdr));
+    return 0;
 }
 
 int dsp_vring_put(dsp_vring_hdr *r, const uint8_t *frame, uint32_t len, int idr, uint64_t pts_us)

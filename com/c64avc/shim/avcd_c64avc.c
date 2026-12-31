@@ -22,7 +22,31 @@ typedef void (*c64_cache_fn)(void *addr, uint32_t bytes, int wait);
 /* 11.5 MiB SDRAM arena: holds 5 padded 1280x1088 DPB frames (~11.07 MiB) + headers + ~430 KB RBSP */
 #define C64AVC_AVCD_SDRAM_BYTES (11u * 1024u * 1024u + 512u * 1024u)
 
-void (*ih264d_bmw_row_hook)(void);
+int (*ih264d_bmw_row_hook)(void);
+
+/* avcd.h's AVCD_E_* are c64avc's error numbers, negated */
+typedef char avcd_e_match[(AVCD_E_PARAM == -C64AVC_ERR_PARAM && AVCD_E_MEM == -C64AVC_ERR_MEM &&
+                           AVCD_E_BITSTREAM == -C64AVC_ERR_BITSTREAM && AVCD_E_UNSUPPORTED == -C64AVC_ERR_UNSUPPORTED &&
+                           AVCD_E_NO_SPS == -C64AVC_ERR_NO_SPS && AVCD_E_NO_PPS == -C64AVC_ERR_NO_PPS &&
+                           AVCD_E_NO_REF == -C64AVC_ERR_NO_REF && AVCD_E_CORRUPT == -C64AVC_ERR_CORRUPT) ? 1 : -1];
+
+/* a c64avc error (negative) -> avcd_out.error_code: the XDM status the error stands for, the number in the low byte */
+static uint32_t err_code(int rc)
+{
+    uint32_t st;
+    switch (rc) {
+    case C64AVC_ERR_PARAM:       st = AVCD_ST_UNSUP_PARAM; break;
+    case C64AVC_ERR_MEM:         st = AVCD_ST_FATAL; break;          /* the stream needs more than the arena holds */
+    case C64AVC_ERR_UNSUPPORTED: st = AVCD_ST_UNSUP_INPUT; break;
+    case C64AVC_ERR_NO_SPS:
+    case C64AVC_ERR_NO_PPS:      st = AVCD_ST_CORRUPT_HDR; break;
+    case C64AVC_ERR_BITSTREAM:
+    case C64AVC_ERR_NO_REF:
+    case C64AVC_ERR_CORRUPT:
+    default:                     st = AVCD_ST_CORRUPT_DATA; break;
+    }
+    return st | ((uint32_t)-rc & 0xffu);
+}
 
 typedef struct avcd_c64_ctx {
     c64avc_dec_t  *dec;
@@ -62,13 +86,16 @@ static void cache_inv_range(void *addr, uint32_t bytes)
 }
 #endif
 
-static void yield_trampoline(void *user, uint32_t mb_y)
+/* the decoder's yield point (end of an MB row): the shim's row hook. Its failure (nonzero: the L2 code could not be
+ * put back) goes back to the decoder, which must not return into that code (c64avc_dec_finish_mb_row) */
+static int yield_trampoline(void *user, uint32_t mb_y)
 {
     (void)user;
     (void)mb_y;
     if (ih264d_bmw_row_hook != NULL) {
-        ih264d_bmw_row_hook();
+        return ih264d_bmw_row_hook();
     }
+    return 0;
 }
 
 static void row_trampoline(void *user, uint32_t y_start, uint32_t width, const uint8_t *y_top, const uint8_t *uv_top,
@@ -250,7 +277,7 @@ uint32_t avcd_decode(avcd_t *d, const uint8_t *buf, uint32_t len, uint32_t ts,
 
     memset(out, 0, sizeof(*out));
     if (!d || !d->obj) {
-        out->error_code = 0x80000001u;
+        out->error_code = AVCD_ST_FATAL | AVCD_E_PARAM;     /* no decoder */
         return 1;
     }
     ctx = (avcd_c64_ctx_t *)d->obj;
@@ -321,10 +348,7 @@ uint32_t avcd_decode(avcd_t *d, const uint8_t *buf, uint32_t len, uint32_t ts,
     }
 
     if (rc < 0) {
-        out->error_code = (uint32_t)(-rc);
-        if (rc == C64AVC_ERR_UNSUPPORTED) {
-            out->error_code |= 0x200u; /* unsupported feature bit */
-        }
+        out->error_code = err_code(rc);
         return 1;
     }
     return 0;

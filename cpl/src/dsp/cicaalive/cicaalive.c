@@ -234,9 +234,25 @@ static void cpu_report(uint64_t now)
 
 /* Log writer. Single consumer (g_lqw): the writer thread, or the main thread during shutdown. */
 static pthread_mutex_t g_lqw = PTHREAD_MUTEX_INITIALIZER;
+static const char *g_logpath;
+/* The log's size in the car: past 4 MB it becomes <name>.old, in place of the one before, and a new one is begun. */
+#define LOG_MAX_BYTES (4L * 1024 * 1024)
+static void log_turn(void)
+{
+    char old[128]; int f; struct stat a, b;
+    if (lseek(fileno(g_log), 0, SEEK_END) <= LOG_MAX_BYTES || strlen(g_logpath) + 5 > sizeof old) return;
+    strcpy(old, g_logpath); strcat(old, ".old");
+    /* path gone (the stick took it away) or another file (another cicaalive turned it): only follow it */
+    if (!fstat(fileno(g_log), &a) && !stat(g_logpath, &b) && a.st_dev == b.st_dev && a.st_ino == b.st_ino
+        && rename(g_logpath, old)) return;   /* stays as it is */
+    f = open(g_logpath, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (f < 0) return;
+    dup2(f, fileno(g_log)); close(f);
+}
 static volatile int g_lq_quit;
 static void lg_drain(void)
 {
+    int wrote = 0;
     pthread_mutex_lock(&g_lqw);
     while (g_log && g_lq.r != g_lq.w) {
         uint32_t r = g_lq.r, n = g_lq.w - r, o = r & (LGQ_SZ - 1); uint64_t t0; ssize_t k;
@@ -246,7 +262,9 @@ static void lg_drain(void)
         t0 = now_us(); k = write(fileno(g_log), g_lqb + o, n); t0 = now_us() - t0;
         if (t0 > g_lq.wr_max_us) g_lq.wr_max_us = (uint32_t)t0;
         g_lq.r = r + (k > 0 ? (uint32_t)k : n);   /* a failed write drops these bytes, as fflush did */
+        wrote = 1;
     }
+    if (wrote && g_logpath) log_turn();   /* all is written: at the end of a line */
     pthread_mutex_unlock(&g_lqw);
 }
 static void *lg_thread(void *u) { (void)u; thr_mark(TH_WRITER); while (!g_lq_quit) { lg_drain(); usleep(20000); } return 0; }
@@ -307,9 +325,29 @@ static uint64_t g_pkt_us = 10000;          /* time of one full packet, moving av
 static struct {
     void *h, *dbg, *cmd, *strm; dsp_mem mem; int have_mem;
     pthread_mutex_t mu; pthread_cond_t cv;
-    volatile int buf_back, started, stopped, errors, fatal;
+    volatile int buf_back, started, stopped, speed_ack, resumed, errors, fatal;
     uint32_t mra;
-} d = { 0, 0, 0, 0, {-1, 0, 0}, 0, PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER };
+} d = { 0, 0, 0, 0, {-1, 0, 0}, 0, PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0, 0, 0, 0, 0, 0, 0 };
+static int d_cv_monotonic;
+static pid_t g_parent_pid;
+static void dsp_cv_init(void)
+{
+    pthread_condattr_t ca;
+    if (d_cv_monotonic) return;
+    if (pthread_condattr_init(&ca) == 0) {
+        if (pthread_condattr_setclock(&ca, CLOCK_MONOTONIC) == 0 &&
+            pthread_cond_init(&d.cv, &ca) == 0)
+            d_cv_monotonic = 1;
+        pthread_condattr_destroy(&ca);
+    }
+}
+static void cond_deadline(struct timespec *t, unsigned ms)
+{
+    clock_gettime(d_cv_monotonic ? CLOCK_MONOTONIC : CLOCK_REALTIME, t);
+    t->tv_sec += (time_t)(ms / 1000u);
+    t->tv_nsec += (long)(ms % 1000u) * 1000000L;
+    if (t->tv_nsec >= 1000000000L) { t->tv_sec++; t->tv_nsec -= 1000000000L; }
+}
 /* The DSP session ended stuck: a stream buffer not given back, or stream 0x20 not to be had. dev-dspipc keeps the
  * channel and its memory after that (its drain and free fail), so no later session of this boot opens it again until
  * the DSP reboots: cicaalive then exits AAP_EXIT_DSP_STUCK, and the plugin reboots the DSP before the next session. */
@@ -326,25 +364,31 @@ static pthread_mutex_t mqmu = PTHREAD_MUTEX_INITIALIZER;
 static volatile int g_quit;
 static int on_cmd(void *ch, unsigned size, const unsigned char *m, void *user)
 {
-    (void)ch;
-    unsigned n = size > MQ_SZ ? MQ_SZ : size; uint32_t type = 0, code = 0;
-    (void)user;
+    unsigned n = size > MQ_SZ ? MQ_SZ : size; uint32_t type = 0, code = 0; uint64_t t;
+    (void)ch; (void)user;
     if (!m) return -1;
     thr_mark_ipc();
-    g_cmd_n++; g_cmd_at = now_us();
+    t = now_us();
     if (n >= 0x14) { memcpy(&type, m + 0x0c, 4); memcpy(&code, m + 0x10, 4); }
     pthread_mutex_lock(&mqmu);
-    if (mq_w - mq_r < MQ_N) { unsigned i = mq_w % MQ_N; mq[i].n = n; mq[i].size = size; mq[i].t = now_us(); memcpy(mq[i].b, m, n); mq_w++; }
+    g_cmd_n++; g_cmd_at = t;
+    if (mq_w - mq_r < MQ_N) { unsigned i = mq_w % MQ_N; mq[i].n = n; mq[i].size = size; mq[i].t = t; memcpy(mq[i].b, m, n); mq_w++; }
     else mq_lost++;
     pthread_mutex_unlock(&mqmu);
-    if (n > 6 && m[6] == 0xe7) {
+    if (n > 7 && m[7] == 0 && (m[6] == 0xe7 || m[6] == 0xed || m[6] == 0xe8)) {
         pthread_mutex_lock(&d.mu);
-        if (type == 4) d.started = 1;
-        if (type == 5) d.stopped = 1;
-        /* Every AVP_EVENT_ERROR ends the DSP session; live_session() then opens a fresh
-           one. Reopening the DSP session recovers cleanly in ~1 s, whereas attempting an
-           in-place header/IDR resync after a stream error can leave the picture frozen. */
-        if (type == 3) { d.errors++; d.fatal = 1; (void)code; }
+        if (m[6] == 0xe7) {
+            if (type == 4) d.started = 1;
+            if (type == 5) d.stopped = 1;
+            /* Every AVP_EVENT_ERROR ends the DSP session; live_session() then opens a fresh
+               one. Reopening the DSP session recovers cleanly in ~1 s, whereas attempting an
+               in-place header/IDR resync after a stream error can leave the picture frozen. */
+            if (type == 3) { d.errors++; d.fatal = 1; (void)code; }
+        } else if (m[6] == 0xed) {
+            d.speed_ack = 1;
+        } else if (m[6] == 0xe8) {
+            d.resumed = 1;
+        }
         pthread_cond_broadcast(&d.cv);
         pthread_mutex_unlock(&d.mu);
     }
@@ -357,7 +401,7 @@ static int on_buf(void *ch, unsigned x, void *u)
 /* The DSP's A/V clock: g_clk once running, g_clk_us = host time of ref 0. Pictures get PTS = arrival - g_clk_us +
  * vlead once it runs, and PTS 0 beforehand (live.inc). No audio track; the DSP clock starts on video alone. */
 static volatile int g_clk;
-static volatile uint64_t g_clk_us;
+static volatile int64_t g_clk_us;
 /* The DSP clock block: our DSP shim writes the words that define avSync's ref (base_pts, base_tick, the 1 ms tick,
  * mode, speed) every 20 ms into the RGB mailbox page; libcicplay offers the page in the ring header (pad[0] "CPCK",
  * pad[1] its physical address, pad[2] the stream session). A poll thread maps it read-only and turns each new snapshot
@@ -389,8 +433,10 @@ static void clock_known(uint64_t now);
 static void clock_seen_check(void)        /* logger thread: a clock set without a DSP line or block sample is known too */
 {
     uint64_t now = now_us();
-    if (!g_clk) { g_clk_seen_at = 0; return; }
-    if (!g_clk_seen_at) { g_clk_seen_at = now; pthread_mutex_lock(&g_clkmu); clock_known(now); pthread_mutex_unlock(&g_clkmu); }
+    pthread_mutex_lock(&g_clkmu);
+    if (!g_clk) { g_clk_seen_at = 0; }
+    else if (!g_clk_seen_at) { g_clk_seen_at = now; clock_known(now); }
+    pthread_mutex_unlock(&g_clkmu);
 }
 
 /* Fallback tracker for the DSP's A/V clock via DSP debug lines (used when the clock block is not driving):
@@ -408,7 +454,8 @@ static void clock_seen_check(void)        /* logger thread: a clock set without 
  *   under 10 ms) so timestamps keep following ref if it drifts.
  * - Before the first ref sample: the TIME_START message (time_msg), StartRefClk/AVPipeReady (start = its time) or, for
  *   the initial clock only before any video PTS exists, EVT_TIME_UPDATE (start = its time - n/45 kHz). */
-static int64_t g_dsp_off;                     /* host us - DSP us, smallest seen; 0 = none yet (live.inc resets it per session) */
+static int64_t g_dsp_off;                     /* host us - DSP us, smallest seen (valid when g_dsp_off_set != 0) */
+static int g_dsp_off_set;                     /* 1 once g_dsp_off has been initialized in this DSP session */
 static int64_t g_clk_dsp;                     /* clock start (ref 0) in DSP us, last estimate */
 static volatile int g_clk_tu;                 /* the clock start is known from the DSP's lines in this DSP session */
 static uint64_t g_clk_tu_at;                  /* live.inc leaves the opening debug level 1 s after this */
@@ -431,20 +478,20 @@ static void clock_set(int64_t host_us, const char *why, unsigned long v)
     uint64_t now = now_us();
     if (g_cb.drive) return;                   /* clock block drives the clock; debug lines only compare */
     if (!g_clk) {
-        g_clk_us = (uint64_t)host_us; g_clk = 1;
+        g_clk_us = host_us; g_clk = 1;
         lg("CLOCK %s(%lu): started %d ms ago -> live PTS", why, v, (int)(((int64_t)now - host_us) / 1000));
         return;
     }
-    if (host_us - (int64_t)g_clk_us > 20000 || (int64_t)g_clk_us - host_us > 20000)
-        lg("CLOCK moved %d ms (%s %lu)", (int)((host_us - (int64_t)g_clk_us) / 1000), why, v);
-    g_clk_us = (uint64_t)host_us;
+    if (host_us - g_clk_us > 20000 || g_clk_us - host_us > 20000)
+        lg("CLOCK moved %d ms (%s %lu)", (int)((host_us - g_clk_us) / 1000), why, v);
+    g_clk_us = host_us;
 }
 static void clock_known(uint64_t now)
 {
     /* live.inc leaves the opening debug level at g_clk_tu_at + 1 s; clamp g_clk_tu_at to at most 2 s after clock start */
     if (g_clk_tu) return;
     g_clk_tu_at = now;
-    if (g_clk && g_clk_us + 2000000u < now) g_clk_tu_at = g_clk_us + 2000000u;
+    if (g_clk && g_clk_us + 2000000 < (int64_t)now) g_clk_tu_at = g_clk_us + 2000000 > 0 ? (uint64_t)(g_clk_us + 2000000) : 0u;
     g_clk_tu = 1;
 }
 static void trk_report(uint64_t now, int force)
@@ -463,7 +510,7 @@ static void ref_sample(int64_t start, long ref, const char *txt, uint64_t now)
     int64_t diff; const char *p; int blk = g_cb.drive;
     g_clk_dsp = start - g_dsp_off;
     if (blk) {                                /* "block - ref line": both are the host time of ref 0 */
-        int64_t lv = (int64_t)g_clk_us - start;
+        int64_t lv = g_clk_us - start;
         if (!g_cb.st.lv_n || lv < g_cb.st.lv_min) g_cb.st.lv_min = lv;
         if (!g_cb.st.lv_n || lv > g_cb.st.lv_max) g_cb.st.lv_max = lv;
         g_cb.st.lv_n++; g_cb.st.lv_sum += lv;
@@ -472,16 +519,16 @@ static void ref_sample(int64_t start, long ref, const char *txt, uint64_t now)
         g_trk_at = g_trk_lg = now; g_trk.moved_all = 0; g_trk.frm0 = -1;
         if (blk) {
             lg("CLOCK first ref line (ref=%ld): the clock block drives the clock, block - line %+d ms", ref,
-               (int)(((int64_t)g_clk_us - start) / 1000));
+               (int)((g_clk_us - start) / 1000));
             clock_known(now);
             return;
         }
-        if (g_clk) lg("CLOCK locked to ref=%ld (moved %d ms)", ref, (int)((start - (int64_t)g_clk_us) / 1000));
+        if (g_clk) lg("CLOCK locked to ref=%ld (moved %d ms)", ref, (int)((start - g_clk_us) / 1000));
         clock_set(start, "from ref", (unsigned long)ref);
         clock_known(now);
         return;
     }
-    diff = start - (int64_t)g_clk_us;
+    diff = start - g_clk_us;
     if (!g_trk.n || diff < g_trk.dmin) g_trk.dmin = diff;
     if (!g_trk.n || diff > g_trk.dmax) g_trk.dmax = diff;
     g_trk.n++; g_trk.dsum += diff;
@@ -507,22 +554,22 @@ static void ref_sample(int64_t start, long ref, const char *txt, uint64_t now)
     diff /= 4;
     if (diff > 50000) diff = 50000; else if (diff < -50000) diff = -50000;
     else if (diff > 0 && diff < 2500) diff = 2500; else if (diff < 0 && diff > -2500) diff = -2500;
-    g_clk_us = (uint64_t)((int64_t)g_clk_us + diff);
-    if (g_clk_tu_at > g_clk_us + 2000000u) g_clk_tu_at = g_clk_us + 2000000u;   /* see clock_known */
+    g_clk_us = g_clk_us + diff;
+    if ((int64_t)g_clk_tu_at > g_clk_us + 2000000) g_clk_tu_at = g_clk_us + 2000000 > 0 ? (uint64_t)(g_clk_us + 2000000) : 0u;   /* see clock_known */
     g_trk.moved += diff; g_trk.moved_all += diff; g_trk_at = now;
 }
 static void clock_from_line(const char *txt, uint64_t arrived)
 {
     int64_t dus, off, host; const char *e; unsigned long v = 0; uint64_t now = now_us();
     if (!dsp_line_time(txt, &dus)) return;
-    if (!g_dsp_off) {                         /* new DSP session (live.inc zeroes g_dsp_off and g_clk_tu) */
+    if (!g_dsp_off_set) {                     /* new DSP session (live.inc/cb_reset clear g_dsp_off_set and g_clk_tu) */
         g_dsp_wrap = 0; g_dsp_last = dus; g_ref_n = 0; memset(&g_trk, 0, sizeof g_trk);
     }
     dus += g_dsp_wrap;
     if (dus + 500000000 < g_dsp_last) { g_dsp_wrap += 1000000000; dus += 1000000000; }   /* SSS wrapped at 1000 s */
     if (dus > g_dsp_last) g_dsp_last = dus;
     off = (int64_t)arrived - dus;
-    if (!g_dsp_off || off < dsp_off_now(now)) { g_dsp_off = off; g_dsp_off_at = now; }
+    if (!g_dsp_off_set || off < dsp_off_now(now)) { g_dsp_off = off; g_dsp_off_at = now; g_dsp_off_set = 1; }
     host = dus + dsp_off_now(now);
     if ((e = strstr(txt, "ref=")) != 0 && strstr(txt, "avSync")) {
         char *end; long ref = strtol(e + 4, &end, 10);
@@ -558,20 +605,21 @@ static void dsp_header_stats(const char *txt)
 }
 static void tu_log(const unsigned char *b, unsigned n, uint64_t t)
 {
-    uint32_t v; uint64_t now = now_us(); int64_t el;
+    uint32_t v; uint64_t now = now_us(); int64_t el, clk_us; int clk;
     if (n < 24) return;
     memcpy(&v, b + 20, 4);
+    pthread_mutex_lock(&g_clkmu); clk = g_clk; clk_us = g_clk_us; pthread_mutex_unlock(&g_clkmu);
     /* Age of the picture on screen when the message left the DSP (ring arrival -> now, on the DSP clock):
        the ring -> screen latency plus the time it has been on screen so far. */
-    if (g_clk && v && t > g_clk_us) {
-        int age = (int)((int64_t)(t - g_clk_us) / 1000 - (int64_t)((uint64_t)v * 1000u / 45u / 1000u)) + g_vofs_ms;
+    if (clk && v && (int64_t)t > clk_us) {
+        int age = (int)(((int64_t)t - clk_us) / 1000 - (int64_t)((uint64_t)v * 1000u / 45u / 1000u)) + g_vofs_ms;
         pthread_mutex_lock(&g_latmu);
         if (age > -1000 && age < 3000) { if (!g_latd.tu_n || age > g_latd.tu_max) g_latd.tu_max = age; g_latd.tu_n++; g_latd.tu_sum += age; }
         pthread_mutex_unlock(&g_latmu);
     }
     if (v == g_tu_last || now - g_tu_lg < 500000u) return;
     g_tu_last = v; g_tu_lg = now;
-    el = g_clk ? (int64_t)(now - g_clk_us) : 0;
+    el = clk ? (int64_t)now - clk_us : 0;
     lg("TU shown pts %u (%d ms) clock %d ms -> %+d ms", (unsigned)v, (int)((uint64_t)v * 1000u / 45u / 1000u),
        (int)(el / 1000), (int)(el / 1000) - (int)((uint64_t)v * 1000u / 45u / 1000u));
 }
@@ -661,8 +709,10 @@ static void cb_drive_off(int why, uint64_t now)   /* g_clkmu held */
     }
     g_cb.why = why;
 }
+static int64_t g_vclk_us; static int g_vclk_set; static uint64_t g_vclk_at; static unsigned g_vslews;
 static void cb_reset(uint64_t now)      /* g_clkmu held: a new DSP session (live_once) */
 {
+    g_dsp_off = 0; g_dsp_off_set = 0; g_vclk_set = 0;
     g_cb.sess_us = now; g_cb.idr_us = 0; g_cb.last_us = 0; g_cb.nodrive_us = now; g_cb.n = 0; g_cb.tick64 = 0;
     memset(g_cb.bid, 0, sizeof g_cb.bid);
     g_cb.seen_stopped = g_cb.accepted = g_cb.frozen = g_cb.have_base = g_cb.first_logged = g_cb.fb_logged = g_cb.ever_drove = 0;
@@ -673,7 +723,7 @@ static void cb_reset(uint64_t now)      /* g_clkmu held: a new DSP session (live
 /* A new snapshot w taken at host time host (g_clkmu held). */
 static void cb_sample(const uint32_t *w, uint64_t host)
 {
-    int64_t v, off, bt64, clk, old = (int64_t)g_clk_us; uint32_t bp = w[CB_W_BASE_PTS], dt = 0, ref; int frozen, rebase = 0;
+    int64_t v, off, bt64, clk, old = g_clk_us; uint32_t bp = w[CB_W_BASE_PTS], dt = 0, ref; int frozen, rebase = 0;
     if (!g_cb.n) g_cb.tick64 = w[CB_W_TICK];
     else {
         uint64_t gap = host - g_cb.last_us;
@@ -758,7 +808,7 @@ static void cb_sample(const uint32_t *w, uint64_t host)
     } else if (!rebase && !frozen && (clk - old > 20000 || old - clk > 20000))
         lg("CLKBLK clock moved %+d ms (offset estimate)", (int)((clk - old) / 1000));
     if (!g_clk) { g_clk = 1; lg("CLOCK from the clock block: started %d ms ago -> live PTS", (int)(((int64_t)host - clk) / 1000)); }
-    g_clk_us = (uint64_t)clk;
+    g_clk_us = clk;
     clock_known(host);
 }
 static void cb_map(uint32_t phys)       /* g_clkmu held */
@@ -855,6 +905,7 @@ static void *cb_thread(void *u)
 }
 /* Start the clock block poll thread one priority above the main loop so snapshots are read promptly
  * even when the main loop is blocked on IPC or scheduling. */
+static pthread_t g_cb_tid; static int g_cb_started;
 static void cb_start(void)
 {
     pthread_t t; pthread_attr_t a; struct sched_param sp; int pol = 0, rc, prio = -1, mine = -1;
@@ -878,6 +929,7 @@ static void cb_start(void)
         g_clkblk = 0;
         return;
     }
+    g_cb_tid = t; g_cb_started = 1;
     lg("CLKBLK poll thread every %u ms at priority %d (main loop %d), after a snapshot asleep until %d ms before the next is due: the clock comes from the DSP clock block while it is valid, ref lines are compared",
        CB_POLL_US / 1000u, prio, mine, CB_EARLY_US / 1000);
 }
@@ -897,23 +949,22 @@ static int cb_level_ok(uint64_t now)     /* the block drives (or did less than C
 static unsigned cb_want_level(uint64_t now)   /* main loop: the DSP debug level the clock source needs */
 {
     unsigned hi = g_dbglvl < 80u ? 80u : g_dbglvl;
-    if (!g_clkblk) return g_dbglvl;
+    if (!g_clkblk) return hi;
     return cb_level_ok(now) ? (dbg_burst(now) ? hi : g_dbglvl) : hi;
 }
 /* Main loop: the clock used to stamp video PTS. Follows g_clk_us; steps larger than 20 ms while the clock block
  * drives (a rebase) are slewed at 50 ms per 100 ms so pictures are not abruptly shifted early or late. When the
  * ref lines drive the clock (which already slew), g_clk_us is used directly. */
-static uint64_t g_vclk_us, g_vclk_at; static unsigned g_vslews;
-static uint64_t vclk_update(uint64_t now)
+static int64_t vclk_update(uint64_t now)
 {
-    uint64_t c; int drive, clk; int64_t d, step;
+    int64_t c, d, step; int drive, clk;
     pthread_mutex_lock(&g_clkmu); c = g_clk_us; drive = g_cb.drive; clk = g_clk; pthread_mutex_unlock(&g_clkmu);
-    if (!clk) { g_vclk_us = 0; g_vclk_at = now; return 0; }
-    d = (int64_t)(c - g_vclk_us);
-    if (!g_vclk_us || !drive || (d <= CB_VSLEW_US && d >= -CB_VSLEW_US)) g_vclk_us = c;
+    if (!clk) { g_vclk_us = 0; g_vclk_set = 0; g_vclk_at = now; return 0; }
+    d = c - g_vclk_us;
+    if (!g_vclk_set || !drive || (d <= CB_VSLEW_US && d >= -CB_VSLEW_US)) { g_vclk_us = c; g_vclk_set = 1; }
     else {
         step = (int64_t)(now - g_vclk_at) / 2; if (step < 1000) step = 1000;
-        if (step >= (d < 0 ? -d : d)) g_vclk_us = c; else g_vclk_us = (uint64_t)((int64_t)g_vclk_us + (d < 0 ? -step : step));
+        if (step >= (d < 0 ? -d : d)) g_vclk_us = c; else g_vclk_us += (d < 0 ? -step : step);
         g_vslews++;
     }
     g_vclk_at = now;
@@ -956,7 +1007,7 @@ static void time_msg(const unsigned char *b, unsigned n, uint64_t t)
     uint32_t kind = 1, v = 0;
     if (n >= 28) memcpy(&kind, b + 24, 4);
     if (n >= 24) memcpy(&v, b + 20, 4);
-    if (kind == 1 && n >= 24) { g_tu_disp = v; g_tu_at = t; }   /* video flow control */
+    if (kind == 1 && n >= 24) { pthread_mutex_lock(&mqmu); g_tu_disp = v; g_tu_at = t; pthread_mutex_unlock(&mqmu); }   /* video flow control */
     if (kind == 1) { tu_log(b, n, t); return; }
     if (kind == 2 || kind == 4) {
         uint32_t bp; int have;
@@ -1015,11 +1066,11 @@ static void mq_drain(void)
         txt[k] = 0;
         pthread_mutex_lock(&g_clkmu);   /* the poll thread writes the clock too */
         if (!g_clk && (strstr(txt, "StartRefClk") || strstr(txt, "AVPipeReady"))) {
-            g_clk_us = now_us(); g_clk = 1; lg("CLOCK STARTED (DSP pipe ready) -> live PTS");
+            g_clk_us = (int64_t)now_us(); g_clk = 1; lg("CLOCK STARTED (DSP pipe ready) -> live PTS");
         }
         clock_from_line(txt, t);   /* refine clock start in DSP time */
         pthread_mutex_unlock(&g_clkmu);
-        if (strstr(txt, "avc: out")) { g_avc_at = t; g_avc_n++; }   /* "avc: out N ..." and "avc: output WxH ..." */
+        if (strstr(txt, "avc: out")) { pthread_mutex_lock(&mqmu); g_avc_at = t; g_avc_n++; pthread_mutex_unlock(&mqmu); }   /* "avc: out N ..." and "avc: output WxH ..." */
         { const char *fs = strstr(txt, "frm_start="); if (fs) vbuf_frm_start((uint32_t)strtoul(fs + 10, 0, 16)); }
         if (type != 1 && k > 3) dsp_header_stats(txt);
         if (n > 6 && b[6] == 0xe7 && type == 1) time_msg(b, n, t);   /* dispatch by kind (+24) */
@@ -1030,7 +1081,11 @@ static void mq_drain(void)
         else if (k > 3) lg("DSP(%02x/%u size=%u) %s", n > 6 ? b[6] : 0, (unsigned)type, size, txt);
         else lg("DSP msg id=0x%02x type=%u size=%u", n > 6 ? b[6] : 0, (unsigned)type, size);
     }
-    if (mq_lost) { lg("DSP msgs lost=%u", (unsigned)mq_lost); mq_lost = 0; }
+    {
+        unsigned lost;
+        pthread_mutex_lock(&mqmu); lost = mq_lost; mq_lost = 0; pthread_mutex_unlock(&mqmu);
+        if (lost) lg("DSP msgs lost=%u", lost);
+    }
 }
 static void *logger(void *u) { (void)u; thr_mark(TH_LOGGER); while (!g_quit) { mq_drain(); clock_seen_check(); trk_report(now_us(), 0); usleep(50000); } mq_drain(); trk_report(now_us(), 1); return 0; }
 /* SIGSEGV/SIGBUS: async-safe line with fault address, then exit 139. */
@@ -1052,59 +1107,132 @@ static void on_fault(int sig, siginfo_t *si, void *ctx)
 /* 128-byte command block, checksum = sum of words over header+payload (4-aligned) */
 static int send_cmd(const char *name, unsigned id, const void *payload, unsigned len)
 {
-    uint32_t b[32]; unsigned char *c = (unsigned char *)b; unsigned al = (len + 3) & ~3u, i; uint32_t sum = 0; int rc;
+    uint32_t b[32]; unsigned char *c = (unsigned char *)b; unsigned al, i; uint32_t sum = 0; int rc;
+    if (!d.cmd || len > sizeof b - 16u || (len && !payload)) {
+        lg("CMD %s id=0x%x len=%u invalid (cmd=%p)", name, id, len, d.cmd);
+        return -1;
+    }
+    al = (len + 3u) & ~3u;
     memset(b, 0, sizeof b);
     c[2] = 0xff; c[3] = 0xff; c[4] = 0xad; c[6] = (unsigned char)id; c[7] = (unsigned char)(id >> 8);
     c[8] = 2; c[10] = (unsigned char)len; c[11] = (unsigned char)(len >> 8);
     if (len) memcpy(c + 12, payload, len);
-    for (i = 0; i < (al + 12) / 4; i++) sum += b[i];
+    for (i = 0; i < (al + 12u) / 4u; i++) sum += b[i];
     memcpy(c + 12 + al, &sum, 4);
-    rc = dspipc_sendmessage(d.cmd, al + 0x10, b);
+    rc = dspipc_sendmessage(d.cmd, al + 0x10u, b);
     lg("CMD %s id=0x%x len=%u rc=%d", name, id, len, rc);
     return rc;
 }
 static int cmd_u32(const char *name, unsigned id, uint32_t v) { return send_cmd(name, id, &v, 4); }
 
+static int dsp_wait_flag(volatile int *flag, unsigned timeout_ms, int check_fatal)
+{
+    uint64_t end = now_us() + (uint64_t)timeout_ms * 1000u; int ok;
+    pthread_mutex_lock(&d.mu);
+    while (!*flag && (!check_fatal || !d.fatal) && !stop_requested() && (!g_parent_pid || getppid() == g_parent_pid)) {
+        uint64_t now = now_us(), rem; struct timespec t; int wrc;
+        if (now >= end) break;
+        rem = end - now; if (rem > 200000u) rem = 200000u;
+        cond_deadline(&t, (unsigned)((rem + 999u) / 1000u));
+        wrc = pthread_cond_timedwait(&d.cv, &d.mu, &t);
+        if (wrc && wrc != ETIMEDOUT) break;
+    }
+    ok = *flag;
+    pthread_mutex_unlock(&d.mu);
+    return ok;
+}
+
 static int dsp_open(void)
 {
     int rc; unsigned char lvl[4] = {(unsigned char)(g_vo_noclock ? DBG_OPEN_RETRY : g_dbglvl), DBG_OPT, 0, 0};
-    rc = dspipc_create("/dev/dspipc/dm642.0/", &d.h); lg("dspipc_create rc=%d h=%p", rc, d.h); if (rc) return -1;
-    rc = dspipc_alloc(d.h, 0x840c, &d.mem); lg("dspipc_alloc rc=%d ptr=%p id=%d", rc, (void *)d.mem.ptr, d.mem.id); if (rc) return -1;
+    dsp_cv_init();
+    d.h = 0;
+    rc = dspipc_create("/dev/dspipc/dm642.0/", &d.h); lg("dspipc_create rc=%d h=%p", rc, d.h);
+    if (rc || !d.h) { d.h = 0; lg("dsp.err.create_failed: dspipc_create failed (rc %d)", rc); return -1; }
+    d.mem.fd = -1; d.mem.ptr = 0; d.mem.id = 0;
+    rc = dspipc_alloc(d.h, 0x840c, &d.mem); lg("dspipc_alloc rc=%d ptr=%p id=%d", rc, (void *)d.mem.ptr, d.mem.id);
+    if (rc || !d.mem.ptr) { d.mem.ptr = 0; g_dsp_stuck = 1; lg("dsp.stuck.alloc_failed: dspipc_alloc failed (rc %d)", rc); return -1; }
     d.have_mem = 1; memset(d.mem.ptr, 0xff, 0x840c);
+    d.dbg = 0;
     rc = dspipc_opencommandchannel_prio(d.h, 0x15, on_cmd, &d, &d.dbg, g_rtprio ? g_rtprio : 10); lg("open dbg 0x15 rc=%d", rc);
-    rc = dspipc_opencommandchannel_prio(d.h, 0x14, on_cmd, &d, &d.cmd, g_rtprio ? g_rtprio : 10); lg("open cmd 0x14 rc=%d", rc); if (rc) return -1;
+    if (rc) { d.dbg = 0; lg("dsp.warn.open_dbg_failed: open dbg 0x15 failed (rc %d)", rc); }
+    d.cmd = 0;
+    rc = dspipc_opencommandchannel_prio(d.h, 0x14, on_cmd, &d, &d.cmd, g_rtprio ? g_rtprio : 10); lg("open cmd 0x14 rc=%d", rc);
+    if (rc || !d.cmd) { d.cmd = 0; g_dsp_stuck = 1; lg("dsp.stuck.open_cmd_failed: open cmd 0x14 failed (rc %d)", rc); return -1; }
     { int t; for (t = 0; t < 20; t++) {   /* retry while a previous session still releases stream 0x20 */
+        if (stop_requested() || (g_parent_pid && getppid() != g_parent_pid)) {
+            d.strm = 0; lg("open stream 0x20 aborted (stop=%d)", stop_requested()); return -1;
+        }
+        d.strm = 0;
         rc = dspipc_openstreamchannel_prio(d.h, 0x20, on_strm, on_buf, &d, &d.strm, g_rtprio ? g_rtprio : 10); lg("open stream 0x20 rc=%d try=%d", rc, t);
-        if (!rc) break; d.strm = 0; usleep(250000); } }
-    if (rc) { g_dsp_stuck = 1; lg("dsp.stuck.stream_held: stream 0x20 still held after 20 tries (rc %d): only a DSP reboot frees it", rc); return -1; }
-    send_cmd("SetDbgLvl", 0x82, lvl, 4);
-    send_cmd("GetBinInfo", 0x80, 0, 0);
+        if (!rc && d.strm) break;
+        d.strm = 0;
+        if (t + 1 < 20) usleep(250000); } }
+    if (rc || !d.strm) { d.strm = 0; g_dsp_stuck = 1; lg("dsp.stuck.stream_held: stream 0x20 still held after 20 tries (rc %d): only a DSP reboot frees it", rc); return -1; }
+    if (send_cmd("SetDbgLvl", 0x82, lvl, 4) || send_cmd("GetBinInfo", 0x80, 0, 0)) {
+        g_dsp_stuck = 1; lg("dsp.stuck.init_cmd_failed: initial DSP command failed"); return -1;
+    }
     return 0;
 }
 static int dsp_start(void)
 {
-    struct timespec t;
-    cmd_u32("MuteRampUp", 0xa2, 0x40000);
-    cmd_u32("MuteRampDown", 0xa3, 10);
-    cmd_u32("MuteTrigger", 0xa4, 0);
-    send_cmd("Start", 0xe1, 0, 0);
-    clock_gettime(CLOCK_REALTIME, &t); t.tv_sec += 2;
     pthread_mutex_lock(&d.mu);
-    while (!d.started) if (pthread_cond_timedwait(&d.cv, &d.mu, &t)) break;
+    d.started = 0; d.speed_ack = 0; d.resumed = 0;
     pthread_mutex_unlock(&d.mu);
-    lg("START wait started=%d", d.started);
-    cmd_u32("SetPlaySpeed", 0xed, 100);
-    send_cmd("Resume", 0xe8, 0, 0);
+    if (send_cmd("Start", 0xe1, 0, 0)) {
+        g_dsp_stuck = 1; lg("dsp.stuck.start_cmd_failed: Start command failed"); return -1;
+    }
+    dsp_wait_flag(&d.started, 2000u, 1);
+    lg("START wait started=%d fatal=%d stop=%d", d.started, d.fatal, stop_requested());
+    if (!d.started) {
+        if (stop_requested() || (g_parent_pid && getppid() != g_parent_pid)) return -1;
+        g_dsp_stuck = 1;
+        lg("dsp.stuck.no_start: DSP did not send AVP_EVENT_STARTED (fatal=%d): aborting before SetPlaySpeed/Resume/HEADER", d.fatal);
+        return -1;
+    }
+    if (d.fatal || stop_requested() || (g_parent_pid && getppid() != g_parent_pid)) return -1;
+    if (cmd_u32("SetPlaySpeed", 0xed, 100) || send_cmd("Resume", 0xe8, 0, 0)) {
+        g_dsp_stuck = 1; lg("dsp.stuck.resume_cmd_failed: SetPlaySpeed/Resume command failed"); return -1;
+    }
+    /* Wait briefly for Resume (0xe8) ack on 0x14 (or settle window) so HEADER does not race DSP stream buffer setup. */
+    dsp_wait_flag(&d.resumed, 200u, 1);
+    lg("RESUME wait speed_ack=%d resumed=%d fatal=%d", d.speed_ack, d.resumed, d.fatal);
+    if (d.fatal || stop_requested() || (g_parent_pid && getppid() != g_parent_pid)) return -1;
     return 0;
 }
 static void dsp_close(void)
 {
-    if (d.cmd) { send_cmd("Stop", 0xe2, 0, 0); usleep(300000); if (d.strm) dspipc_drain(d.strm); }
-    if (d.strm) dspipc_closechannel(d.strm);
-    if (d.cmd) dspipc_closechannel(d.cmd);
-    if (d.dbg) dspipc_closechannel(d.dbg);
-    if (d.have_mem) dspipc_free(d.h, &d.mem);
-    if (d.h) dspipc_destroy(&d.h);
+    int rc;
+    if (d.cmd) {
+        if (send_cmd("Stop", 0xe2, 0, 0) == 0) {
+            uint64_t end = now_us() + 400000u; int stopped;
+            pthread_mutex_lock(&d.mu);
+            while (!d.stopped) {
+                uint64_t now = now_us(); struct timespec t; int wrc;
+                if (now >= end) break;
+                cond_deadline(&t, (unsigned)((end - now + 999u) / 1000u));
+                wrc = pthread_cond_timedwait(&d.cv, &d.mu, &t);
+                if (wrc && wrc != ETIMEDOUT) break;
+            }
+            stopped = d.stopped;
+            pthread_mutex_unlock(&d.mu);
+            lg("STOP wait stopped=%d", stopped);
+            if (stopped) usleep(20000);   /* short settle after AVP_EVENT_STOPPED */
+        }
+        if (d.strm) {
+            rc = dspipc_drain(d.strm);
+            lg("dspipc_drain rc=%d", rc);
+            if (rc) {
+                g_dsp_stuck = 1;
+                lg("dsp.stuck.drain_failed: dspipc_drain failed (rc %d): only a DSP reboot frees the stream", rc);
+            }
+        }
+    }
+    if (d.strm) { rc = dspipc_closechannel(d.strm); if (rc) lg("close strm rc=%d", rc); }
+    if (d.cmd) { rc = dspipc_closechannel(d.cmd); if (rc) lg("close cmd rc=%d", rc); }
+    if (d.dbg) { rc = dspipc_closechannel(d.dbg); if (rc) lg("close dbg rc=%d", rc); }
+    if (d.have_mem) { rc = dspipc_free(d.h, &d.mem); if (rc) lg("dspipc_free rc=%d", rc); }
+    if (d.h) { rc = dspipc_destroy(&d.h); if (rc) lg("dspipc_destroy rc=%d", rc); }
     d.h = d.dbg = d.cmd = d.strm = 0; d.have_mem = 0;
     lg("DSP closed");
 }
@@ -1134,11 +1262,13 @@ static int pkt_flush(void)
     desc.r[0].size = 0x8000; desc.r[0].off = 0; desc.r[0].id = d.mem.id;
     desc.r[1].size = 0x400;  desc.r[1].off = 0x8000; desc.r[1].id = d.mem.id;
     pthread_mutex_lock(&d.mu); d.buf_back = 0; pthread_mutex_unlock(&d.mu);
-    t0 = now_us(); cn = g_cmd_n; g_probe_send = 0;
+    t0 = now_us();
+    pthread_mutex_lock(&mqmu); cn = g_cmd_n; pthread_mutex_unlock(&mqmu);
+    g_probe_send = 0;
     rc = dspipc_senddata(d.strm, &desc);
     t1 = now_us();
     if (rc) { lg("senddata mra=%u rc=%d", (unsigned)d.mra, rc); return -1; }
-    clock_gettime(CLOCK_REALTIME, &t); t.tv_sec += 10;
+    cond_deadline(&t, 10000u);
     pthread_mutex_lock(&d.mu);
     while (!d.buf_back) if (pthread_cond_timedwait(&d.cv, &d.mu, &t)) break;
     ok = d.buf_back; tb = g_buf_at; pthread_mutex_unlock(&d.mu);
@@ -1149,10 +1279,15 @@ static int pkt_flush(void)
         if (c > g_snd.call_max) g_snd.call_max = c;
         if (ds > g_snd.dsp_max) g_snd.dsp_max = ds;
         if (wk > g_snd.wake_max) g_snd.wake_max = wk;
-        if (t2 - t0 > 200000u)
+        if (t2 - t0 > 200000u) {
+            unsigned cmd_n_now; uint64_t cmd_at_now, cb_snap_us; int cb_drive; unsigned cb_aes;
+            pthread_mutex_lock(&mqmu); cmd_n_now = g_cmd_n; cmd_at_now = g_cmd_at; pthread_mutex_unlock(&mqmu);
+            pthread_mutex_lock(&g_clkmu); cb_drive = g_cb.drive; cb_snap_us = g_cb.snap_us; cb_aes = (unsigned)g_cb.snap[CB_W_AES]; pthread_mutex_unlock(&g_clkmu);
             lg("PACE slow packet %u: %u ms (call %u, return %u, wake %u), %u bytes; priority-10 probe's longest gap meanwhile %u ms; DSP messages meanwhile %u, the last %u ms ago; last clock snapshot %d ms ago, audio ES ring %u %%",
                (unsigned)d.mra, (unsigned)((t2 - t0) / 1000u), c / 1000u, ds / 1000u, wk / 1000u, (unsigned)pk.dlen, (unsigned)(g_probe_send / 1000u),
-               g_cmd_n - cn, (unsigned)((t2 - g_cmd_at) / 1000u), g_cb.drive ? (int)((t2 - g_cb.snap_us) / 1000u) : -1, g_cb.drive ? (unsigned)g_cb.snap[CB_W_AES] : 0u);
+               cmd_n_now - cn, cmd_at_now && t2 > cmd_at_now ? (unsigned)((t2 - cmd_at_now) / 1000u) : 0u,
+               cb_drive ? (int)((int64_t)(t2 - cb_snap_us) / 1000) : -1, cb_drive ? cb_aes : 0u);
+        }
         if (pk.dlen > DATA_MAX / 2u) { uint32_t dt = (uint32_t)(t2 - t0); if (dt > 40000u) dt = 40000u; g_pkt_us += ((int64_t)dt - (int64_t)g_pkt_us) / 8; }
     }
     if (!ok) { g_dsp_stuck = 1; lg("buffer return TIMEOUT mra=%u", (unsigned)d.mra); lg("dsp.stuck.buffer_kept: the DSP kept stream buffer %u for 10 s: only a DSP reboot frees the stream", (unsigned)d.mra); return -1; }
@@ -1371,21 +1506,33 @@ static int opt_take(const char *a, int apply, const char **why)
 int main(int argc, char **argv)
 {
     const char *logp = argc > 2 && argv[2][0] ? argv[2] : 0; int rc;
+    pthread_t lt, lw, pt; int lt_started = 0, lw_started = 0, pt_started = 0;
     /* argv[3..]: "key=value" options in any order: vlead=N (0..2000), dbglvl=N, vlate=N,
        rtprio=N, vflow=N, vpics=N, dbgburst=P/D. Retired (k_retired) and unknown options are logged below. */
     { int i; const char *why; for (i = 3; i < argc; i++) (void)opt_take(argv[i], 1, &why); }
     clock_gettime(CLOCK_MONOTONIC, &g_t0);
-    g_log = logp ? fopen(logp, "a") : 0;
+    g_parent_pid = getppid();
+    dsp_cv_init();
+    g_quit = 0; g_lq_quit = 0; g_cb_started = 0;
+    g_log = logp ? fopen(logp, "a") : 0; g_logpath = logp;
     signal(SIGPIPE, SIG_IGN);
     if (g_log) g_logfd = fileno(g_log);
     { struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_sigaction = on_fault; sa.sa_flags = SA_SIGINFO;
       sigaction(SIGSEGV, &sa, 0); sigaction(SIGBUS, &sa, 0); }
-    { pthread_t lt, lw; int lwrc = -1;
-      if (g_log) lwrc = start_thread_prio(&lw, lg_thread, 10);   /* log writer thread, below the main loop */
-      g_lq.run = !lwrc;
-      pthread_create(&lt, 0, logger, 0);
-      if (g_log && lwrc) lg("log writer thread not started (rc %d): every line waits for the HDD", lwrc); }
-    if (g_log) { pthread_t pt; if (start_thread_prio(&pt, probe_thread, 10)) lg("PACE probe thread not started"); }
+    if (g_log) {
+        int lwrc = start_thread_prio(&lw, lg_thread, 10);   /* log writer thread, below the main loop */
+        lw_started = !lwrc;
+        g_lq.run = lw_started;
+        if (lwrc) lg("log writer thread not started (rc %d): every line waits for the HDD", lwrc);
+    } else {
+        g_lq.run = 0;
+    }
+    if (pthread_create(&lt, 0, logger, 0) == 0) lt_started = 1;
+    else lg("logger thread not started");
+    if (g_log) {
+        if (start_thread_prio(&pt, probe_thread, 10) == 0) pt_started = 1;
+        else lg("PACE probe thread not started");
+    }
     if (g_rtprio) {      /* after starting the logger thread (which keeps the inherited priority) */
         struct sched_param sp; int pol = 0, was = -1, prc;
         if (!pthread_getschedparam(pthread_self(), &pol, &sp)) was = sp.sched_priority;
@@ -1400,10 +1547,20 @@ int main(int argc, char **argv)
         if (k == OPT_RETIRED) lg("opt.retired: OPTION RETIRED: \"%s\" is no longer an option (%s): ignored, nothing changes", argv[i], why);
         else if (k == OPT_REFUSED) lg("OPTION REFUSED: \"%s\" (unknown or out of range), its default is used", argv[i]); } }
     rc = live(0);
-    if (rc && g_dsp_stuck) { lg("the DSP is stuck: exit %d, the plugin reboots the DSP before the next session", AAP_EXIT_DSP_STUCK); rc = AAP_EXIT_DSP_STUCK; }
-    g_quit = 1; usleep(120000); mq_drain();
+    if (g_dsp_stuck || rc == AAP_EXIT_DSP_STUCK) {
+        lg("the DSP is stuck: exit %d, the plugin reboots the DSP before the next session", AAP_EXIT_DSP_STUCK);
+        rc = AAP_EXIT_DSP_STUCK;
+    }
+    g_quit = 1;
+    if (g_cb_started) { pthread_join(g_cb_tid, 0); g_cb_started = 0; }
+    if (lt_started) { pthread_join(lt, 0); lt_started = 0; }
+    mq_drain();
     lg("cicaalive exit rc=%d", rc);
-    g_lq_quit = 1; pthread_mutex_lock(&g_lq.mu); g_lq.run = 0; pthread_mutex_unlock(&g_lq.mu); lg_drain();
-    if (g_log) fclose(g_log);
+    g_lq_quit = 1;
+    if (pt_started) { pthread_join(pt, 0); pt_started = 0; }
+    if (lw_started) { pthread_join(lw, 0); lw_started = 0; }
+    pthread_mutex_lock(&g_lq.mu); g_lq.run = 0; pthread_mutex_unlock(&g_lq.mu);
+    lg_drain();
+    if (g_log) { g_logfd = -1; fclose(g_log); g_log = 0; }
     return rc;
 }

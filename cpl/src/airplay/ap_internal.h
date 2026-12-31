@@ -81,6 +81,8 @@ struct airplay_server {
     pthread_t accept_thread;
     atomic_bool stopping;
 
+    /* session_state(): whose state counts and telling it are one step. Taken before lock. */
+    pthread_mutex_t state_lock;
     /* Guards the session table, the active session and the input state below.
      * Held while an input report is written so a session cannot vanish under
      * the caller. */

@@ -37,6 +37,23 @@ void ap_server_state(struct airplay_server *server, enum airplay_state state)
         server->cb.session_state(server->user, state);
 }
 
+/* What s's connection has reached. While a phone's session runs (RECORD), only its own connection counts: another one,
+ * like the same phone's old one that times out after it is back, must not make it look ended. */
+static void session_state(struct ap_session *s, enum airplay_state state)
+{
+    struct airplay_server *server = s->server;
+    pthread_mutex_lock(&server->state_lock);
+    pthread_mutex_lock(&server->lock);
+    struct ap_session *active = server->active;
+    bool other = active && active != s && !atomic_load(&active->closed);
+    pthread_mutex_unlock(&server->lock);
+    if (other)
+        LOGI(TAG, "session %d beside the running one: its state (%d) does not count", s->id, (int)state);
+    else
+        ap_server_state(server, state);
+    pthread_mutex_unlock(&server->state_lock);
+}
+
 void ap_session_kill(struct ap_session *s, const char *reason)
 {
     if (!atomic_exchange(&s->closed, true))
@@ -584,7 +601,7 @@ static struct ap_pl *setup_session(struct ap_session *s, const struct ap_pl *req
         p += n + (p[n] == ',');
     }
     ap_pl_set(reply, "enabledFeatures", features);
-    ap_server_state(server, AIRPLAY_STATE_SETUP);
+    session_state(s, AIRPLAY_STATE_SETUP);
     return reply;
 }
 
@@ -877,7 +894,7 @@ static int handle(struct ap_session *s, const struct ap_rtsp_msg *req, struct ap
         server->active = s;
         pthread_mutex_unlock(&server->lock);
         if (!s->record_seen)
-            ap_server_state(server, AIRPLAY_STATE_ACTIVE);
+            session_state(s, AIRPLAY_STATE_ACTIVE);
         s->record_seen = true;
         return 200;
     }
@@ -966,7 +983,7 @@ static void session_cleanup(struct ap_session *s)
     ap_pair_setup_reset(&s->pair_setup);
     ap_srp_ahead_prepare(server); /* for the next connection */
     ap_net_close(s->fd);
-    ap_server_state(server, AIRPLAY_STATE_DISCONNECTED);
+    session_state(s, AIRPLAY_STATE_DISCONNECTED);
 }
 
 static void *control_main(void *arg)
@@ -977,7 +994,7 @@ static void *control_main(void *arg)
     uint8_t chunk[READ_CHUNK];
     const char *reason = "session closed";
 
-    ap_server_state(server, AIRPLAY_STATE_CONNECTED);
+    session_state(s, AIRPLAY_STATE_CONNECTED);
     uint64_t last_rx_ns = ap_monotonic_ns();
     while (!atomic_load(&s->closed)) {
         int n = ap_net_recv(s->fd, chunk, sizeof(chunk), AP_POLL_MS);
@@ -1061,7 +1078,7 @@ static void *control_main(void *arg)
                 ap_cipher_init(&s->cipher, read_key, write_key);
                 s->encrypted = true;
                 LOGI(TAG, "control encryption enabled (ChaCha20-Poly1305, salt Control-Salt)");
-                ap_server_state(server, AIRPLAY_STATE_VERIFIED);
+                session_state(s, AIRPLAY_STATE_VERIFIED);
                 /* Bytes already read past this request belong to the
                  * encrypted stream. */
                 ap_buf_consume(&plain, used);

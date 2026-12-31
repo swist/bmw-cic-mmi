@@ -593,14 +593,17 @@ static int ctl_xfer(struct usbd_pipe *ctl, pthread_mutex_t *lk, uint8_t rtype, u
  * So the eject is sent as soon as io-usb reports the CD-ROM, by a thread of its own (not the session): directly, when
  * our attach gets it before devb-umass does; else through devb-umass's own CD-ROM device once that is there
  * (DCMD_CAM_PASS_THRU, the same two commands), found by devb-umass's answer to its identity devctl, "0BDA-1A2B-...".
- * Nothing else is touched: no other USB device, no CD/DVD drive. Once per insertion: a dongle that does not switch
- * is not sent it again until it is plugged in again. */
+ * Nothing else is touched: no other USB device, no CD/DVD drive. The dongle can answer the eject with "passed" and stay
+ * a CD-ROM all the same (seen once). One that is still there CD_AGAIN_MS later is sent it again, by whichever of the
+ * two ways is open then, CD_EJECTS times per insertion at most. */
 
 #define CD_ATTACH_MS 250   /* how often the attach is tried while vdev-medialaunch looks the new CD-ROM over */
 #define CD_LOOK_MS 3000    /* that long after the insertion (on 1121A devb-umass has it 2 s after it) */
 #define CD_UMASS_MS 1000   /* after that, how often devb-umass's CD-ROM device is looked for */
 #define CD_NAME_MAX 96
 #define CD_DEVS_MAX 8
+#define CD_EJECTS 3        /* ejects sent per insertion */
+#define CD_AGAIN_MS 2000   /* between them: a dongle that switches is back 0.5 to 1.3 s after its eject */
 #define CD_SCSI_TRIES 5    /* eject commands devb-umass ended with a passing status, per insertion (see cd_scsi_class) */
 
 /* devb-umass's devctl that gives its USB device as "VVVV-PPPP-serial" (vendor and product id in hex, upper case),
@@ -721,6 +724,8 @@ static pthread_cond_t g_cd_c;
 static pthread_once_t g_cd_once = PTHREAD_ONCE_INIT;
 static unsigned g_cd_seq;     /* 0bda:1a2b insertions io-usb reported */
 static int64_t g_cd_seen_ms;  /* when the last one was */
+static unsigned g_cd_done;    /* the last insertion cd_thread is through with: its ejects sent, or failed for good */
+static int64_t g_cd_again_ms; /* an eject was sent: when the next one is due; 0 while none was, or it is overdue */
 static int g_cd_running;      /* cd_thread runs */
 
 static void cd_init(void)
@@ -744,6 +749,18 @@ static int cd_listed(usbd_device_instance_t *out)
         }
     pthread_mutex_unlock(&g_mx);
     return found;
+}
+
+/* The CD-ROM's eject is still to come (again): cd_thread waits until it can send it. *sent: one just was, so the dongle
+ * may be switching. */
+static int cd_pending(int *sent)
+{
+    int p;
+    pthread_mutex_lock(&g_cd_m);
+    p = g_cd_running && g_cd_done != g_cd_seq;
+    *sent = g_cd_again_ms != 0;
+    pthread_mutex_unlock(&g_cd_m);
+    return p;
 }
 
 enum { CD_SENT, CD_FAILED, CD_HELD };
@@ -802,6 +819,7 @@ struct cd_look {
     char told[CD_DEVS_MAX][CD_NAME_MAX];  /* could not be asked: said once, asked again at each look */
     int ntold;
     int scsi_tries;                       /* eject commands ended with a passing status */
+    int sent;                             /* ejects sent */
     int said;                             /* "held by another io-usb client" logged */
 };
 
@@ -921,9 +939,23 @@ static int cd_eject_once(const usbd_device_instance_t *inst, int late, struct cd
     return r;
 }
 
+/* With g_cd_m held; a cd_wake() ends it early. */
+static void cd_wait(int ms)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    ts.tv_sec += ms / 1000;
+    ts.tv_nsec += (long)(ms % 1000) * 1000000L;
+    if (ts.tv_nsec >= 1000000000L) {
+        ts.tv_sec++;
+        ts.tv_nsec -= 1000000000L;
+    }
+    pthread_cond_timedwait(&g_cd_c, &g_cd_m, &ts);
+}
+
 static void *cd_thread(void *arg)
 {
-    unsigned done = 0, seq = 0;
+    unsigned seq = 0;
     static struct cd_look look; /* only this thread's (one runs at a time); 3 KB off its stack */
     usbd_device_instance_t inst;
     (void)arg;
@@ -932,29 +964,31 @@ static void *cd_thread(void *arg)
         if (g_cd_seq != seq) { /* a new insertion: its own try, from the start */
             seq = g_cd_seq;
             memset(&look, 0, sizeof(look));
+            g_cd_again_ms = 0;
         }
-        if (seq == done) { /* sent, or failed for good: wait for it to leave or come again */
+        if (seq == g_cd_done) { /* sent, or failed for good: wait for it to leave or come again */
             pthread_cond_wait(&g_cd_c, &g_cd_m);
             continue;
         }
-        int late = now_ms() - g_cd_seen_ms >= CD_LOOK_MS;
-        pthread_mutex_unlock(&g_cd_m);
-        int r = cd_eject_once(&inst, late, &look);
-        pthread_mutex_lock(&g_cd_m);
-        if (r != CD_HELD) {
-            done = seq;
+        int64_t now = now_ms();
+        if (now < g_cd_again_ms) {
+            cd_wait((int)(g_cd_again_ms - now));
             continue;
         }
-        int ms = late ? CD_UMASS_MS : CD_ATTACH_MS;
-        struct timespec ts;
-        clock_gettime(CLOCK_MONOTONIC, &ts);
-        ts.tv_sec += ms / 1000;
-        ts.tv_nsec += (long)(ms % 1000) * 1000000L;
-        if (ts.tv_nsec >= 1000000000L) {
-            ts.tv_sec++;
-            ts.tv_nsec -= 1000000000L;
-        }
-        pthread_cond_timedwait(&g_cd_c, &g_cd_m, &ts);
+        int late = now - g_cd_seen_ms >= CD_LOOK_MS, again = g_cd_again_ms != 0;
+        g_cd_again_ms = 0;
+        pthread_mutex_unlock(&g_cd_m);
+        if (again)
+            LOGI(TAG, "still in 0bda:1a2b CD-ROM mode %d s after its eject: sending it again (%d of %d)",
+                 CD_AGAIN_MS / 1000, look.sent + 1, CD_EJECTS);
+        int r = cd_eject_once(&inst, late, &look);
+        pthread_mutex_lock(&g_cd_m);
+        if (r == CD_SENT && ++look.sent < CD_EJECTS)
+            g_cd_again_ms = now_ms() + CD_AGAIN_MS;
+        else if (r != CD_HELD)
+            g_cd_done = seq;
+        else
+            cd_wait(late ? CD_UMASS_MS : CD_ATTACH_MS);
     }
     g_cd_running = 0;
     pthread_mutex_unlock(&g_cd_m);
@@ -1182,6 +1216,13 @@ int cp_rtl_qnx_probe(int wait_ms)
  * later, so EBUSY is waited out, up to the open's deadline. Any other error ends it at once. */
 #define ATTACH_RETRY_MS 250
 
+/* An open that finds the dongle still a CD-ROM whose eject is to come (devb-umass has it: about a minute, see above)
+ * waits for it, this long at most from its start (CD_AFTER_MS more when one was just sent). From the eject on, the
+ * Wi-Fi/Bluetooth device has CD_AFTER_MS more to come and to be attached (vdev-medialaunch looks each of its interfaces
+ * over first). */
+#define CD_OPEN_MAX_MS 120000
+#define CD_AFTER_MS 15000
+
 static int attach_wait(usbd_device_instance_t *in, const char *what, int64_t deadline_ms, int (*cancelled)(void),
                        struct usbd_device **dev)
 {
@@ -1217,8 +1258,8 @@ struct cp_rtl_qnx *cp_rtl_qnx_open(int64_t deadline_ms, int (*cancelled)(void),
                                    struct rtl_usb **wlan_out, struct bt_hci_usb **bt_out)
 {
     usbd_device_instance_t wlan_in, bt_in;
-    int has_wlan = 0, has_bt = 0, has_cdrom = 0;
-    int64_t wlan_since = 0;
+    int has_wlan = 0, has_bt = 0, has_cdrom = 0, waits = 0;
+    int64_t wlan_since = 0, t0 = now_ms();
 
     if (wlan_out)
         *wlan_out = NULL;
@@ -1257,6 +1298,18 @@ struct cp_rtl_qnx *cp_rtl_qnx_open(int64_t deadline_ms, int (*cancelled)(void),
         pthread_mutex_unlock(&g_mx);
 
         /* A CD-ROM: its eject is under way (cd_thread, from its insertion); WLAN and Bluetooth come after it. */
+        int sent;
+        if (has_cdrom && cd_pending(&sent)) {
+            int64_t now = now_ms();
+            if (now - t0 >= CD_OPEN_MAX_MS + (sent ? CD_AFTER_MS : 0))
+                break;
+            if (now + CD_AFTER_MS > deadline_ms) {
+                deadline_ms = now + CD_AFTER_MS;
+                if (!sent && !waits++)
+                    LOGI(TAG, "still in 0bda:1a2b CD-ROM mode, its eject is to come: the open waits for it, %d s at most",
+                         CD_OPEN_MAX_MS / 1000);
+            }
+        }
         if (has_wlan && has_bt && bt_in.iface == 0)
             break;
         if (has_wlan && !wlan_since)

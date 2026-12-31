@@ -329,7 +329,8 @@ static int take_output(struct audio_stream *s, uint64_t now)
     struct audio *a = s->audio;
     if (a->owner == s)
         return 1;
-    if (a->owner && s->rank <= a->owner->rank && now - a->owner->last_us <= OWNER_IDLE_US)
+    if (a->owner && s->rank <= a->owner->rank &&
+        (now <= a->owner->last_us || now - a->owner->last_us <= OWNER_IDLE_US))
         return 0;
     LOGI(TAG, "%s takes the output%s%s", s->label, a->owner ? " from " : "", a->owner ? a->owner->label : "");
     a->owner = s;
@@ -366,8 +367,8 @@ void audio_stream_packet(struct audio_stream *s, const uint8_t *data, size_t len
         }
     }
     a = s->audio;
-    now = dsp_now_us();
     pthread_mutex_lock(&a->lock);
+    now = dsp_now_us();
     if (take_output(s, now)) {
         int16_t first[2] = {0, 0};
         size_t out;

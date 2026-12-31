@@ -64,15 +64,18 @@ void clkpub_host_set(uint32_t addr, uint32_t value)
 #pragma DATA_ALIGN(blk, 128)
 #pragma DATA_ALIGN(stack, 8)
 static uint32_t ctl[32], ctl2[32], blk[32];
-static uint8_t stack[2048];
+static uint8_t stack[4096];        /* as BMW's own tasks (thread_create: 0x1000) */
 #else
 static uint32_t ctl[32] __attribute__((aligned(128))), ctl2[32] __attribute__((aligned(128)));
 static uint32_t blk[32] __attribute__((aligned(128)));
 #endif
 #define BLK_ODD 16u                         /* blk[16]: the odd seq written first */
 
-/* set by the decode task (clkpub_session), read by ours */
-static volatile struct { uint32_t session, mbox, gen; int made; } C;
+/* set by the decode task (clkpub_session, clkpub_stop), read by ours (clkpub_pass); session, mbox and gen are
+ * written and snapshotted together with interrupts off. busy: a pass took a snapshot with a mailbox and has not
+ * ended (clkpub_stop waits for it). */
+static volatile struct { uint32_t session, mbox, gen; int made, busy; uint32_t warned; } C;
+#define CLKPUB_STOP_WAIT_MS 200u
 /* our task's own */
 static struct {
     uint32_t gen, pass, seq, period, rebases, last_pts, last_tick;
@@ -94,15 +97,18 @@ static void clk_task(void)
 
 void clkpub_session(uint32_t session, uint32_t mbox)
 {
+    uint32_t key = HWI_OFF();
     C.session = session;
     C.mbox = mbox;
     C.gen++;
+    HWI_RESTORE(key);
     if (C.made)
         return;
-    C.made = 1;
+    /* not made yet, or the lock / the task failed before: tried again at every session (C.made only on success) */
     if (pcim_init() != PCIM_OK) {
         clkpub_stats.task = (uint32_t)-1;
-        LOG((L, "clk: PCI master lock FAILED: no clock block"));
+        if (C.warned++ < 4u)
+            LOG((L, "clk: PCI master lock FAILED: no clock block this session"));
         return;
     }
 #ifdef _TMS320C6X
@@ -116,14 +122,37 @@ void clkpub_session(uint32_t session, uint32_t mbox)
         attrs[5] = (uint32_t)(uintptr_t)"clkpub";
         t = ((tsk_create_fn)IMG_TSK_CREATE)(clk_task, attrs, 0);
         clkpub_stats.task = t ? 1u : (uint32_t)-1;
-        LOG((L, "clk: task %s (priority %d, default priority %d)", t ? "made" : "FAILED: no clock block",
-             CLKPUB_TSK_PRI, ((const int32_t *)IMG_TSK_ATTRS_DEFAULT)[0]));
+        C.made = t != 0;
+        if (t || C.warned++ < 4u)
+            LOG((L, "clk: task %s (priority %d, default priority %d)",
+                 t ? "made" : "FAILED: no clock block this session", CLKPUB_TSK_PRI,
+                 ((const int32_t *)IMG_TSK_ATTRS_DEFAULT)[0]));
     }
 #else
     (void)clk_task;
     clkpub_stats.task = 1;
+    C.made = 1;
 #endif
 }
+
+void clkpub_stop(void)
+{
+    uint32_t key, i;
+    key = HWI_OFF();
+    C.mbox = 0;
+    C.session = 0;
+    C.gen++;
+    HWI_RESTORE(key);
+    /* a pass that took its snapshot before ends its transfers to the old mailbox (it runs above the caller's
+     * priority, so it only waits here for the lock or a transfer): from its end on the task does no PCI at all */
+    for (i = 0; i < CLKPUB_STOP_WAIT_MS && C.busy; i++)
+        pcim_sleep(1);
+    clkpub_stats.stops++;
+    if (C.busy)
+        LOG((L, "clk: stop: a pass still runs after %d ms", CLKPUB_STOP_WAIT_MS));
+}
+
+static void pass(uint32_t gen, uint32_t mbox, uint32_t session);
 
 /* the host's clock control, twice until two reads agree (the host writes enable 0, fields, enable 1) */
 static int read_ctl(uint32_t mbox)
@@ -150,8 +179,8 @@ static int read_ctl(uint32_t mbox)
 static void fill(void *ctx, uint32_t wait)
 {
     uint32_t key, tick, pts, btick, mode, speed, cur, ref;
+    uint32_t session = *(const uint32_t *)ctx;      /* the pass's snapshot, not C.session (a new SEI may be in) */
     int normal;
-    (void)ctx;
     key = HWI_OFF();
     tick = RDW(IMG_DSP_MS_TICK);
     pts = RDW(IMG_AVS_BASE_PTS);
@@ -162,7 +191,8 @@ static void fill(void *ctx, uint32_t wait)
     blk[CLK_K_AERR] = RDW(IMG_AVS_AUD_ERR);
     blk[CLK_K_AES] = RDW(IMG_AES_FILL_PCT);
     cur = RDW(IMG_TVO_CUR_DISPLAY);
-    blk[CLK_K_DISP] = cur >= 0x80000000u && cur < 0x82000000u ? RDW(cur + 0x40u) : 0xffffffffu;
+    /* SDRAM, word aligned, and cur + 0x40 still in it */
+    blk[CLK_K_DISP] = cur >= 0x80000000u && cur <= 0x81ffffbcu && !(cur & 3u) ? RDW(cur + 0x40u) : 0xffffffffu;
     blk[CLK_K_READY] = RDW(IMG_TVO_READY_COUNT);
     HWI_RESTORE(key);
     /* avSync_clock_now 0x81f12a74 on the same words */
@@ -187,7 +217,7 @@ static void fill(void *ctx, uint32_t wait)
     blk[CLK_K_MODE] = mode;
     blk[CLK_K_SPEED] = speed;
     blk[CLK_K_REBASES] = K.rebases;
-    blk[CLK_K_SESSION] = C.session;
+    blk[CLK_K_SESSION] = session;
     blk[CLK_K_LOCKWAIT] = ht_us(wait);
     blk[BLK_ODD] = K.seq - 1u;
     if (wait > clkpub_stats.wait_max)
@@ -198,12 +228,26 @@ static void fill(void *ctx, uint32_t wait)
 
 void clkpub_pass(void)
 {
-    uint32_t gen = C.gen, mbox = C.mbox, session = C.session;
+    uint32_t gen, mbox, session, key;
+    clkpub_stats.passes++;
+    key = HWI_OFF();
+    gen = C.gen;
+    mbox = C.mbox;
+    session = C.session;
+    C.busy = mbox != 0;
+    HWI_RESTORE(key);
+    if (mbox) {
+        if (pcim_hooks_seen())
+            pass(gen, mbox, session);
+        C.busy = 0;
+    }
+}
+
+/* one pass on a snapshot of (gen, mbox, session), mbox not 0 */
+static void pass(uint32_t gen, uint32_t mbox, uint32_t session)
+{
     pcim_seg_t sg[3];
     int e;
-    clkpub_stats.passes++;
-    if (!mbox || !pcim_hooks_seen())
-        return;
     if (gen != K.gen) {             /* a new session / address: seq from 0, the control read now */
         K.gen = gen;
         K.pass = 0;
@@ -227,8 +271,8 @@ void clkpub_pass(void)
                  K.enabled ? "on" : "off", ctl[CLK_C_MAGIC], ctl[CLK_C_VERSION], ctl[CLK_C_SESSION],
                  ctl[CLK_C_ENABLE], K.period, e));
     }
-    if (!K.enabled)
-        return;
+    if (!K.enabled || C.gen != gen)
+        return;                     /* (stopped or another session since the snapshot: nothing to the old page) */
     sg[0].dsp = blk + BLK_ODD;
     sg[0].bus = mbox + CLKPUB_BLK + 4u * CLK_K_SEQ;
     sg[0].n = 4u;
@@ -238,7 +282,7 @@ void clkpub_pass(void)
     sg[2].dsp = blk;
     sg[2].bus = mbox + CLKPUB_BLK;
     sg[2].n = 8u;
-    e = pcim_sync_list(sg, 3, fill, 0);
+    e = pcim_sync_list(sg, 3, fill, &session);
     if (e) {
         clkpub_stats.errors++;
         if (clkpub_stats.errors <= 4u || clkpub_stats.errors % 1024u == 0)

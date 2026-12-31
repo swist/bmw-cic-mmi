@@ -163,6 +163,9 @@ void cpr_session_ahead(void);
 /* The current session id (0 = none) and a counter that changes with every new session. */
 uint32_t cpr_session(unsigned *gen);
 
+/* 1 once the DSP has written a picture of the current session into a surface. */
+int cpr_picture_done(void);
+
 /* The SEI for the current session as a 4-byte-length-prefixed NAL (the frame record's
  * form): writes 4 + CPR_SEI_LEN bytes and returns that, or 0 when nothing is to be sent
  * (route off, no session, no mailbox). */
@@ -176,6 +179,14 @@ size_t cpr_sei_record(uint8_t *out, size_t cap, uint32_t *session, uint32_t *bus
  * access unit reached video_frame, kept for the last CPR_ARRIVALS records (latency). */
 #define CPR_ARRIVALS 512u
 void cpr_frame_sent(uint32_t sei_session, uint64_t arrival_us);
+/* Reserve/rollback pair for video_dsp.c so CPR_H_SENT is published before r->wpos becomes
+ * visible to a higher-priority reader, and rolled back if the ring put fails. */
+struct cpr_sent_tok {
+    uint32_t session;
+    int state;
+};
+struct cpr_sent_tok cpr_frame_reserve(uint32_t sei_session, uint64_t arrival_us, uint32_t *tag_out);
+void cpr_frame_rollback(struct cpr_sent_tok tok);
 /* The record's tag, asked before it is put: session (low 16 bits) << 16 | 1 when cpr_frame_sent will
  * count it, else 0. cicaalive drops waiting records to catch up and reports those that counted in the
  * ring header's pad[3] as session << 16 | dropped (mod 2^16). cpr_reader_dropped(that word) takes them off the sent count: they never reach the decoder, and with sent - decoded >= 2 for
@@ -198,6 +209,13 @@ struct cpr_config {
 };
 void cpr_host_configure(const struct cpr_config *c);
 void cpr_host_disable(void);
+/* Clears stale CPR_D_STATE and CPR_D_LAST_ERR in the mailbox (e.g. after a dead/rebooted DSP
+ * left CPR_D_STATE == 1 while CPR_H_ENABLE == 0). */
+void cpr_clear_dsp_state(void);
+/* Async-signal-safe emergency disable for process exit and fatal signal handlers: lockless
+ * volatile stores clearing CPR_H_ENABLE and CPC_H_ENABLE before HmiMain's anonymous mailbox
+ * page is reclaimed. */
+void cpr_emergency_disable(void);
 
 /* Carmine BAR2 as read by cpr_prepare (0 if not read). */
 struct cpr_bar {

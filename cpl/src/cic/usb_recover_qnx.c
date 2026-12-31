@@ -48,10 +48,12 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "cpl_paths.h"
+#include "log_turn.h"
 #endif
 
 #if defined(__QNXNTO__) || defined(CP_EHCI_HOST_TEST)
@@ -1196,6 +1198,9 @@ int cp_iousb_stop(void)
     if (pid > 0 && access(CPL_LOGS_ON, F_OK) == 0) {
         char cmd[160];
         int st, sh;
+        struct stat s;
+        if (stat(CPL_LOGDIR "/pidin_iousb.txt", &s) == 0 && s.st_size > CPL_LOG_MAX)
+            cpl_log_aside(CPL_LOGDIR "/pidin_iousb.txt");
         snprintf(cmd, sizeof(cmd), "on -p 9 pidin -p %d >> " CPL_LOGDIR "/pidin_iousb.txt 2>&1", pid);
         sh = spawnl(P_NOWAIT, "/bin/ksh", "ksh", "-c", cmd, NULL);
         for (h = 0; sh > 0 && h < 40 && waitpid(sh, &st, WNOHANG) == 0; h++)

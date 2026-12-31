@@ -48,6 +48,13 @@ static void route(int keep)
     assert(l1_arm(ask) == 0);
 }
 
+static void watch(long long now)
+{
+    pthread_mutex_lock(&g_l1m);
+    auto_watch_locked(now);
+    pthread_mutex_unlock(&g_l1m);
+}
+
 static void first_picture(int keep)
 {
     int cid = keep ? keep : CPL_L1_CID_NONE, hmi[2] = {256, 28}, n;
@@ -70,11 +77,11 @@ static void first_picture(int keep)
     may = 1; no_view = 1;
     l1_flip(0, 0);
     may = 0;
-    auto_watch(l1_now_ms());
+    watch(l1_now_ms());
     assert(is(1, 256, 0) && l1_state() == L1ST_GIVEN);
     may = 1;                                                      /* and comes back: ours again */
     L1S.again_hold = 0;
-    auto_watch(l1_now_ms()); auto_watch(l1_now_ms());
+    watch(l1_now_ms()); watch(l1_now_ms());
     assert(is(1, cid, 0) && l1_state() == L1ST_TAKEN);
     l1_show_hook(hmi, 2, 0);                                      /* the camera's list passes, L1 is given back first */
     assert(is(2, 256, 28) && l1_state() == L1ST_BLOCKED);

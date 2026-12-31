@@ -7,10 +7,12 @@
  * (a global, returned by sb_get) with sb_set(sb, text, &icon [, temporary]). The text shown is at sb+200 and its icon
  * at sb+0xc4. The newer builds (4 arguments) keep a base text beside it: a temporary text replaces only what is shown,
  * and an empty temporary text shows the base again. B1009-500-1019C's setter has no such mode (3 arguments): the
- * text found there is kept here and written back. B1003-500-0947B's has 3 arguments too, but takes the icon itself, not
- * a pointer to it: that build has no ResourceHandle, its ids are plain values, and -1 is no icon. Beside an icon HmiMain
+ * text found there is kept here and written back. The builds before it (B1003-500-0947B / D, B0909-500-0920E) have no
+ * ResourceHandle: their ids are plain values, the setter takes the icon itself, not a pointer to it, and -1 is no icon.
+ * B0909-500-0920E has no status bar object either: its setter (text, icon) writes the status bar's source label, a
+ * CGfxLabel in a global pointer with its text at +0x60, and the icon's id in another global. Beside an icon HmiMain
  * gives the text 110 pixels, too few for "CarPlay", which it then cuts; without one 165. So it is written without an
- * icon (handle 0, ResourceHandleInvalid; -1 on 0947B), as HmiMain does for a station's name.
+ * icon (handle 0, ResourceHandleInvalid; -1 for an id), as HmiMain does for a station's name.
  * The bar (CPeerL6StatusbarNormal) copies the text into its label when the setter notifies it, but asks for a repaint
  * only if it is visible then (read in B1107-501-1123L), and a text equal to the label's changes nothing. Ours is written
  * while CarPlay's picture hides the bar, and a car showed "AUX" on it after leaving CarPlay although the object still
@@ -24,7 +26,8 @@
  * after BMW's own refresh or layout ran, through replaced vtable slots. The page is remembered for the next track, and
  * forgotten in its destructor entries, so a destroyed page is never touched: the two slots of its vtable, and the two of
  * the vtable of its second base (the object at +0x14), which are thunks to the same two functions. Every other source, and a page of
- * another ProcUnit, is BMW's alone.
+ * another ProcUnit, is BMW's alone. The slots, the way ids are passed and where a content keeps them are those of
+ * 1019C and later; the builds before it differ (PageForm).
  *
  * THmiString<unsigned short> is one pointer to UTF-16 data, after a 12-byte header {refs, length, capacity}. Its
  * assignment shares the source's buffer when refs >= 0 and copies it when refs < 0. Every string handed to HmiMain
@@ -37,27 +40,62 @@
 namespace cpl_meta_hmi_impl {
 
 /* ---------------- per build ---------------- */
+enum { PAGE_LINES = 3, PAGE_COUNT = 6, PAGES_KEPT = 4 };
+/* How a line of builds has the entertainment details page (byte offsets). */
+struct PageForm {
+    unsigned short refresh, layout;             /* the page's vtable slots */
+    unsigned short base_top, base_dtor, base_dtor_del;   /* its second base's vtable, right after: the offset-to-top word
+                                                   (minus the base's place in the object) and the two destructors */
+    unsigned short set_visible, peer, content;  /* CHmiLabel's: setVisible, the component's window (page_place moves it),
+                                                   its content */
+    unsigned char id_by_value;                  /* the content's setId takes the id itself, not a pointer to it */
+    unsigned char id_at;                        /* CHmiContentData: the id shown */
+    unsigned char str_at, str_inline;           /* its THmiString: a pointer to it, or (inline) itself */
+    unsigned short cm_at;                       /* 0: the page keeps its source, 0x24 after page_icons; else the page's
+                                                   connection master, whose current source (cur_source) it shows */
+    unsigned long icon[PAGE_LINES], empty;      /* BMW's iPod icons (artist, album, title), HmiMain's empty text */
+    const unsigned char *sig_refresh, *sig_layout;   /* where kPageSigs' bytes are not this form's; 0: they are */
+};
+/* B1009-500-1019C and later: ids are ResourceHandles (0x1....... an icon, 0x2....... a text). */
+const PageForm kPageStd = {0x34, 0x38, 0x58, 0x60, 0x64, 0x5c, 0xc0, 0xe0, 0, 0xc, 0xc, 0, 0,
+                           {0x1000deeaUL, 0x1000dee3UL, 0x1000dc5bUL}, 0x20000001UL, 0, 0};
+/* B1003-500-0947B / D: plain ids, CHmiLabel has one virtual function less. */
+const unsigned char kSig0947Refresh[16] = {0x17,0xc7,0x17,0xdc,0x0c,0x3c,0x28,0x91,0x18,0x3f,0xf3,0x6e,0x43,0x6d,0x15,0xd0};
+const PageForm kPage0947 = {0x34, 0x38, 0x58, 0x60, 0x64, 0x5c, 0xbc, 0xdc, 1, 0xc, 0xc, 0, 0,
+                            {0xdeeaUL, 0xdee3UL, 0xdc5bUL}, 1, kSig0947Refresh, 0};
+/* B0909-500-0920E: plain ids, the page has one virtual function less, a content holds its string itself. */
+const unsigned char kSig0920Refresh[16] = {0x18,0xc7,0x18,0xdc,0x0c,0x3c,0x2a,0x91,0x18,0x3f,0xf3,0x6e,0x43,0x6d,0x16,0xd0};
+const unsigned char kSig0920Layout[16] = {0x22,0x4f,0x0a,0xc7,0x09,0xdc,0x0c,0x3c,0xe8,0x7f,0xf3,0x6e,0x43,0x6a,0x08,0xd1};
+const PageForm kPage0920 = {0x30, 0x34, 0x50, 0x58, 0x5c, 0x58, 0xbc, 0xdc, 1, 0x20, 0x24, 1, 0x2c,
+                            {0xdeeaUL, 0xdee3UL, 0xdc5bUL}, 1, kSig0920Refresh, kSig0920Layout};
+
 struct MetaBuild {
     const char* version;            /* the HmiMain profile's name: this, alone or before a space */
     unsigned long vt_label, vt_content;  /* CHmiLabel, CHmiContentData vptrs (vtable + 8) */
     unsigned long sb_get, sb_set;   /* status bar object getter, text setter */
-    unsigned char sb_args;          /* 4: (sb, text, &icon, temporary); 3: (sb, text, &icon); 2: (sb, text, icon) */
+    unsigned char sb_args;          /* 4: (sb, text, &icon, temporary); 3: (sb, text, &icon); 2: (sb, text, icon);
+                                       1: (text, icon), and sb_get is no function but where the label's pointer is */
     unsigned long cur_source;       /* (connection master, sink) -> the sink's current EAudioSource; 0947B's takes the
                                        connection master alone (sink 0) and leaves the second argument unread */
     /* The entertainment details page: its vptr (0: not supported in this build), the functions in its slots +0x34, +0x38,
-     * +0 and +4, the function that places one line, the offset of its icon array (the text array is 0x10 and the source
-     * 0x24 after it). */
+     * +0 and +4 (or its form's), the function that places one line, the offset of its icon array (the text array is 0x10
+     * and the source 0x24 after it). */
     unsigned long vt_page, page_refresh, page_layout, page_dtor, page_dtor_del, page_place;
     unsigned short page_icons;
     /* First 16 bytes of sb_get, sb_set and cur_source as read; 0: the arrays below (by sb_args for sb_set). */
     const unsigned char *sig_sb_get, *sig_sb_set, *sig_cur_source;
     const unsigned char* sig_page;  /* 5 x 16 bytes, in the order of kPageSigs, then the two thunks' first 16; 0: the real ones */
+    const PageForm* form;           /* 0: kPageStd */
+    unsigned long sb_label_vt, sb_icon;  /* sb_args 1: CGfxLabel's vptr, where the icon's id is */
 };
 
 /* B1003-500-0947B's setter and current source: their code is 1019C's (sb_set but for the icon taken by value), only
- * the offsets of their GOT pointer differ. */
+ * the offsets of their GOT pointer differ. B0909-500-0920E's current source starts with the same bytes. */
 const unsigned char kSig0947BSbSet[16] = {0x86,0x2f,0x96,0x2f,0xc6,0x2f,0xe6,0x2f,0x22,0x4f,0x0c,0xc7,0x0b,0xdc,0x0c,0x3c};
 const unsigned char kSig0947BCurSource[16] = {0xc6,0x2f,0xe6,0x2f,0x22,0x4f,0x0e,0xc7,0x0d,0xdc,0x0c,0x3c,0xfc,0x7f,0x48,0x24};
+/* B0909-500-0920E's setter (text, icon), and the 4-argument one of B1103-500-1048A / 1049A: 1123S's without its logging. */
+const unsigned char kSig0920SbSet[16] = {0x86,0x2f,0x96,0x2f,0xa6,0x2f,0xc6,0x2f,0xe6,0x2f,0x22,0x4f,0x32,0xc7,0x32,0xdc};
+const unsigned char kSig1048SbSet[16] = {0x86,0x2f,0x96,0x2f,0xa6,0x2f,0xc6,0x2f,0xe6,0x2f,0x22,0x4f,0x1e,0xc7,0x1e,0xdc};
 
 /* Read in each build's HmiMain (static reading, nothing ran). Addresses as loaded (text 0x08040000). The first three
  * were read in a disassembler; the others were ported from them (1123S or 1019C) by matching each function the row
@@ -66,85 +104,104 @@ const MetaBuild kMetaBuilds[] = {
     /* B1107-501-1123S Build 46 */
     {"B1107-501-1123S", 0x091bbfb8UL, 0x091bb928UL,
      0x089b61f4UL, 0x089b6bf4UL, 4, 0x0899e8fcUL,
-     0x0917e874UL, 0x0898b818UL, 0x08991a68UL, 0x08247244UL, 0x0824728cUL, 0x08992650UL, 0x440, 0, 0, 0, 0},
+     0x0917e874UL, 0x0898b818UL, 0x08991a68UL, 0x08247244UL, 0x0824728cUL, 0x08992650UL, 0x440, 0, 0, 0, 0, 0, 0, 0},
     /* B1107-501-1121A Build 11 */
     {"B1107-501-1121A", 0x091ba670UL, 0x091b9fe0UL,
      0x089b5058UL, 0x089b5a58UL, 4, 0x0899d760UL,
-     0x0917cf30UL, 0x0898a67cUL, 0x089908ccUL, 0x08247084UL, 0x082470ccUL, 0x089914b4UL, 0x440, 0, 0, 0, 0},
+     0x0917cf30UL, 0x0898a67cUL, 0x089908ccUL, 0x08247084UL, 0x082470ccUL, 0x089914b4UL, 0x440, 0, 0, 0, 0, 0, 0, 0},
     /* B1009-500-1019C Build 91 */
     {"B1009-500-1019C", 0x08ef82b4UL, 0x08ef7c2cUL,
      0x088f2a90UL, 0x088f33c8UL, 3, 0x088debd8UL,
-     0x08ebb5c4UL, 0x088cce38UL, 0x088d2a30UL, 0x08202f60UL, 0x08202fa8UL, 0x088d3504UL, 0x1a0, 0, 0, 0, 0},
+     0x08ebb5c4UL, 0x088cce38UL, 0x088d2a30UL, 0x08202f60UL, 0x08202fa8UL, 0x088d3504UL, 0x1a0, 0, 0, 0, 0, 0, 0, 0},
     /* B1107-501-1123Q Build 41, ported by hmi_meta.py */
     {"B1107-501-1123Q", 0x091bbf98UL, 0x091bb908UL,
      0x089b61f4UL, 0x089b6bf4UL, 4, 0x0899e8fcUL,
-     0x0917e854UL, 0x0898b818UL, 0x08991a68UL, 0x08247244UL, 0x0824728cUL, 0x08992650UL, 0x440, 0, 0, 0, 0},
+     0x0917e854UL, 0x0898b818UL, 0x08991a68UL, 0x08247244UL, 0x0824728cUL, 0x08992650UL, 0x440, 0, 0, 0, 0, 0, 0, 0},
     /* B1107-501-1123O Build 38, ported by hmi_meta.py */
     {"B1107-501-1123O", 0x091bbbc8UL, 0x091bb538UL,
      0x089b5ed8UL, 0x089b68d8UL, 4, 0x0899e5e0UL,
-     0x0917e488UL, 0x0898b4fcUL, 0x0899174cUL, 0x082471a4UL, 0x082471ecUL, 0x08992334UL, 0x440, 0, 0, 0, 0},
+     0x0917e488UL, 0x0898b4fcUL, 0x0899174cUL, 0x082471a4UL, 0x082471ecUL, 0x08992334UL, 0x440, 0, 0, 0, 0, 0, 0, 0},
     /* B1107-501-1123C Build 15, ported by hmi_meta.py */
     {"B1107-501-1123C", 0x091bad50UL, 0x091ba6c0UL,
      0x089b573cUL, 0x089b613cUL, 4, 0x0899de44UL,
-     0x0917d610UL, 0x0898ad60UL, 0x08990fb0UL, 0x08247084UL, 0x082470ccUL, 0x08991b98UL, 0x440, 0, 0, 0, 0},
+     0x0917d610UL, 0x0898ad60UL, 0x08990fb0UL, 0x08247084UL, 0x082470ccUL, 0x08991b98UL, 0x440, 0, 0, 0, 0, 0, 0, 0},
     /* B1107-501-1123I Build 23, ported by hmi_meta.py */
     {"B1107-501-1123I", 0x091baf34UL, 0x091ba8a4UL,
      0x089b5928UL, 0x089b6328UL, 4, 0x0899e030UL,
-     0x0917d7f4UL, 0x0898af4cUL, 0x0899119cUL, 0x082470e4UL, 0x0824712cUL, 0x08991d84UL, 0x440, 0, 0, 0, 0},
+     0x0917d7f4UL, 0x0898af4cUL, 0x0899119cUL, 0x082470e4UL, 0x0824712cUL, 0x08991d84UL, 0x440, 0, 0, 0, 0, 0, 0, 0},
     /* B1107-501-1123L Build 32 (profile "9283417A"), ported by hmi_meta.py */
     {"9283417A", 0x091bb7dcUL, 0x091bb14cUL,
      0x089b5df8UL, 0x089b67f8UL, 4, 0x0899e500UL,
-     0x0917e09cUL, 0x0898b41cUL, 0x0899166cUL, 0x082471a4UL, 0x082471ecUL, 0x08992254UL, 0x440, 0, 0, 0, 0},
+     0x0917e09cUL, 0x0898b41cUL, 0x0899166cUL, 0x082471a4UL, 0x082471ecUL, 0x08992254UL, 0x440, 0, 0, 0, 0, 0, 0, 0},
     /* B1203-490-1215A Build 105, ported by hmi_meta.py */
     {"B1203-490-1215A", 0x091ce738UL, 0x091ce0a8UL,
      0x089c117cUL, 0x089c1b7cUL, 4, 0x089a9878UL,
-     0x09190eacUL, 0x0899678cUL, 0x0899c9dcUL, 0x082496fcUL, 0x08249744UL, 0x0899d5c4UL, 0x440, 0, 0, 0, 0},
+     0x09190eacUL, 0x0899678cUL, 0x0899c9dcUL, 0x082496fcUL, 0x08249744UL, 0x0899d5c4UL, 0x440, 0, 0, 0, 0, 0, 0, 0},
     /* B1203-490-1135A Build 68, ported by hmi_meta.py */
     {"B1203-490-1135A", 0x091cbdb8UL, 0x091cb728UL,
      0x089c02a0UL, 0x089c0ca0UL, 4, 0x089a899cUL,
-     0x0918e530UL, 0x089958b0UL, 0x0899bb00UL, 0x0824957cUL, 0x082495c4UL, 0x0899c6e8UL, 0x440, 0, 0, 0, 0},
+     0x0918e530UL, 0x089958b0UL, 0x0899bb00UL, 0x0824957cUL, 0x082495c4UL, 0x0899c6e8UL, 0x440, 0, 0, 0, 0, 0, 0, 0},
     /* B1203-490-1143A Build 72, ported by hmi_meta.py */
     {"B1203-490-1143A", 0x091cd1a4UL, 0x091ccb14UL,
      0x089c0c74UL, 0x089c1674UL, 4, 0x089a9370UL,
-     0x0918f91cUL, 0x08996284UL, 0x0899c4d4UL, 0x0824963cUL, 0x08249684UL, 0x0899d0bcUL, 0x440, 0, 0, 0, 0},
+     0x0918f91cUL, 0x08996284UL, 0x0899c4d4UL, 0x0824963cUL, 0x08249684UL, 0x0899d0bcUL, 0x440, 0, 0, 0, 0, 0, 0, 0},
     /* CIC_L5 B1107-501-1121A Build 12, ported by hmi_meta.py */
     {"L5 B1107-501-1121A", 0x091b839cUL, 0x091b7d0cUL,
      0x089b4918UL, 0x089b5318UL, 4, 0x0899d020UL,
-     0x0917ac5cUL, 0x08989f3cUL, 0x0899018cUL, 0x08246944UL, 0x0824698cUL, 0x08990d74UL, 0x440, 0, 0, 0, 0},
+     0x0917ac5cUL, 0x08989f3cUL, 0x0899018cUL, 0x08246944UL, 0x0824698cUL, 0x08990d74UL, 0x440, 0, 0, 0, 0, 0, 0, 0},
     /* CIC_L5 B1203-490-1207A Build 77, ported by hmi_meta.py */
     {"L5 B1203-490-1207A", 0x091cb978UL, 0x091cb2e8UL,
      0x089c09c4UL, 0x089c13c4UL, 4, 0x089a90c0UL,
-     0x0918e0ecUL, 0x08995fd4UL, 0x0899c224UL, 0x08248fbcUL, 0x08249004UL, 0x0899ce0cUL, 0x440, 0, 0, 0, 0},
+     0x0918e0ecUL, 0x08995fd4UL, 0x0899c224UL, 0x08248fbcUL, 0x08249004UL, 0x0899ce0cUL, 0x440, 0, 0, 0, 0, 0, 0, 0},
     /* B1009-500-1023B Build 103, ported by hmi_meta.py */
     {"B1009-500-1023B", 0x08ef71ccUL, 0x08ef6b44UL,
      0x088f28dcUL, 0x088f3214UL, 3, 0x088dea24UL,
-     0x08eba4dcUL, 0x088ccc84UL, 0x088d287cUL, 0x08202d90UL, 0x08202dd8UL, 0x088d3350UL, 0x1a0, 0, 0, 0, 0},
+     0x08eba4dcUL, 0x088ccc84UL, 0x088d287cUL, 0x08202d90UL, 0x08202dd8UL, 0x088d3350UL, 0x1a0, 0, 0, 0, 0, 0, 0, 0},
     /* B1009-500-1023AJ Build 100, ported by hmi_meta.py */
     {"B1009-500-1023AJ", 0x08ef7ebcUL, 0x08ef7834UL,
      0x088f2aecUL, 0x088f3424UL, 3, 0x088dec34UL,
-     0x08ebb1ccUL, 0x088cce94UL, 0x088d2a8cUL, 0x08202f9cUL, 0x08202fe4UL, 0x088d3560UL, 0x1a0, 0, 0, 0, 0},
+     0x08ebb1ccUL, 0x088cce94UL, 0x088d2a8cUL, 0x08202f9cUL, 0x08202fe4UL, 0x088d3560UL, 0x1a0, 0, 0, 0, 0, 0, 0, 0},
     /* B1009-500-1023BJ Build 106, ported by hmi_meta.py */
     {"B1009-500-1023BJ", 0x08ef7e9cUL, 0x08ef7814UL,
      0x088f2aecUL, 0x088f3424UL, 3, 0x088dec34UL,
-     0x08ebb1acUL, 0x088cce94UL, 0x088d2a8cUL, 0x08202f9cUL, 0x08202fe4UL, 0x088d3560UL, 0x1a0, 0, 0, 0, 0},
+     0x08ebb1acUL, 0x088cce94UL, 0x088d2a8cUL, 0x08202f9cUL, 0x08202fe4UL, 0x088d3560UL, 0x1a0, 0, 0, 0, 0, 0, 0, 0},
     /* B1009-500-1023C Build 107, ported by hmi_meta.py */
     {"B1009-500-1023C", 0x08ef71ccUL, 0x08ef6b44UL,
      0x088f28dcUL, 0x088f3214UL, 3, 0x088dea24UL,
-     0x08eba4dcUL, 0x088ccc84UL, 0x088d287cUL, 0x08202d90UL, 0x08202dd8UL, 0x088d3350UL, 0x1a0, 0, 0, 0, 0},
-    /* B1003-500-0947B Build 51, read in a disassembler. The status bar only: the entertainment page's lines take their
-     * ids by value on this build, which the page code here does not do (vt_page 0). */
+     0x08eba4dcUL, 0x088ccc84UL, 0x088d287cUL, 0x08202d90UL, 0x08202dd8UL, 0x088d3350UL, 0x1a0, 0, 0, 0, 0, 0, 0, 0},
+    /* B1103-500-1048A Build 43, ported by hmi_meta.py */
+    {"B1103-500-1048A", 0x0917d180UL, 0x0917caf0UL,
+     0x089a114cUL, 0x089a1b4cUL, 4, 0x08989c70UL,
+     0x0913d1c0UL, 0x08976bfcUL, 0x0897ce4cUL, 0x0823ec6cUL, 0x0823ecb4UL, 0x0897da34UL, 0x440, 0, kSig1048SbSet, 0, 0, 0, 0, 0},
+    /* B1103-500-1049A Build 44, ported by hmi_meta.py */
+    {"B1103-500-1049A", 0x0917d240UL, 0x0917cbb0UL,
+     0x089a1218UL, 0x089a1c18UL, 4, 0x08989d3cUL,
+     0x0913d280UL, 0x08976cc8UL, 0x0897cf18UL, 0x0823ec6cUL, 0x0823ecb4UL, 0x0897db00UL, 0x440, 0, kSig1048SbSet, 0, 0, 0, 0, 0},
+    /* B1003-500-0947B Build 51, read in a disassembler */
     {"B1003-500-0947B", 0x08ce08c0UL, 0x08ce024cUL,
      0x087c2820UL, 0x087c306cUL, 2, 0x087b1070UL,
-     0, 0, 0, 0, 0, 0, 0, 0, kSig0947BSbSet, kSig0947BCurSource, 0},
+     0x08c9fe2cUL, 0x087a0948UL, 0x087a57d4UL, 0x081cf9e8UL, 0x081cfa30UL, 0x087a654cUL, 0x1c8, 0, kSig0947BSbSet, kSig0947BCurSource, 0, &kPage0947, 0, 0},
+    /* B1003-500-0947D Build 53: 0947B's code */
+    {"B1003-500-0947D", 0x08ce08e4UL, 0x08ce0270UL,
+     0x087c283cUL, 0x087c3088UL, 2, 0x087b108cUL,
+     0x08c9fe50UL, 0x087a0964UL, 0x087a57f0UL, 0x081cfa04UL, 0x081cfa4cUL, 0x087a6568UL, 0x1c8, 0, kSig0947BSbSet, kSig0947BCurSource, 0, &kPage0947, 0, 0},
+    /* B0909-500-0920E Build 84, read in a disassembler */
+    {"B0909-500-0920E", 0x08c23c90UL, 0x08c2363cUL,
+     0x08d03624UL, 0x087c598cUL, 1, 0x0874f708UL,
+     0x08be9214UL, 0x0873ec28UL, 0x08743b18UL, 0x081bff84UL, 0x081bffccUL, 0x087444f4UL, 0x19c, 0, kSig0920SbSet, kSig0947BCurSource, 0, &kPage0920, 0x08c586f4UL, 0x08c4e9c8UL},
+    /* CIC_L6_1203_Release B1203-490-1203A Build 100 - Rev:71366(+LC)  2012/01/12 20:24:41 */
+    {"B1203-490-1203A", 0x091cd918UL, 0x091cd288UL,
+     0x089c108cUL, 0x089c1a8cUL, 4, 0x089a9788UL,
+     0x0919008cUL, 0x0899669cUL, 0x0899c8ecUL, 0x082496fcUL, 0x08249744UL, 0x0899d4d4UL, 0x440, 0, 0, 0, 0, 0, 0, 0},
 };
 /* First bytes of the functions called, the same in every row without its own (sb_set: by its argument count; a row with
- * sb_args 2 always has its own). */
+ * sb_args 2 or 1 always has its own). */
 const unsigned char kSigSbGet[16] = {0xc6,0x2f,0xe6,0x2f,0x22,0x4f,0x06,0xc7,0x05,0xdc,0x0c,0x3c,0xf3,0x6e,0x05,0xd0};
 const unsigned char kSigCurSource[16] = {0xc6,0x2f,0xe6,0x2f,0x22,0x4f,0x13,0xc7,0x12,0xdc,0x0c,0x3c,0xf8,0x7f,0x48,0x24};
 const unsigned char kSigSbSet4[16] = {0x86,0x2f,0x96,0x2f,0xa6,0x2f,0xb6,0x2f,0xc6,0x2f,0xd6,0x2f,0xe6,0x2f,0xcb,0xff};
 const unsigned char kSigSbSet3[16] = {0x86,0x2f,0x96,0x2f,0xc6,0x2f,0xe6,0x2f,0x22,0x4f,0x0d,0xc7,0x0c,0xdc,0x0c,0x3c};
-/* The page's functions: where 16 bytes are compared, the same in every row. page_place's are the ones that take its five
- * arguments. */
+/* The page's functions: where 16 bytes are compared, the same in every row, but for what a PageForm has of its own.
+ * page_place's are the ones that take its five arguments. */
 struct PageSig { unsigned off; unsigned char b[16]; };
 const PageSig kPageSigs[5] = {
     {0x10, {0x22,0x4f,0x18,0xc7,0x17,0xdc,0x0c,0x3c,0x28,0x91,0x18,0x3f,0xf3,0x6e,0x43,0x6d}},   /* page_refresh */
@@ -164,25 +221,19 @@ const int kSourceAux = 17;          /* AS_Aux_IN_Stereo_HU: connection 0x80 */
 const unsigned long kCurPu = 0x08d5c528UL, kExecAdd = 0x08d5f9a4UL, kExecVptr = 0x0922d2b8UL,
                     kExecLoop = 0x08d5fce4UL, kCmFactory = 0x08b9d1b0UL;
 const unsigned kPuScanFrom = 0x100, kPuScanTo = 0x700;   /* inside the smallest ProcUnit (0x720 bytes) */
-/* Label and content-data vtable slots (byte offsets). */
-const unsigned kLabelSetVisible = 0x5c, kLabelContent = 0xe0, kContentSetId = 0x8, kContentSetString = 0xc;
-/* Status bar object: shown text and icon. */
-const unsigned kSbText = 200, kSbIcon = 0xc4;
+/* Content-data vtable slots (byte offsets). */
+const unsigned kContentSetId = 0x8, kContentSetString = 0xc;
+/* Status bar object: shown text and icon; sb_args 1: the label's text. */
+const unsigned kSbText = 200, kSbIcon = 0xc4, kSbLabelText = 0x60;
 /* The status bar's text while CarPlay's sound is ours and current. */
 const char* const kSbCarPlay = "CarPlay";
-const unsigned long kSbNoIcon = 0, kSbNoIconId = 0xffffffffUL;   /* no icon: the handle, or the id (sb_args 2) */
-/* Entertainment details page: vtable slots, and BMW's iPod lines: place(page, line, y, text rows, x), y over 1000 hides
- * the line; the icons; HmiMain's empty text. */
-const unsigned kPageRefresh = 0x34, kPageLayout = 0x38, kPageDtor = 0, kPageDtorDel = 4;
-/* The second base's vtable, right after: its offset-to-top word (minus the base's place in the object) and destructors. */
-const unsigned kPageBaseTop = 0x58, kPageBaseDtor = 0x60, kPageBaseDtorDel = 0x64, kPageBase = 0x14;
+const unsigned long kSbNoIcon = 0, kSbNoIconId = 0xffffffffUL;   /* no icon: the handle, or the id (sb_args 2, 1) */
+/* Entertainment details page: vtable slots, its second base's place, and BMW's iPod lines: place(page, line, y, text
+ * rows, x), y over 1000 hides the line. */
+const unsigned kPageDtor = 0, kPageDtorDel = 4, kPageBase = 0x14;
 const unsigned kPageLabels = 0x10, kPageSource = 0x24;   /* from page_icons */
-const unsigned kComponentPeer = 0xc0;                   /* a component's window, which page_place moves */
-enum { PAGE_LINES = 3, PAGE_COUNT = 6, PAGES_KEPT = 4 };
 const unsigned kPageHide = 0x16a8, kPageRows = 2;
 const unsigned kPageY[PAGE_LINES] = {0, 0x74, 0xe8};
-const unsigned long kPageIcon[PAGE_LINES] = {0x1000deeaUL, 0x1000dee3UL, 0x1000dc5bUL};   /* artist, album, title */
-const unsigned long kIdEmpty = 0x20000001UL;
 
 /* ---------------- THmiString<unsigned short> we own ---------------- */
 enum { STR_UNITS = 128 };
@@ -213,6 +264,7 @@ int str_same(const void* hmi_str, const HmiStr* s) {
 /* ---------------- state ---------------- */
 CplMetaHmiHost g_mh;
 const MetaBuild* g_mb = 0;
+const PageForm& form() { return g_mb->form ? *g_mb->form : kPageStd; }
 volatile int g_mh_on = 0, g_mh_stop = 0;
 
 /* What should be shown: filled by the poll thread, read by the jobs (a job's buffer is not touched while it is queued). */
@@ -286,6 +338,7 @@ typedef void* (*Fn0)();
 typedef void* (*Fn1)(void*);
 typedef void (*FnSetStr)(void*, const void*, int);
 typedef void (*FnSetId)(void*, const unsigned long*, int);
+typedef void (*FnSetIdValue)(void*, unsigned long, int);
 void* vcall0(void* o, unsigned slot) { return ((Fn1)word((void*)word(o, 0), slot))(o); }
 
 /* ---------------- executor ---------------- */
@@ -310,12 +363,23 @@ int on_pu(void* pu) { return ((Fn0)g_mh.xlat(kCurPu))() == pu; }
 
 /* ---------------- status bar (HMI thread) ---------------- */
 void* g_cm = 0;
+int cm_source(void* cm) {
+    typedef int (*Cur)(void*, int);
+    return cm ? ((Cur)g_mb->cur_source)(cm, 0) : -1;
+}
 int sb_source() {
     if (!g_cm) g_cm = ((Fn1)g_mh.xlat(kCmFactory))(0);
-    typedef int (*Cur)(void*, int);
-    return g_cm ? ((Cur)g_mb->cur_source)(g_cm, 0) : -1;
+    return cm_source(g_cm);
 }
-unsigned long sb_no_icon() { return g_mb->sb_args == 2 ? kSbNoIconId : kSbNoIcon; }
+/* The object that holds the text shown; 0: not there yet, or (sb_args 1) not the label read. */
+void* sb_object() {
+    if (g_mb->sb_args != 1) return ((Fn0)g_mb->sb_get)();
+    void* label = *(void**)g_mb->sb_get;
+    return is_a(label, g_mb->sb_label_vt) ? label : 0;
+}
+const void* sb_text(const void* sb) { return (const char*)sb + (g_mb->sb_args == 1 ? kSbLabelText : kSbText); }
+unsigned long sb_icon(const void* sb) { return g_mb->sb_args == 1 ? *(const unsigned long*)g_mb->sb_icon : word(sb, kSbIcon); }
+unsigned long sb_no_icon() { return g_mb->sb_args <= 2 ? kSbNoIconId : kSbNoIcon; }
 void sb_write(void* sb, const HmiStr* s, unsigned long icon) {
     if (g_mb->sb_args == 4) {
         typedef void (*Set4)(void*, const void*, const unsigned long*, int);
@@ -323,20 +387,23 @@ void sb_write(void* sb, const HmiStr* s, unsigned long icon) {
     } else if (g_mb->sb_args == 2) {
         typedef void (*Set2)(void*, const void*, unsigned long);
         ((Set2)g_mb->sb_set)(sb, &s->p, icon);
+    } else if (g_mb->sb_args == 1) {
+        typedef void (*Set1)(const void*, unsigned long);
+        ((Set1)g_mb->sb_set)(&s->p, icon);
     } else {
         typedef void (*Set3)(void*, const void*, const unsigned long*);
         ((Set3)g_mb->sb_set)(sb, &s->p, &icon);
     }
 }
-int sb_text_ours(void* sb) { return str_same((char*)sb + kSbText, &g_sb.text); }
+int sb_text_ours(void* sb) { return str_same(sb_text(sb), &g_sb.text); }
 /* Text and icon: with our text but an icon again, HmiMain would cut it. */
-int sb_ours(void* sb) { return sb_text_ours(sb) && word(sb, kSbIcon) == sb_no_icon(); }
+int sb_ours(void* sb) { return sb_text_ours(sb) && sb_icon(sb) == sb_no_icon(); }
 /* Keeps what HmiMain has there, to put it back; never our own text, nor the missing icon that goes with it. */
 void sb_save(void* sb) {
-    unsigned long icon = word(sb, kSbIcon);
+    unsigned long icon = sb_icon(sb);
     if (sb_text_ours(sb)) { if (icon != sb_no_icon()) g_sb.saved_icon = icon; return; }
-    if (g_sb.saved && icon == g_sb.saved_icon && str_same((char*)sb + kSbText, &g_sb.saved_text)) return;
-    str_copy_from(&g_sb.saved_text, (char*)sb + kSbText);
+    if (g_sb.saved && icon == g_sb.saved_icon && str_same(sb_text(sb), &g_sb.saved_text)) return;
+    str_copy_from(&g_sb.saved_text, sb_text(sb));
     g_sb.saved_icon = icon; g_sb.saved = 1;
     char t[200]; unsigned n = m_put_str(t, 0, "meta: status bar before:");
     n = m_put_len(t, n, &g_sb.saved_text);
@@ -354,7 +421,7 @@ void sb_redraw(void* sb) {
 void sb_job(void* ctx, int, void*) {
     Job* j = (Job*)ctx;
     if (g_mh_on && on_pu(g_mh.hmi_pu)) {
-        void* sb = ((Fn0)g_mb->sb_get)();
+        void* sb = sb_object();
         int src = sb_source();
         if (!sb) mlog("meta: status bar: no status bar object yet");
         else if (j->want.active && src == kSourceAux) {
@@ -399,12 +466,12 @@ void page_slot_back(unsigned off, FnPage ours, FnPage bmw) {
     if (*page_slot(off) == (unsigned long)ours) *page_slot(off) = (unsigned long)bmw;   /* one aligned store */
 }
 void page_unhook() {
-    page_slot_back(kPageRefresh, &page_refresh_hook, g_po_refresh);
-    page_slot_back(kPageLayout, &page_layout_hook, g_po_layout);
+    page_slot_back(form().refresh, &page_refresh_hook, g_po_refresh);
+    page_slot_back(form().layout, &page_layout_hook, g_po_layout);
     page_slot_back(kPageDtor, &page_dtor_hook, g_po_dtor);
     page_slot_back(kPageDtorDel, &page_dtor_del_hook, g_po_dtor_del);
-    page_slot_back(kPageBaseDtor, &page_base_dtor_hook, g_po_base_dtor);
-    page_slot_back(kPageBaseDtorDel, &page_base_dtor_del_hook, g_po_base_dtor_del);
+    page_slot_back(form().base_dtor, &page_base_dtor_hook, g_po_base_dtor);
+    page_slot_back(form().base_dtor_del, &page_base_dtor_del_hook, g_po_base_dtor_del);
     g_page.on = 0;
 }
 void page_fail(const char* what, unsigned long v) {
@@ -417,7 +484,7 @@ void page_fail(const char* what, unsigned long v) {
 int is_label(const void* c) {
     if (!c) return 0;
     const void* vt = (const void*)word(c, 0); const void* l = (const void*)g_mb->vt_label;
-    return vt == l || (word(vt, kLabelSetVisible) == word(l, kLabelSetVisible) && word(vt, kLabelContent) == word(l, kLabelContent));
+    return vt == l || (word(vt, form().set_visible) == word(l, form().set_visible) && word(vt, form().content) == word(l, form().content));
 }
 struct PageLines { void* icon[PAGE_LINES]; void* label[PAGE_LINES]; void* icon_c[PAGE_LINES]; void* label_c[PAGE_LINES]; };
 /* The first three lines of a page of the right class, each step checked. 0: not now (it is not built yet), or not what was read (page off). */
@@ -432,23 +499,28 @@ int page_lines(void* page, PageLines* l) {
         l->icon[i] = ptr(icons, i * 4); l->label[i] = ptr(labels, i * 4);
         if (!is_label(l->icon[i])) { page_fail("meta: entertainment page: an icon is no CHmiLabel, vptr ", l->icon[i] ? word(l->icon[i], 0) : 0); return 0; }
         if (!is_label(l->label[i])) { page_fail("meta: entertainment page: a text is no CHmiLabel, vptr ", l->label[i] ? word(l->label[i], 0) : 0); return 0; }
-        l->icon_c[i] = vcall0(l->icon[i], kLabelContent); l->label_c[i] = vcall0(l->label[i], kLabelContent);
+        l->icon_c[i] = vcall0(l->icon[i], form().content); l->label_c[i] = vcall0(l->label[i], form().content);
         if (!is_a(l->icon_c[i], g_mb->vt_content) || !is_a(l->label_c[i], g_mb->vt_content)) {
             page_fail("meta: entertainment page: a line's content is no CHmiContentData, icon's vptr ", l->icon_c[i] ? word(l->icon_c[i], 0) : 0); return 0;
         }
     }
     return 1;
 }
-int page_source(const void* page) { return (int)word(page, g_mb->page_icons + kPageSource); }
-void content_set_id(void* c, unsigned long id) { ((FnSetId)word((void*)word(c, 0), kContentSetId))(c, &id, 1); }
+int page_source(const void* page) {
+    return form().cm_at ? cm_source(ptr(page, form().cm_at)) : (int)word(page, g_mb->page_icons + kPageSource);
+}
+void content_set_id(void* c, unsigned long id) {
+    unsigned long fn = word((void*)word(c, 0), kContentSetId);
+    if (form().id_by_value) ((FnSetIdValue)fn)(c, id, 1); else ((FnSetId)fn)(c, &id, 1);
+}
 /* The id a content shows, to put back; HmiMain's empty text for a string (of the source before). */
 unsigned long content_id(const void* c) {
     unsigned long type = word(c, 4);
-    return type == 2 || type == 3 ? word(c, 0xc) : kIdEmpty;
+    return type == 2 || type == 3 ? word(c, form().id_at) : form().empty;
 }
 void page_write(PageRec* r, PageLines* l, int log_lines) {
     for (unsigned i = 0; i < PAGE_LINES; ++i)   /* place moves the components' windows: all there, as for BMW's iPod page */
-        if (!vcall0(l->icon[i], kComponentPeer) || !vcall0(l->label[i], kComponentPeer)) {
+        if (!vcall0(l->icon[i], form().peer) || !vcall0(l->label[i], form().peer)) {
             if (!g_page.told_peer++) mlog("meta: entertainment page: a line has no window yet, nothing written");
             return;
         }
@@ -461,7 +533,7 @@ void page_write(PageRec* r, PageLines* l, int log_lines) {
     FnPlace place = (FnPlace)g_mb->page_place;
     for (unsigned i = 0; i < PAGE_LINES; ++i) {
         if (g_page.line[i].len > 0) {
-            content_set_id(l->icon_c[i], kPageIcon[i]);
+            content_set_id(l->icon_c[i], form().icon[i]);
             ((FnSetStr)word((void*)word(l->label_c[i], 0), kContentSetString))(l->label_c[i], &g_page.line[i].p, 1);
             place(r->page, i, kPageY[i], kPageRows, 0);
         } else place(r->page, i, kPageHide, kPageRows, 0);
@@ -474,7 +546,9 @@ void page_write(PageRec* r, PageLines* l, int log_lines) {
     } else if (g_page.told_again < 5) { ++g_page.told_again; mlog("meta: entertainment page: BMW drew it again, lines written again"); }
 }
 int page_line_ours(const PageLines* l, unsigned i) {
-    return g_page.line[i].len > 0 && word(l->label_c[i], 4) == 1 && ptr(l->label_c[i], 0xc) && str_same(ptr(l->label_c[i], 0xc), &g_page.line[i]);
+    if (g_page.line[i].len <= 0 || word(l->label_c[i], 4) != 1) return 0;
+    const void* s = form().str_inline ? (const char*)l->label_c[i] + form().str_at : ptr(l->label_c[i], form().str_at);
+    return s && str_same(s, &g_page.line[i]);
 }
 /* BMW's content again: its own refresh (bmw_ran: it has just run) and, since that does nothing while a connection is
  * being built, its layout; then what is left of our texts (BMW does not write the lines it hides). */
@@ -560,6 +634,7 @@ void page_job(void* ctx, int, void*) {
     }
     j->pending = 0;
 }
+int cur_source_ok() { return bytes_are(g_mb->cur_source, g_mb->sig_cur_source ? g_mb->sig_cur_source : kSigCurSource); }
 /* The slots are replaced only if the row has the page, its functions are the ones read and the slots hold them. */
 void page_hook() {
     g_page.on = g_page.active = g_page.in_bmw = g_page.told_seen = g_page.told_again = g_page.told_peer = 0;
@@ -568,25 +643,29 @@ void page_hook() {
     if (!g_mb->vt_page) { mlog2("meta: entertainment page: not supported in this build: off; build ", g_mb->version); return; }
     if (!g_mh.hmi_pu) { mlog("meta: entertainment page: no HMI ProcUnit: off"); return; }
     const unsigned long fn[5] = {g_mb->page_refresh, g_mb->page_layout, g_mb->page_dtor, g_mb->page_dtor_del, g_mb->page_place};
-    for (unsigned i = 0; i < 5; ++i)
-        if (!bytes_are(fn[i] + kPageSigs[i].off, g_mb->sig_page ? g_mb->sig_page + 16 * i : kPageSigs[i].b)) {
+    const PageForm& f = form();
+    for (unsigned i = 0; i < 5; ++i) {
+        const unsigned char* own = i == 0 ? f.sig_refresh : i == 1 ? f.sig_layout : 0;
+        if (!bytes_are(fn[i] + kPageSigs[i].off, g_mb->sig_page ? g_mb->sig_page + 16 * i : own ? own : kPageSigs[i].b)) {
             mlog_hex("meta: entertainment page: a function differs from the table: off; at ", fn[i]); return;
         }
-    static const unsigned slot[4] = {kPageRefresh, kPageLayout, kPageDtor, kPageDtorDel};
+    }
+    if (f.cm_at && !cur_source_ok()) { mlog_hex("meta: entertainment page: a function differs from the table: off; at ", g_mb->cur_source); return; }
+    const unsigned slot[4] = {f.refresh, f.layout, kPageDtor, kPageDtorDel};
     for (unsigned i = 0; i < 4; ++i)
         if (*page_slot(slot[i]) != fn[i]) { mlog_hex("meta: entertainment page: its vtable holds another function: off; ", *page_slot(slot[i])); return; }
-    if (*page_slot(kPageBaseTop) != 0UL - kPageBase) { mlog_hex("meta: entertainment page: its second base is not at 0x14: off; ", *page_slot(kPageBaseTop)); return; }
-    if (!thunk_ok(*page_slot(kPageBaseDtor), fn[2], 0) || !thunk_ok(*page_slot(kPageBaseDtorDel), fn[3], 1)) {
-        mlog_hex("meta: entertainment page: its second base's destructors are not thunks to the page's: off; ", *page_slot(kPageBaseDtor)); return;
+    if (*page_slot(f.base_top) != 0UL - kPageBase) { mlog_hex("meta: entertainment page: its second base is not at 0x14: off; ", *page_slot(f.base_top)); return; }
+    if (!thunk_ok(*page_slot(f.base_dtor), fn[2], 0) || !thunk_ok(*page_slot(f.base_dtor_del), fn[3], 1)) {
+        mlog_hex("meta: entertainment page: its second base's destructors are not thunks to the page's: off; ", *page_slot(f.base_dtor)); return;
     }
-    g_po_base_dtor = (FnPage)*page_slot(kPageBaseDtor); g_po_base_dtor_del = (FnPage)*page_slot(kPageBaseDtorDel);
+    g_po_base_dtor = (FnPage)*page_slot(f.base_dtor); g_po_base_dtor_del = (FnPage)*page_slot(f.base_dtor_del);
     g_po_refresh = (FnPage)fn[0]; g_po_layout = (FnPage)fn[1]; g_po_dtor = (FnPage)fn[2]; g_po_dtor_del = (FnPage)fn[3];
     *page_slot(kPageDtor) = (unsigned long)&page_dtor_hook;   /* one aligned store each, the destructors first */
     *page_slot(kPageDtorDel) = (unsigned long)&page_dtor_del_hook;
-    *page_slot(kPageBaseDtor) = (unsigned long)&page_base_dtor_hook;
-    *page_slot(kPageBaseDtorDel) = (unsigned long)&page_base_dtor_del_hook;
-    *page_slot(kPageLayout) = (unsigned long)&page_layout_hook;
-    *page_slot(kPageRefresh) = (unsigned long)&page_refresh_hook;
+    *page_slot(f.base_dtor) = (unsigned long)&page_base_dtor_hook;
+    *page_slot(f.base_dtor_del) = (unsigned long)&page_base_dtor_del_hook;
+    *page_slot(f.layout) = (unsigned long)&page_layout_hook;
+    *page_slot(f.refresh) = (unsigned long)&page_refresh_hook;
     g_page.on = 1;
     mlog_hex("meta: entertainment page: hook installed, vtable ", g_mb->vt_page);
 }
@@ -680,8 +759,7 @@ void meta_start(const CplMetaHmiHost* host) {
         if (is_version(g_mh.profile, g_meta_builds[i].version)) g_mb = &g_meta_builds[i];
     if (!g_mb) { mlog2("meta: this CIC version is not supported (no addresses): track not shown; profile ", g_mh.profile); return; }
     if (!g_mh.xlat || !g_mh.spawn || !g_mh.sleep_ms || !g_mh.now_playing) { mlog("meta: host incomplete: off"); return; }
-    int sb_ok = bytes_are(g_mb->sb_get, g_mb->sig_sb_get ? g_mb->sig_sb_get : kSigSbGet) &&
-                bytes_are(g_mb->cur_source, g_mb->sig_cur_source ? g_mb->sig_cur_source : kSigCurSource) &&
+    int sb_ok = (g_mb->sb_args == 1 || bytes_are(g_mb->sb_get, g_mb->sig_sb_get ? g_mb->sig_sb_get : kSigSbGet)) && cur_source_ok() &&
                 bytes_are(g_mb->sb_set, g_mb->sig_sb_set ? g_mb->sig_sb_set : g_mb->sb_args == 4 ? kSigSbSet4 : kSigSbSet3);
     if (!sb_ok) { mlog2("meta: status bar functions differ from the table: status bar off; build ", g_mb->version); }
     if (g_mh.hmi_pu && !exec_is(g_mh.hmi_pu, g_mh.hmi_exec_off)) { mlog("meta: HMI executor not where the plugin found it: status bar and entertainment page off"); g_mh.hmi_pu = 0; }

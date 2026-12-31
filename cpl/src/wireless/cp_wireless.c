@@ -1149,6 +1149,35 @@ void cp_wireless_recall_hold(struct cp_wireless *w, int off)
         bt_stack_recall_hold(w->bt, off);
 }
 
+int cp_wireless_relink(struct cp_wireless *w, const char *peer_mac, int force)
+{
+    uint8_t sta[6];
+    char on_wifi[18];
+    int here, rc;
+    if (!w || !w->bt)
+        return -2;
+    pthread_mutex_lock(&w->rtl_lock);
+    here = w->mlme.sta_assoc;
+    memcpy(sta, w->mlme.sta_mac, 6);
+    pthread_mutex_unlock(&w->rtl_lock);
+    if (!here || !bt_stack_peer_by_wifi(w->bt, sta, on_wifi))
+        on_wifi[0] = '\0';
+    if (on_wifi[0] && peer_mac && peer_mac[0] && strcmp(on_wifi, peer_mac) != 0) {
+        LOGI(TAG, "calling the phone again: not now (another phone is on our Wi-Fi)");
+        return -1;
+    }
+    rc = bt_stack_relink(w->bt, peer_mac && peer_mac[0] ? peer_mac : on_wifi, force);
+    if (rc == 0 && here) {
+        pthread_mutex_lock(&w->rtl_lock);
+        if (w->mlme.sta_assoc && memcmp(w->mlme.sta_mac, sta, 6) == 0) {
+            LOGI(TAG, "the phone's Wi-Fi association is ended too: the call brings it back for CarPlay");
+            ap_mlme_deauth_sta(&w->mlme, 3u /* leaving */);
+        }
+        pthread_mutex_unlock(&w->rtl_lock);
+    }
+    return rc;
+}
+
 void cp_wireless_drop_bt(struct cp_wireless *w)
 {
     if (w && w->bt)

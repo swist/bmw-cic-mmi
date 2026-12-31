@@ -441,7 +441,8 @@ C64_INLINE void mc_qdma_wait(c64avc_l2scr_t *scr)
     if (csr & 1u) {
         CSR = csr;
     }
-    while (*mdst != seq) {
+    if (*mdst != seq) {
+        c64avc_qdma_wait_slow(mdst, seq);
     }
 #else
     c64avc_qdma_wait(scr);

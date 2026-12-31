@@ -87,8 +87,10 @@ typedef void (*c64avc_row_cb)(void *user, uint32_t y_start, uint32_t width,
                               const uint8_t *y_cur, const uint8_t *uv_cur, uint32_t n_cur,
                               uint32_t stride);
 
-/* Optional callback invoked between MB rows when L2 Scratch is completely empty (audio pool yield). */
-typedef void (*c64avc_yield_cb)(void *user, uint32_t mb_y);
+/* Optional callback invoked between MB rows when L2 Scratch is completely empty (audio pool yield). It returns 0, or
+ * nonzero when the decoder's L2 code is no longer usable (the caller could not restore it): the decoder then never
+ * runs that code again in this call, gives the picture up and returns C64AVC_ERR_MEM. */
+typedef int (*c64avc_yield_cb)(void *user, uint32_t mb_y);
 
 typedef struct c64avc_cfg {
     void           *l2_state;        /* >= C64AVC_L2STATE_MIN, 128-byte aligned */
@@ -165,6 +167,9 @@ void c64avc_get_sps(const c64avc_dec_t *dec, c64avc_sps_info_t *info);
 
 /* Version string. */
 const char *c64avc_version(void);
+
+/* QDMA waits given up (the QDMA did not complete in time: c64avc_internal.h c64avc_qdma_wait); 0 on the PC */
+extern volatile uint32_t c64avc_qdma_timeouts;
 
 #ifdef __cplusplus
 }

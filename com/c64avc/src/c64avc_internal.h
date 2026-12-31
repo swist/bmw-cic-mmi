@@ -525,6 +525,13 @@ C64_HOT void c64avc_qdma_copy_1d(void *dst, const void *src, uint32_t bytes);
 /* Replicate one contiguous L2 row (row_bytes == dst_stride, 4-byte aligned) n_rows times into SDRAM. */
 void         c64avc_qdma_rep_row(void *dst, uint32_t dst_stride,
                                  const void *src_row, uint32_t row_bytes, uint32_t n_rows);
+/* Waits for every QDMA submitted before. Bounded: a QDMA that never completes is given up after
+ * C64AVC_QDMA_WAIT_POLLS polls (~0.4 s), after C64AVC_QDMA_WAIT_POLLS_AFTER once one was given up (the decode goes
+ * on without the data, not stuck forever with vdd's pool, and the audio task, waiting); c64avc_qdma_timeouts
+ * (c64avc.h) counts them. The asm (c64x/c64avc_qdma_c64x.asm) has the same numbers. */
+#define C64AVC_QDMA_WAIT_POLLS       0x01000000u
+#define C64AVC_QDMA_WAIT_POLLS_AFTER 0x7fffu
 C64_HOT void c64avc_qdma_wait(c64avc_l2scr_t *scr);
+void c64avc_qdma_wait_slow(volatile uint32_t *mdst, uint32_t seq);
 
 #endif /* C64AVC_INTERNAL_H */

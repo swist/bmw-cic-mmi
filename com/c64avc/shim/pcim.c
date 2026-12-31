@@ -8,6 +8,10 @@
 #include "pcim.h"
 #include "shim_image.h"
 
+/* (DSP: in .pcimstate with P below, so what the IPC hooks count before the shim's first call survives blob_init) */
+#ifdef _TMS320C6X
+#pragma DATA_SECTION(pcim_stats, ".pcimstate")
+#endif
 pcim_stats_t pcim_stats;
 
 #if defined(_TMS320C6X) || defined(PCIM_SIM)
@@ -25,6 +29,8 @@ typedef int (*mwrite_fn)(uint32_t cnt, const void *dsp_src, uint32_t pci_dst);
 typedef uint32_t (*hwi_off_fn)(void);
 typedef void (*hwi_restore_fn)(uint32_t key);
 typedef uint32_t (*htime_fn)(void);
+typedef void *(*tsk_create_fn)(void (*fxn)(void), void *attrs, ...);
+typedef int (*dbg_printf_fn)(int level, const char *fmt, ...);
 
 #define SEM_CREATE(c)   (((sem_create_fn)IMG_SEM_CREATE)((c), 0))
 #define SEM_PEND(s, t)  (((sem_pend_fn)IMG_SEM_PEND)((s), (t)))
@@ -38,6 +44,29 @@ typedef uint32_t (*htime_fn)(void);
 #define MWRITE(n, dsp, bus) (((mwrite_fn)IMG_PCI_MASTER_WRITE)((n), (dsp), (bus)))
 #define EVT1_GET()      (*(evt_fn volatile *)IMG_PCI_EVT1_FXN)
 #define EVT1_SET(f)     (*(evt_fn volatile *)IMG_PCI_EVT1_FXN = (f))
+/* the arg pci_isr passes to the MASTEROK handler (pciipc_pci_init's: the IPC's stream-DMA state) */
+#define EVT1_ARG_GET()  (*(void *volatile *)IMG_PCI_EVT1_ARG)
+#define LOG(args)       (((dbg_printf_fn)IMG_DBG_PRINTF) args)
+/* The IPC watchdog task (ipc_kick) and pcim_init from the first IPC hook call (ipc_hook) */
+#define PCIM_WATCHDOG   1
+#ifndef PCIM_HOOK_INIT
+#define PCIM_HOOK_INIT  1
+#endif
+#endif
+
+/* The simulation leaves these out: no watchdog task, no init from the hooks (the test drives pcim_init and
+ * pcim_kick itself), the handler's arg as the dispatcher last got it, no log */
+#ifndef EVT1_ARG_GET
+#define EVT1_ARG_GET()  (P.last_arg)
+#endif
+#ifndef LOG
+#define LOG(args)       ((void)0)
+#endif
+#ifndef PCIM_WATCHDOG
+#define PCIM_WATCHDOG   0
+#endif
+#ifndef PCIM_HOOK_INIT
+#define PCIM_HOOK_INIT  0
 #endif
 
 #define HT_PER_MS       62500u      /* htime counts per ms (1 ms tick, inferred: shim_image.h) */
@@ -45,6 +74,18 @@ typedef uint32_t (*htime_fn)(void);
 #define XFER_MAX_MS     50u
 #define LOCK_TICKS      20u
 #define IPC_LOCK_TICKS  100u
+/* An IPC transfer that ends in a master / target abort is started again (the same arguments) this often, then given
+ * to BMW's handler as ended, so the IPC task that waits for it forever goes on */
+#define IPC_RETRIES     3u
+/* An IPC transfer that ended (START 0, no abort) and whose completion did not reach BMW's handler in this time is
+ * completed by ipc_kick */
+#define IPC_LOST_MS     20u
+/* The watchdog: wakes every WD_MS, above the IPC tasks, BIOS-allocated stack (as BMW's own tasks: 0x1000) */
+#define WD_MS           10u
+#define WD_PRI          13
+#define WD_STACK        0x1000u
+#define WD_LOG_MAX      16u
+#define PCI_IS_ABORTS   (PCI_IS_PCIMASTER | PCI_IS_PCITARGET)
 #ifndef PCIM_HANDLER_OK
 /* BMW's handler (pciipc_on_master_done 0x81eec8f0) lives in its main code section */
 #define PCIM_HANDLER_OK(f) ((uint32_t)(f) >= 0x81ec0000u && (uint32_t)(f) < IMG_MAIN_CODE_END)
@@ -67,7 +108,12 @@ enum { J_IDLE = 0, J_RUN = 1, J_SUSP = 2, J_END = 3 };
 #define POST_LOCK  1
 #define POST_JDONE 2
 
-/* .bss: zero in the loaded image, so the IPC hooks pass through until pcim_init */
+/* Zero in the loaded image, so the IPC hooks pass through until pcim_init. Kept out of .bss/.far (section .pcimstate,
+ * after .far in blob_c64avc.cmd): blob_init (the shim's first call) zeroes those, while the hooks may already have
+ * run pcim_init (the lock, the dispatcher, the watchdog) or be inside a pass-through call. */
+#ifdef _TMS320C6X
+#pragma DATA_SECTION(P, ".pcimstate")
+#endif
 static volatile struct {
     void *lock;         /* count 1: whoever holds it may program the master */
     void *done;         /* count 0: posted by the dispatcher for our synchronous completions */
@@ -83,6 +129,7 @@ static volatile struct {
     int passing;        /* IPC hook calls between "no lock yet" and the return of BMW's function */
     int hook_seen;
     evt_fn saved;       /* BMW's MASTEROK handler (pciipc_on_master_done) */
+    void *last_arg;     /* the arg pci_isr last passed to the dispatcher */
     int started;        /* pcim_start began a transfer that pcim_wait has not ended */
     int overrun;        /* the IPC went on without the lock (100 ms) while ours ran: ours was flushed */
     int waiters;        /* tasks waiting for the lock (IPC hooks, the shim): a job yields to them */
@@ -90,6 +137,14 @@ static volatile struct {
      * hwi_release = MASTEROK handler releases the lock immediately; hwi_done = handler already released it
      * (the master may already carry another owner's transfer); hwi_err = its result */
     int hwi_release, hwi_done, hwi_err;
+    int init;           /* pcim_init from an IPC hook call: 0 not tried, 1 running, 2 done, -1 failed */
+    /* the IPC's transfer on the bus (owner IPC / IPC_NOLOCK): its arguments, start (htime) and restarts */
+    int ipc_dir;
+    uint32_t ipc_n, ipc_bus;
+    void *ipc_dsp;
+    uint32_t ipc_t0, ipc_tries;
+    int wd;             /* watchdog task: 1 made, -1 TSK_create failed */
+    uint32_t wd_seen, wd_logged;    /* events the watchdog last logged (pcim_stats ipc_* sum), its lines */
 } P;
 static volatile struct {
     const pcim_seg_t *seg;
@@ -146,7 +201,7 @@ static int master_release(void)
 /* interrupts off; segment J.i ended (its MASTEROK taken, owner reset): the next one, a yield or the end */
 static int seg_done(void)
 {
-    uint32_t is = RD(PCI_REG_PCIIS) & (PCI_IS_PCIMASTER | PCI_IS_PCITARGET);
+    uint32_t is = RD(PCI_REG_PCIIS) & PCI_IS_ABORTS;
     if (is) {
         WR(PCI_REG_PCIIS, is);
         pcim_stats.aborts++;
@@ -167,18 +222,75 @@ static int seg_done(void)
     return 0;
 }
 
+/* Interrupts off: the IPC's transfer (P.ipc_*) onto the bus through BMW's function, as its call site would.
+ * A stale abort bit is cleared first, so one seen later is this transfer's (ipc_kick). */
+static int ipc_go(void)
+{
+    uint32_t is = RD(PCI_REG_PCIIS) & PCI_IS_ABORTS;
+    if (is)
+        WR(PCI_REG_PCIIS, is);
+    P.ipc_t0 = HTIME();
+    if (P.ipc_dir)
+        return MWRITE(P.ipc_n, P.ipc_dsp, P.ipc_bus);
+    return MREAD(P.ipc_n, P.ipc_bus, P.ipc_dsp);
+}
+
+/* Interrupts off, owner IPC / IPC_NOLOCK, its transfer ended: 1 when it ended in an abort and was started again
+ * (retries left); 0: no abort, or none left (the abort bits are cleared and counted either way) */
+static int ipc_abort_retry(void)
+{
+    uint32_t is = RD(PCI_REG_PCIIS) & PCI_IS_ABORTS;
+    if (!is)
+        return 0;
+    WR(PCI_REG_PCIIS, is);
+    pcim_stats.ipc_aborts++;
+    if (P.ipc_tries >= IPC_RETRIES)
+        return 0;
+    P.ipc_tries++;
+    pcim_stats.ipc_retries++;
+    ipc_go();
+    return 1;
+}
+
+/* An IPC owner's transfer has ended (or is given up): BMW's handler, then the master goes on. Interrupts on (in
+ * the HWI, as pci_isr calls it; from ipc_kick in task context, the owner already reset there). */
+static void ipc_complete(int o, int a4, void *arg)
+{
+    uint32_t key;
+    int f = 0;
+    P.saved(a4, arg);
+    key = HWI_OFF();
+    if (o == OWNER_IPC) {
+        if (P.owner == OWNER_IPC)
+            P.owner = OWNER_NONE;
+        f = master_release();
+    } else if (o == OWNER_IPC_NOLOCK) {
+        if (P.owner == OWNER_IPC_NOLOCK)
+            P.owner = OWNER_NONE;
+        if (P.started && !P.hwi_done)       /* ours had not ended when this one started: it was flushed */
+            P.overrun = 1;
+        if (J.state == J_RUN) {     /* the IPC flushed the job's segment: the job ends, its lock is freed */
+            pcim_stats.busy++;
+            f = job_finish(PCIM_E_BUSY);
+        }
+    }
+    HWI_RESTORE(key);
+    posts(f);
+}
+
 /* MASTEROK (HWI context, called by pci_isr through pci_event_handlers[1]) */
 static void pcim_masterok(int a4, void *arg)
 {
     uint32_t key = HWI_OFF();
     int o = P.owner, f = 0;
+    P.last_arg = arg;
     if (o == OWNER_SHIM) {
         P.owner = OWNER_NONE;
         if (P.hwi_release) {
             /* the master is idle and nobody else's transfer has started yet: take this one's abort bits now
              * (later they could be another owner's), then free the master here so higher-priority waiters
              * (such as the IPC task) do not wait for the lower-priority calling task to be scheduled again */
-            uint32_t is = RD(PCI_REG_PCIIS) & (PCI_IS_PCIMASTER | PCI_IS_PCITARGET);
+            uint32_t is = RD(PCI_REG_PCIIS) & PCI_IS_ABORTS;
             if (is) {
                 WR(PCI_REG_PCIIS, is);
                 pcim_stats.aborts++;
@@ -201,31 +313,77 @@ static void pcim_masterok(int a4, void *arg)
         posts(f);
         return;
     }
+    if ((o == OWNER_IPC || o == OWNER_IPC_NOLOCK) && ipc_abort_retry()) {
+        HWI_RESTORE(key);           /* aborted: on the bus again, BMW's handler gets the retry's completion */
+        return;
+    }
     HWI_RESTORE(key);
-    P.saved(a4, arg);
+    ipc_complete(o, a4, arg);
+}
+
+/* Task context (pcim_kick, the watchdog, job_kick): an IPC transfer the IPC task waits for forever (its SEM_pend
+ * on the completion has no timeout) that
+ *  - ended in a master / target abort (no MASTEROK, which BMW's pci_isr alone would serve): started again up to
+ *    IPC_RETRIES times;
+ *  - does not end (START still set after XFER_MAX_MS): flushed and started again, the same;
+ *  - ended without its completion reaching BMW's handler within IPC_LOST_MS;
+ * and when no retry is left: given to BMW's handler as ended, the lock released (OWNER_IPC), so the IPC goes on
+ * (with what the bus did or did not move) instead of stopping every DSP -> host message for good. Returns 1 when
+ * something was done. */
+static int ipc_kick(void)
+{
+    uint32_t key, is, mc, t;
+    int o = P.owner, give = 0, acted = 0;
+    if (o != OWNER_IPC && o != OWNER_IPC_NOLOCK)
+        return 0;               /* (checked again below with interrupts off) */
     key = HWI_OFF();
-    if (o == OWNER_IPC) {
-        P.owner = OWNER_NONE;
-        f = master_release();
-    } else if (o == OWNER_IPC_NOLOCK) {
-        P.owner = OWNER_NONE;
-        if (P.started && !P.hwi_done)       /* ours had not ended when this one started: it was flushed */
-            P.overrun = 1;
-        if (J.state == J_RUN) {     /* the IPC flushed the job's segment: the job ends, its lock is freed */
-            pcim_stats.busy++;
-            f = job_finish(PCIM_E_BUSY);
+    o = P.owner;
+    if (o == OWNER_IPC || o == OWNER_IPC_NOLOCK) {
+        mc = RD(PCI_REG_PCIMC) & PCI_MC_START_MASK;
+        is = RD(PCI_REG_PCIIS);
+        t = ht_since(P.ipc_t0);
+        if (!mc && (is & PCI_IS_ABORTS)) {
+            acted = 1;
+            give = !ipc_abort_retry();
+        } else if (mc && t > XFER_MAX_MS * HT_PER_MS) {
+            acted = 1;
+            WR(PCI_REG_PCIMC, RD(PCI_REG_PCIMC) & ~PCI_MC_START_MASK);   /* START = 0: flush */
+            if (RD(PCI_REG_PCIIS) & PCI_IS_MASTEROK)
+                WR(PCI_REG_PCIIS, PCI_IS_MASTEROK);
+            pcim_stats.ipc_stalls++;
+            if (P.ipc_tries < IPC_RETRIES) {
+                P.ipc_tries++;
+                pcim_stats.ipc_retries++;
+                ipc_go();
+            } else {
+                give = 1;
+            }
+        } else if (!mc && t > IPC_LOST_MS * HT_PER_MS) {
+            /* ended, no abort, and BMW's handler did not get it: its MASTEROK lost, or not served for that long */
+            acted = 1;
+            if (is & PCI_IS_MASTEROK)
+                WR(PCI_REG_PCIIS, PCI_IS_MASTEROK);
+            pcim_stats.ipc_lost++;
+            give = 1;
+        }
+        if (give) {
+            P.owner = OWNER_NONE;   /* a late MASTEROK now finds no IPC owner: it cannot release the lock twice */
+            pcim_stats.ipc_unwedged++;
         }
     }
     HWI_RESTORE(key);
-    posts(f);
+    if (give)
+        ipc_complete(o, 0, EVT1_ARG_GET());
+    return acted;
 }
 
 /* Task context: a job's lost MASTEROK (one-event ISR), a segment that does not end, a suspended job whose
- * lock nobody took (a waiter that timed out). */
+ * lock nobody took (a waiter that timed out); and the IPC's transfer (ipc_kick). */
 static void job_kick(void)
 {
     uint32_t key;
     int f = 0;
+    ipc_kick();
     if (J.state != J_RUN && J.state != J_SUSP)
         return;
     key = HWI_OFF();
@@ -256,6 +414,33 @@ static void job_kick(void)
     }
 }
 
+void pcim_kick(void)
+{
+    ipc_kick();
+}
+
+#if PCIM_WATCHDOG
+/* The IPC's transfers need a clock of their own: before the decoder exists (and during stock playback) no task of
+ * ours waits for the lock, so nothing else would notice an IPC transfer that never completes. */
+static void wd_task(void)
+{
+    for (;;) {
+        uint32_t sum;
+        SEM_PEND(P.nap, WD_MS);
+        if (!ipc_kick())
+            continue;
+        sum = pcim_stats.ipc_aborts + pcim_stats.ipc_stalls + pcim_stats.ipc_lost + pcim_stats.ipc_unwedged;
+        if (sum != P.wd_seen && P.wd_logged < WD_LOG_MAX) {
+            P.wd_seen = sum;
+            P.wd_logged++;
+            LOG((10, "pcim: IPC %s %d B bus 0x%x: aborts %d stalls %d lost %d retries %d given up %d",
+                 P.ipc_dir ? "write" : "read", P.ipc_n, P.ipc_bus, pcim_stats.ipc_aborts, pcim_stats.ipc_stalls,
+                 pcim_stats.ipc_lost, pcim_stats.ipc_retries, pcim_stats.ipc_unwedged));
+        }
+    }
+}
+#endif
+
 /* Task context: the lock within about `ticks` ms, catching a stuck job meanwhile. 1 got it. */
 static int lock_take(uint32_t ticks, uint32_t *waited)
 {
@@ -282,43 +467,64 @@ static int txn_take(void)
     return SEM_PEND(P.txn, 0) || SEM_PEND(P.txn, LOCK_TICKS);
 }
 
-/* The IPC side (ipcTx / ipcDma task context): returns 1 if the call passes without the lock. */
-int pcim_ipc_enter(void)
+/* The IPC side (ipcTx / ipcDma task context): one call of BMW's pci_master_read (dir 0) / _write (dir 1), with the
+ * IPC's arguments and result. Before pcim_init it passes straight through; on the DSP the first call runs pcim_init
+ * itself (PCIM_HOOK_INIT), so the IPC's very first transfer of a DSP boot is already watched (ipc_kick). With the
+ * lock: owner and start under one interrupts-off section, so no MASTEROK of a transfer ending meanwhile can be
+ * taken for this one's. Never inlined into the hooks (.ipchook has 1 KB). */
+#ifdef _TMS320C6X
+#pragma FUNC_CANNOT_INLINE(ipc_hook)
+#endif
+static int ipc_hook(int dir, uint32_t n, uint32_t bus, void *dsp)
 {
     void *lk;
-    uint32_t key = HWI_OFF(), t0, w, waited;
+    uint32_t key, t0, w, waited;
+    int owner, r, init = 0;
+    key = HWI_OFF();
     P.hook_seen = 1;
+    if (PCIM_HOOK_INIT && !P.lock && P.init == 0) {
+        P.init = 1;             /* this call runs it; others pass through meanwhile */
+        init = 1;
+    }
+    HWI_RESTORE(key);
+    if (init)
+        P.init = pcim_init() == PCIM_OK ? 2 : -1;
+    key = HWI_OFF();
     lk = P.lock;
     if (!lk)
         P.passing++;
     HWI_RESTORE(key);
     if (!lk) {
         pcim_stats.ipc_unlocked++;
-        return 1;
+        r = dir ? MWRITE(n, dsp, bus) : MREAD(n, bus, dsp);
+        key = HWI_OFF();
+        if (P.passing > 0)
+            P.passing--;
+        HWI_RESTORE(key);
+        return r;
     }
     t0 = HTIME();
     if (lock_take(IPC_LOCK_TICKS, &waited)) {
-        P.owner = OWNER_IPC;
+        owner = OWNER_IPC;
         pcim_stats.ipc_locked++;
     } else {
         /* the master stayed taken for 100 ms (a stuck transfer): go on, as the IPC did before the hooks */
-        P.owner = OWNER_IPC_NOLOCK;
+        owner = OWNER_IPC_NOLOCK;
         pcim_stats.ipc_lock_timeouts++;
     }
     w = ht_since(t0);
     if (waited && w > pcim_stats.ipc_wait_max)
         pcim_stats.ipc_wait_max = w;
-    return 0;
-}
-
-void pcim_ipc_leave(int passed)
-{
-    if (passed) {
-        uint32_t key = HWI_OFF();
-        if (P.passing > 0)      /* blob_init (first shim call) may have zeroed it under a running hook */
-            P.passing--;
-        HWI_RESTORE(key);
-    }
+    key = HWI_OFF();
+    P.ipc_dir = dir;
+    P.ipc_n = n;
+    P.ipc_bus = bus;
+    P.ipc_dsp = dsp;
+    P.ipc_tries = 0;
+    P.owner = owner;
+    r = ipc_go();
+    HWI_RESTORE(key);
+    return r;
 }
 
 /* The two hooks dspload points the IPC's call sites at (blob header v2 +0x24 / +0x28). They must lie within
@@ -327,19 +533,13 @@ void pcim_ipc_leave(int passed)
 #pragma CODE_SECTION(pcim_ipc_read, ".ipchook")
 int pcim_ipc_read(uint32_t cnt, uint32_t pci_src, void *dsp_dst)
 {
-    int passed = pcim_ipc_enter(), r;
-    r = MREAD(cnt, pci_src, dsp_dst);
-    pcim_ipc_leave(passed);
-    return r;
+    return ipc_hook(0, cnt, pci_src, dsp_dst);
 }
 
 #pragma CODE_SECTION(pcim_ipc_write, ".ipchook")
 int pcim_ipc_write(uint32_t cnt, const void *dsp_src, uint32_t pci_dst)
 {
-    int passed = pcim_ipc_enter(), r;
-    r = MWRITE(cnt, dsp_src, pci_dst);
-    pcim_ipc_leave(passed);
-    return r;
+    return ipc_hook(1, cnt, pci_dst, (void *)(uintptr_t)dsp_src);
 }
 
 int pcim_init(void)
@@ -360,6 +560,11 @@ int pcim_init(void)
     if (!done || !jdone || !nap || !lock || !txn)
         return PCIM_E_INIT;
     key = HWI_OFF();
+    if (P.lock) {
+        /* another task's pcim_init (an IPC hook, the decode task) published first: its objects are used */
+        HWI_RESTORE(key);
+        return PCIM_OK;
+    }
     P.saved = cur;
     P.owner = OWNER_NONE;
     EVT1_SET(pcim_masterok);
@@ -369,6 +574,22 @@ int pcim_init(void)
     P.txn = txn;
     P.lock = lock;      /* published last: from here on the hooks take the lock */
     HWI_RESTORE(key);
+#if PCIM_WATCHDOG
+    {
+        uint32_t attrs[7];
+        void *t;
+        memcpy(attrs, (const void *)IMG_TSK_ATTRS_DEFAULT, sizeof(attrs));
+        attrs[0] = (uint32_t)WD_PRI;
+        attrs[1] = 0;                       /* the stack from the BIOS heap, as BMW's thread_create */
+        attrs[2] = WD_STACK;
+        attrs[5] = (uint32_t)(uintptr_t)"pcimwd";
+        t = ((tsk_create_fn)IMG_TSK_CREATE)(wd_task, attrs, 0);
+        P.wd = t ? 1 : -1;
+        pcim_stats.wd = (uint32_t)P.wd;
+        LOG((10, "pcim: PCI master lock on (hooks %s), IPC watchdog %s", P.hook_seen ? "seen" : "not yet seen",
+             t ? "made" : "FAILED: an IPC transfer that never completes is not caught before the decoder runs"));
+    }
+#endif
     return PCIM_OK;
 }
 
@@ -391,8 +612,8 @@ static int master_ready(void)
         WR(PCI_REG_PCIIS, PCI_IS_MASTEROK);               /* write 1 to clear */
         pcim_stats.stale_ok++;
     }
-    if (RD(PCI_REG_PCIIS) & (PCI_IS_PCIMASTER | PCI_IS_PCITARGET))
-        WR(PCI_REG_PCIIS, RD(PCI_REG_PCIIS) & (PCI_IS_PCIMASTER | PCI_IS_PCITARGET));
+    if (RD(PCI_REG_PCIIS) & PCI_IS_ABORTS)
+        WR(PCI_REG_PCIIS, RD(PCI_REG_PCIIS) & PCI_IS_ABORTS);
     return 1;
 }
 
@@ -472,10 +693,12 @@ static int hwi_collect(int *err)
 }
 
 /* the transfer start_locked began has ended (or is flushed). *released (when not NULL) = 1: the MASTEROK
- * handler has freed the master already (hwi_release); else the lock stays held for the caller. */
+ * handler has freed the master already (hwi_release); else the lock stays held for the caller. The master is
+ * polled, flushed and its status bits taken only while it carries our transfer (owner SHIM): once the IPC went on
+ * without the lock (OWNER_IPC_NOLOCK), the transfer on it and its abort bits are the IPC's, and ours was flushed. */
 static int finish_locked(int *released)
 {
-    int err = PCIM_OK;
+    int err = PCIM_OK, other = 0;
     uint32_t is, key;
     if (released)
         *released = 0;
@@ -490,13 +713,15 @@ static int finish_locked(int *released)
                 *released = 1;
             return err;
         }
+        other = P.owner != OWNER_NONE && P.owner != OWNER_SHIM;
         HWI_RESTORE(key);
     } else {
         /* no completion interrupt yet (busy bus, or a MASTEROK served late by the one-event ISR): poll. If the
          * handler comes meanwhile and frees the master, the master is not ours any more: stop at once (the
          * next owner's transfer must not be polled, let alone flushed) */
         uint32_t t0 = HTIME();
-        while (!P.hwi_done && (RD(PCI_REG_PCIMC) & PCI_MC_START_MASK) && ht_since(t0) < XFER_MAX_MS * HT_PER_MS)
+        while (!P.hwi_done && P.owner == OWNER_SHIM && (RD(PCI_REG_PCIMC) & PCI_MC_START_MASK) &&
+               ht_since(t0) < XFER_MAX_MS * HT_PER_MS)
             ;
         key = HWI_OFF();
         if (hwi_collect(&err)) {
@@ -509,24 +734,30 @@ static int finish_locked(int *released)
             return err;
         }
         P.hwi_release = 0;              /* from here on the handler must not free it: we decide below */
-        if (RD(PCI_REG_PCIMC) & PCI_MC_START_MASK) {
-            WR(PCI_REG_PCIMC, RD(PCI_REG_PCIMC) & ~PCI_MC_START_MASK);   /* START = 0: flush */
-            pcim_stats.timeouts++;
-            err = PCIM_E_TIMEOUT;
-        }
         if (P.owner == OWNER_SHIM) {
+            if (RD(PCI_REG_PCIMC) & PCI_MC_START_MASK) {
+                WR(PCI_REG_PCIMC, RD(PCI_REG_PCIMC) & ~PCI_MC_START_MASK);   /* START = 0: flush */
+                pcim_stats.timeouts++;
+                err = PCIM_E_TIMEOUT;
+            }
             /* ours and not yet seen by the ISR: take it here, so it can never reach BMW's handler */
             if (RD(PCI_REG_PCIIS) & PCI_IS_MASTEROK)
                 WR(PCI_REG_PCIIS, PCI_IS_MASTEROK);
             P.owner = OWNER_NONE;
             if (!err)
                 pcim_stats.lost_ok++;
+        } else if (P.owner != OWNER_NONE) {
+            other = 1;
         }
         HWI_RESTORE(key);
         while (SEM_PEND(P.done, 0))
             ;
     }
-    is = RD(PCI_REG_PCIIS) & (PCI_IS_PCIMASTER | PCI_IS_PCITARGET);
+    if (other) {
+        P.overrun = 0;
+        return PCIM_E_BUSY;     /* our transfer was flushed by the IPC's (see ipc_hook) */
+    }
+    is = RD(PCI_REG_PCIIS) & PCI_IS_ABORTS;
     if (is) {
         WR(PCI_REG_PCIIS, is);
         pcim_stats.aborts++;
@@ -534,7 +765,7 @@ static int finish_locked(int *released)
             err = PCIM_E_ABORT;
     }
     if (P.overrun && !err)
-        err = PCIM_E_BUSY;      /* our transfer was flushed by the IPC's (see pcim_ipc_enter) */
+        err = PCIM_E_BUSY;      /* our transfer was flushed by the IPC's (see ipc_hook) */
     P.overrun = 0;
     return err;
 }
@@ -706,6 +937,7 @@ void pcim_host_fail(uint32_t k, int err)
 
 int pcim_init(void) { return PCIM_OK; }
 int pcim_hooks_seen(void) { return 1; }
+void pcim_kick(void) { }
 
 /* one transfer on the fake bus: PCIM_OK or the error it ends with */
 static int bus_xfer(int dir, void *dsp, uint32_t bus, uint32_t n)

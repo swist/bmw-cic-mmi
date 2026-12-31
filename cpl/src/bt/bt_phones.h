@@ -6,12 +6,12 @@
 extern "C" {
 #endif
 
-#define BT_PHONE_NAME 48
+#define BT_PHONE_NAME 80   /* a line of bt_bonds.txt with it fits the 160 bytes older versions read */
 
 /* One known phone, for the Phones page. */
 struct bt_phone {
     char mac[18];
-    char name[BT_PHONE_NAME]; /* ASCII; "" until it has connected once */
+    char name[BT_PHONE_NAME]; /* UTF-8, for a page through bt_name_show(); "" until it has connected once */
     int main;                 /* called first */
     int used;                 /* has run CarPlay here */
     int here;                 /* connected now */
@@ -32,7 +32,7 @@ int bt_phones_ask(const char *mac);
  * that still holds a key for the car does not pair again until the car is forgotten on it. */
 void bt_phones_pairing_ui(int on);
 /* A code waiting for Yes/No: returns its request number (a new number is a new pairing), the code ("123456") and the
- * phone's name ("" until known); 0 when none waits. From any thread. */
+ * phone's name (UTF-8, "" until known); 0 when none waits. From any thread. */
 int bt_phones_pairing(char code[7], char name[BT_PHONE_NAME]);
 /* The user's answer to that request; the Bluetooth thread sends it within 200 ms. Without an answer the pairing is
  * refused after 30 s. -1: that request is gone (answered, timed out, the phone left). From any thread. */

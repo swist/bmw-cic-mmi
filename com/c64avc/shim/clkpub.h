@@ -1,12 +1,13 @@
 /*
  * clkpub: the DSP clock block in the RGB mailbox page.
  *
- * A BIOS task of our own (made at the first mailbox SEI) wakes every period_ms (host control +0x090, default 20),
+ * A BIOS task of our own (made at the first mailbox SEI; stack 4 KB) wakes every period_ms (host control +0x090, default 20),
  * snapshots avSync's clock words (base_pts, base_tick, dsp_ms_tick, mode, speed) and a few status words with
  * interrupts off, once it holds the PCI master lock, and writes them into the page: +0x0a4 seq odd, the body
  * +0x0a8..+0x0df, then +0x0a0..+0x0a7 magic + seq even (a seqlock for the host). It re-reads the host's clock
  * control (+0x080..+0x09f) every 16th pass and publishes only while its magic, version and session match and
- * enable is 1. It does not depend on video decoding (audio-only sessions keep it).
+ * enable is 1. It does not depend on video decoding (audio-only sessions keep it). clkpub_stop (the decoder's
+ * algFree) takes the mailbox away: from then on the task does no PCI transfer until the next session.
  */
 #ifndef CLKPUB_H
 #define CLKPUB_H
@@ -31,15 +32,20 @@ enum { CLK_K_MAGIC, CLK_K_SEQ, CLK_K_TICK, CLK_K_BASE_PTS, CLK_K_BASE_TICK, CLK_
 /* A mailbox SEI (rgbout_sei, task context): the page and session to publish into. The first call makes the task
  * (DSP) after pcim_init; a new session or address restarts seq and reads the control at the next pass. */
 void clkpub_session(uint32_t session, uint32_t mbox);
+/* algFree / the RGB route's end (rgbout_stop, task context): no mailbox any more. The task stays (BIOS tasks are not
+ * deleted) but sleeps through its passes without any PCI transfer until the next clkpub_session; a pass that took
+ * its snapshot before is waited for (at most 200 ms). */
+void clkpub_stop(void);
 /* One pass of the task (the PC tests call it directly). */
 void clkpub_pass(void);
 /* The period the task sleeps (ms). */
 uint32_t clkpub_period(void);
 
 typedef struct clkpub_stats {
-    uint32_t task;              /* 1 made, 0 not yet, -1 TSK_create failed */
+    uint32_t task;              /* 1 made, 0 not yet, -1 pcim_init or TSK_create failed (tried again next session) */
     uint32_t passes, publishes, ctl_reads, ctl_bad, errors, rebases;
     uint32_t wait_max;          /* longest lock wait of a publish, htime ticks */
+    uint32_t stops;             /* clkpub_stop calls */
 } clkpub_stats_t;
 extern clkpub_stats_t clkpub_stats;
 

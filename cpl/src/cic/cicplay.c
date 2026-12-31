@@ -200,6 +200,14 @@ static size_t g_gop_len, g_gop_cap;
 static uint32_t g_gop_lens[MIRROR_GOP_MAX_FRAMES];
 static int g_gop_n;
 static int g_gop_over;      /* past the cap since the last IDR */
+/* CarPlay's first picture: the phone's first IDR usually comes before cicaalive reads the ring, and sometimes no other
+ * one follows for seconds, whatever is asked. So from the stream's opening until the DSP has made a picture, CarPlay's
+ * frames since the last IDR are kept in the same place (g_first_keep, under g_video_lock), and given again when
+ * rgb_route.c still has no picture a second after asking the phone (g_first_again: KEY_FRAME_AGAIN). */
+static volatile int g_first_keep, g_first_again;
+static void gop_clear(void);
+static void gop_add(const uint8_t *data, size_t len);
+static void first_keep_end(void);
 
 /* Separate mutexes for video (s->video, s->video_cfg*) and audio (s->audio,
  * s->slots, s->audio_streams) against the AirPlay threads (callbacks) and the
@@ -209,7 +217,9 @@ static int g_gop_over;      /* past the cap since the last IDR */
 static pthread_mutex_t g_video_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_audio_lock = PTHREAD_MUTEX_INITIALIZER;
 static volatile int g_route_req = 0;       /* plugin: 1 = the CIC's video route is ours */
-static int g_route_on = 0;                 /* worker: what was last applied */
+static volatile unsigned g_route_gen = 0;  /* incremented on every route change (under g_wake_lock) */
+static volatile int g_route_on = 0;        /* worker: what was last applied */
+static unsigned g_route_seen = 0;          /* worker: last g_route_gen applied */
 /* Plugin (HMI thread): 1 while CarPlay's picture is (or is wanted) on screen, 0 while hidden
  * (background audio, another source, CIC pages over CarPlay). Default 1 so an older plugin or
  * standalone build keeps streaming as before. */
@@ -223,6 +233,7 @@ static long long g_hidden_since_ms = 0;
 static int g_hidden_took = 0;
 static int g_screen_was_open = 0;          /* hidden_screen_tick: CarPlay's screen stream was open the last time */
 #define SCREEN_LOST_DELAY_MS 1000          /* the phone may bring a stream it closed back by itself */
+static volatile int g_session_new = 0;     /* another connection became the session: hidden_screen_tick starts over */
 static volatile int g_mirror_session = 0;  /* 1 between on_mirror_session(1) and on_mirror_session(0) */
 static long long g_mirror_end_ms = 0;      /* mono_ms() when mirroring ended while hidden (under g_lock) */
 void cicplay_l1_release(const char *why);  /* rgb_route.c: L1 handed back, the camera bound back (idempotent) */
@@ -278,6 +289,7 @@ static void sink_file(const char *line)
             close(fd);
             return;
         }
+        cp_fw_limit(g_log, CPL_LOGDIR "/cicplay.log");
     }
     if (g_log_lost) {
         char t[80];
@@ -367,6 +379,19 @@ static void media_open_mirror_audio(struct session *s)
 
 static void media_close(struct session *s)
 {
+    struct video *v;
+    struct audio *a;
+
+    /* Close video first so DM642/clock teardown does not wait behind DRA300 audio playout. */
+    pthread_mutex_lock(&g_video_lock);
+    first_keep_end();
+    v = s->video;
+    s->video = NULL;
+    pthread_mutex_unlock(&g_video_lock);
+    video_close(v);
+
+    /* Detach s->audio under g_audio_lock and run audio_stop() unlocked so voice/prompt
+     * callbacks on g_audio_lock are not starved during DRA300 playout/teardown. */
     pthread_mutex_lock(&g_audio_lock);
     for (int i = 0; i < AUDIO_SLOTS; i++) {
         audio_stream_close(s->audio_streams[i]);
@@ -374,22 +399,33 @@ static void media_close(struct session *s)
     }
     audio_stream_close(s->mirror_audio);
     s->mirror_audio = NULL;
-    audio_stop(s->audio);
+    a = s->audio;
     s->audio = NULL;
     pthread_mutex_unlock(&g_audio_lock);
-
-    pthread_mutex_lock(&g_video_lock);
-    video_close(s->video);
-    s->video = NULL;
-    pthread_mutex_unlock(&g_video_lock);
+    audio_stop(a);
 }
 
 /* Worker thread: applies the plugin's route request. */
+static void wake_init(void);
 static void media_apply(struct session *s)
 {
-    int want = g_route_req;
-    if (want == g_route_on)
+    int want;
+    unsigned gen;
+    pthread_once(&g_wake_once, wake_init);
+    pthread_mutex_lock(&g_wake_lock);
+    want = g_route_req;
+    gen = g_route_gen;
+    pthread_mutex_unlock(&g_wake_lock);
+    if (want == g_route_on && gen == g_route_seen)
         return;
+    if (want && g_route_on) {
+        /* Rapid 1 -> 0 -> 1 toggle between worker ticks: tear down cleanly before reopening. */
+        LOGI(TAG, "video route toggled off and back on: reopening DSP output");
+        g_route_on = 0;
+        media_close(s);
+        cicplay_l1_release("video route toggled");
+    }
+    g_route_seen = gen;
     g_route_on = want;
     /* FACBMIC is opened at the first picture and kept open until the session
      * ends (voice_stop), route or not: a call or Siri with the picture hidden
@@ -407,6 +443,8 @@ static void media_apply(struct session *s)
             video_configure(s->video, VIDEO_H264, s->mirror_cfg, s->mirror_cfg_len);
         else if (!g_mirror_live && s->video_cfg_len)
             video_configure(s->video, VIDEO_H264, s->video_cfg, s->video_cfg_len);
+        g_first_again = 0;
+        g_first_keep = s->video && !g_mirror_live && cpr_stream_on();
         pthread_mutex_unlock(&g_video_lock);
 
         pthread_mutex_lock(&g_audio_lock);
@@ -477,6 +515,8 @@ static void worker_wait(long ms)
 static void on_key_frame_request(void *user, enum key_frame_reason reason)
 {
     (void)user;
+    if (reason == KEY_FRAME_AGAIN)
+        g_first_again = 1;
     if (reason == KEY_FRAME_CATCH_UP)
         g_want_catch_up = 1;
     else
@@ -501,6 +541,8 @@ static void on_video_config(void *user, int stream_type, enum airplay_video_code
         return;
     }
     pthread_mutex_lock(&g_video_lock);
+    if (g_first_keep && (len != s->video_cfg_len || memcmp(s->video_cfg, record, len) != 0))
+        gop_clear();              /* frames of the old size: the IDR that follows starts again */
     memcpy(s->video_cfg, record, len);
     s->video_cfg_len = len;
     int rc = s->video && !g_mirror_live ? video_configure(s->video, VIDEO_H264, record, len) : 0;
@@ -617,6 +659,8 @@ static void on_video_frame(void *user, int stream_type, const uint8_t *data, siz
             }
             g_video_need_idr = 0;
         }
+        if (g_first_keep)
+            gop_add(data, len);
         video_frame_length4(s->video, data, len);
     }
     pthread_mutex_unlock(&g_video_lock);
@@ -639,8 +683,8 @@ static void gop_add(const uint8_t *data, size_t len)
     else if (g_gop_n == 0 || g_gop_over)
         return;                   /* no IDR kept: nothing to add to */
     if (g_gop_n >= MIRROR_GOP_MAX_FRAMES || g_gop_len + len > MIRROR_GOP_MAX_BYTES) {
-        LOGI(TAG, "mirroring: %d frames (%lu KB) since the last IDR: no more kept until the next one", g_gop_n,
-             (unsigned long)(g_gop_len / 1024));
+        LOGI(TAG, "%s: %d frames (%lu KB) since the last IDR: no more kept until the next one",
+             g_mirror_live ? "mirroring" : "first picture", g_gop_n, (unsigned long)(g_gop_len / 1024));
         g_gop_n = 0;
         g_gop_len = 0;
         g_gop_over = 1;
@@ -668,18 +712,62 @@ static void gop_add(const uint8_t *data, size_t len)
     g_gop_lens[g_gop_n++] = (uint32_t)len;
 }
 
+/* Caller holds g_video_lock. The kept frames to the DSP side again; how many, *bytes their size. */
+static int gop_give(struct video *v, size_t *bytes)
+{
+    int n;
+    size_t off = 0;
+    for (n = 0; n < g_gop_n; n++) {
+        video_frame_length4(v, g_gop + off, g_gop_lens[n]);
+        off += g_gop_lens[n];
+    }
+    *bytes = off;
+    return n;
+}
+
+/* Caller holds g_video_lock. */
+static void first_keep_end(void)
+{
+    if (!g_first_keep)
+        return;
+    g_first_keep = 0;
+    gop_clear();
+    free(g_gop);
+    g_gop = NULL;
+    g_gop_cap = 0;
+}
+
+/* Worker, every tick: ends the keeping once the DSP has made a picture, else gives the kept frames again when
+ * rgb_route.c wants that, once the ring has a reader. Not while frames after them are missing (the picture was hidden),
+ * nor while the reader still has frames to read: a DSP that does not start would only get its ring filled up. */
+static void first_tick(struct session *s)
+{
+    int n = 0, unread;
+    size_t bytes = 0;
+    if (!g_first_keep)
+        return;
+    pthread_mutex_lock(&g_video_lock);
+    if (cpr_picture_done()) {
+        first_keep_end();
+    } else if (g_first_keep && g_first_again && (unread = video_dsp_unread(s->video)) >= 0) {
+        g_first_again = 0;
+        if (!unread && !g_video_need_idr && g_screen_visible)
+            n = gop_give(s->video, &bytes);
+    }
+    pthread_mutex_unlock(&g_video_lock);
+    if (n)
+        LOGI(TAG, "first picture: still none: the %d frames since the phone's last IDR given again (%lu KB)", n,
+             (unsigned long)(bytes / 1024));
+}
+
 /* Worker: the DSP side wants a key frame while mirroring. */
 static void mirror_replay(struct session *s)
 {
     int n = 0;
     size_t off = 0;
     pthread_mutex_lock(&g_video_lock);
-    if (s->video && g_mirror_live) {
-        for (n = 0; n < g_gop_n; n++) {
-            video_frame_length4(s->video, g_gop + off, g_gop_lens[n]);
-            off += g_gop_lens[n];
-        }
-    }
+    if (s->video && g_mirror_live)
+        n = gop_give(s->video, &off);
     pthread_mutex_unlock(&g_video_lock);
     LOGI(TAG, "mirroring: key frame wanted: %s", n ? "the frames since the last IDR given again"
                                                    : "none kept (waiting for the phone's next IDR)");
@@ -746,6 +834,10 @@ static void hidden_screen_reset(void)
 
 static void hidden_screen_tick(struct airplay_server *airplay, long long now_ms)
 {
+    if (g_session_new) {
+        g_session_new = 0;
+        hidden_screen_reset();
+    }
     if (!airplay || g_state != AIRPLAY_STATE_ACTIVE || !g_video_ready) {
         if (g_state != AIRPLAY_STATE_ACTIVE)
             hidden_screen_reset();
@@ -812,12 +904,13 @@ static void hidden_screen_tick(struct airplay_server *airplay, long long now_ms)
 
 /* Worker: while CarPlay's screen is being asked back (after mirroring or hidden display) or while the display is
  * intentionally hidden, the picture route waits for it (cicplay_rgb_screen_wait) so it does not trip no-picture
- * timeouts; when the wait ends, whether the screen stream is open says if it came back. */
+ * timeouts; when the wait ends, whether the screen stream is open says if it came back. Shown again, it goes on until
+ * hidden_screen_tick has asked for the screen. */
 static int g_screen_back_was;
 static void screen_back_watch(struct airplay_server *airplay)
 {
     int waiting = airplay_screen_back_running(airplay) ||
-                  (!g_screen_visible && !g_mirror_live && g_video_ready);
+                  ((!g_screen_visible || !g_hidden_vis_was) && !g_mirror_live && g_video_ready);
     if (waiting == g_screen_back_was)
         return;
     g_screen_back_was = waiting;
@@ -832,6 +925,7 @@ static void on_mirror_stream(void *user, int on)
     pthread_mutex_lock(&g_video_lock);
     g_mirror_ready = 0;
     s->mirror_cfg_len = 0;
+    first_keep_end();
     g_mirror_live = on;
     gop_clear();
     if (s->video) {
@@ -843,6 +937,8 @@ static void on_mirror_stream(void *user, int on)
                       "is opened again");
         else if (!on && s->video_cfg_len)
             video_configure(s->video, VIDEO_H264, s->video_cfg, s->video_cfg_len);
+        g_first_again = 0;
+        g_first_keep = s->video && !on && cpr_stream_on();
     }
     pthread_mutex_unlock(&g_video_lock);
     LOGI(TAG, "screen mirroring stream %s: %s", on ? "up" : "ended",
@@ -1235,6 +1331,12 @@ static void on_session_state(void *user, enum airplay_state state)
                                         CPL_MSG_STATE_VERIFIED, CPL_MSG_STATE_SETTING_UP,
                                         CPL_MSG_STATE_RUNNING, CPL_MSG_STATE_DISCONNECTED};
     (void)user;
+    if (state == AIRPLAY_STATE_ACTIVE && g_state == AIRPLAY_STATE_ACTIVE) {
+        /* The phone is back on a new connection, the old one is not over yet: its video and call mode are. */
+        g_video_ready = 0;
+        g_call_mode = 0;
+        g_session_new = 1;
+    }
     g_state = state;
     if (state != AIRPLAY_STATE_LISTENING) {
         g_start_sent_ms = 0;   /* the phone came: no connect timeout while it stays */
@@ -1460,7 +1562,30 @@ struct recall_state {
     char last[18];   /* the phone CarPlay ran with last ("": not known) */
     int came_was, mirror_was, off_was;
     int due;         /* a call is wanted once nothing stands in its way */
+    int relinks;     /* links dropped to call it again since CarPlay last ran (call_back) */
 };
+
+/* Links dropped by call_back until CarPlay comes: each is followed by a new join, so by cp_ctrl's question about
+ * 23 s later; after these the phone is left as it is until Connect. */
+#define RECALL_RELINK_MAX 2
+
+/* Calls the phone over Bluetooth. If it still holds its Bluetooth link with iAP2 done and no CarPlay (after a CIC restart
+ * in the middle of a session the iPhone keeps its links, takes the CarPlay start and does nothing with it), that link
+ * and its Wi-Fi association are dropped first and it is called again, as Disconnect and Connect do by hand. */
+static void call_back(struct cp_wireless *w, struct recall_state *r, int force)
+{
+    if (force || r->relinks < RECALL_RELINK_MAX) {
+        int rc = cp_wireless_relink(w, r->last, force);
+        if (rc == 0)
+            r->relinks++;
+        if (rc != -2)
+            return;
+    } else {
+        LOGI(TAG, "its link was dropped %d times without CarPlay: not again until CarPlay runs or Connect is pressed",
+             r->relinks);
+    }
+    (void)cp_wireless_recall(w, r->last, force);
+}
 
 static void recall_tick(struct cp_wireless *w, const char *owner, struct recall_state *r)
 {
@@ -1482,7 +1607,7 @@ static void recall_tick(struct cp_wireless *w, const char *owner, struct recall_
         }
     }
     if (came)
-        r->due = 0;
+        r->due = r->relinks = 0;
     r->came_was = came;
     r->mirror_was = mirror;
     if (off != r->off_was) {
@@ -1493,10 +1618,10 @@ static void recall_tick(struct cp_wireless *w, const char *owner, struct recall_
         g_recall_now = 0;
         r->due = 0;
         if (!came)
-            (void)cp_wireless_recall(w, r->last, 1);
+            call_back(w, r, 1);
     } else if (r->due && !off && !mirror) {
         r->due = 0;
-        (void)cp_wireless_recall(w, r->last, 0);
+        call_back(w, r, 0);
     }
 }
 
@@ -1881,16 +2006,21 @@ static int location_queue(const struct cpl_location *loc, int from_hmi)
 #define NAV_SILENT_MS 3000     /* the navigation gives a moving car's position more often than this */
 #define NAV_HDOP_X10 50        /* a fix worse than this says nothing about the navigation's position */
 #define NAV_SPEED_CM_S 500     /* nor one whose speed is this far off: a receiver that holds its last fix in a tunnel */
+#define NAV_COURSE_LINES 10    /* both headings in the log, this often in a session and this far apart */
+#define NAV_COURSE_MS 30000
 
 struct gps_tick {
     long long read_ms, repeat_ms;
     long long silent_in_ms;    /* the navigation's last position, when the car drove on without a new one */
     int seen, time_logged, position_logged;
+    long long course_ms;       /* the last line with both headings, and how many there were */
+    int courses;
     uint32_t stamp;
 };
 
 /* A fresh record beside the navigation's last position (in, of in_ms). */
-static void nav_learn(const struct cpl_location *in, long long in_ms, const struct ndr_gps *g, long long now)
+static void nav_learn(struct gps_tick *t, const struct cpl_location *in, long long in_ms, const struct ndr_gps *g,
+                      long long now)
 {
     int standing = in->speed_cm_s < LOC_SLOW_CM_S && g->speed_cm_s < LOC_SLOW_CM_S;
     int metres = 0;
@@ -1898,6 +2028,14 @@ static void nav_learn(const struct cpl_location *in, long long in_ms, const stru
     if (g->hdop_x10 > NAV_HDOP_X10 || abs(in->speed_cm_s - g->speed_cm_s) > NAV_SPEED_CM_S ||
         (!standing && now - in_ms > NAV_PAIR_MS))
         return;
+    /* the navigation's heading has not been checked on an Asian CIC yet: a few pairs for the log */
+    if ((in->flags & CPL_LOC_HAS_COURSE) && g->speed_cm_s >= NAV_SPEED_CM_S && t->courses < NAV_COURSE_LINES &&
+        (!t->courses || now - t->course_ms >= NAV_COURSE_MS)) {
+        t->courses++;
+        t->course_ms = now;
+        LOGI(TAG, "[cicplay.gps.nav_course] heading: the car's navigation %d, the GPS receiver %d degrees",
+             in->course_cdeg / 100, g->course_cdeg / 100);
+    }
     pthread_mutex_lock(&g_inq_lock);
     if (g->fix == 3) {
         g_nav_alt_have = 1;
@@ -1968,7 +2106,7 @@ static void gps_tick(struct gps_tick *t, long long now)
              g.utc.month, g.utc.day, timed ? "taken" : "not usable");
     }
     if (align) {
-        nav_learn(&loc, in_ms, &g, now);
+        nav_learn(t, &loc, in_ms, &g, now);
         if (now - in_ms >= NAV_SILENT_MS && g.speed_cm_s >= LOC_SLOW_CM_S)
             t->silent_in_ms = in_ms;
         pthread_mutex_lock(&g_inq_lock);
@@ -2137,7 +2275,10 @@ static void *worker(void *arg)
         goto out;
     }
     mkdir(CPL_STATE_DIR, 0700);
+    pthread_mutex_lock(&g_wake_lock);
     g_route_on = 0;
+    g_route_seen = g_route_gen;
+    pthread_mutex_unlock(&g_wake_lock);
     video_dsp_set_key_frame_request(on_key_frame_request, NULL);
 
     const struct cpl_picture *plan = cpl_plan();
@@ -2587,6 +2728,7 @@ static void *worker(void *arg)
         }
         clock_gettime(CLOCK_MONOTONIC, &now);
         long since = (now.tv_sec - last_idr.tv_sec) * 1000L + (now.tv_nsec - last_idr.tv_nsec) / 1000000L;
+        first_tick(&s);
         if (key_frame_serve(&s, airplay, since))
             last_idr = now;
         screen_back_watch(airplay);
@@ -2717,10 +2859,12 @@ int cicplay_start(void)
     pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
     pthread_attr_setstacksize(&a, 512 * 1024);
     if (pthread_create(&t, &a, worker, NULL) != 0) {
+        pthread_attr_destroy(&a);
         g_busy = 0;
         snprintf(g_status, sizeof(g_status), "error creating thread");
         return -1;
     }
+    pthread_attr_destroy(&a);
     return 0;
 }
 
@@ -2747,8 +2891,16 @@ int cicplay_video_ready(void)
  * or closes the media backends within 200 ms. */
 int cicplay_video_route(int on)
 {
-    g_route_req = on != 0;
-    wake_worker();
+    int want = on != 0;
+    pthread_once(&g_wake_once, wake_init);
+    pthread_mutex_lock(&g_wake_lock);
+    if (want != g_route_req) {
+        g_route_req = want;
+        g_route_gen++;
+    }
+    g_wake = 1;
+    pthread_cond_signal(&g_wake_cond);
+    pthread_mutex_unlock(&g_wake_lock);
     return 0;
 }
 
@@ -2771,11 +2923,13 @@ void cicplay_screen_visible(int visible)
  * when that fails the display stops with a status. */
 int cicplay_rgb_offered(void) { return g_rgb_offered; }
 
-/* CPPlugin (HMI thread, polled): 1 while the phone has the microphone open or
- * voice audio (Siri, a call, an alert; not a prompt) is queued or playing. The
- * plugin requests audio connection 0x31 while it is 1 and releases it (then
+/* CPPlugin (HMI thread, polled): 2 while the phone has the microphone open, 1
+ * while only voice audio (Siri, a call, an alert; not a prompt) is queued or
+ * playing, up to 10 s after its stream closed if it can't play. The
+ * plugin requests audio connection 0x31 while it is not 0 (refused three times:
+ * only while it is 2) and releases it (then
  * requests C4 again) some seconds after it went to 0. Lock-free. */
-int cicplay_voice_wanted(void) { return voice_busy(); }
+int cicplay_voice_wanted(void) { return voice_mic_is_open() ? 2 : voice_busy(); }
 
 /* CPPlugin (HMI thread, steering-wheel telephone button): CPL_CALL_ACTIVE while
  * stream 100 "telephony" is open, CPL_CALL_RINGING while modesChanged reports

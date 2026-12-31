@@ -22,6 +22,7 @@
 #define CHECK(x) do { if (!(x)) { printf("line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 
 /* ---------------- what the included files call ---------------- */
+int dsp_vring_reader_pid(const char *name, uint32_t *pid) { (void)name; *pid = 0; return 1; }     /* no cicaalive */
 enum cp_log_level cp_log_threshold = CP_LOG_INFO;
 void cp_log(enum cp_log_level level, const char *tag, const char *fmt, ...)
 {

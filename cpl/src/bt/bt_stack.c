@@ -11,6 +11,7 @@
 #include <time.h>
 
 #include "bt_l2cap.h"
+#include "bt_name.h"
 #include "bt_rfcomm.h"
 #include "bt_rtl_fw.h"
 #include "bt_sdp.h"
@@ -165,6 +166,8 @@ struct bt_stack {
     int recall_only;     /* calling back the phone that left CarPlay: only recall_addr (bt_stack_recall) */
     uint8_t recall_addr[6];
     int recall_off;      /* no call goes out by itself (bt_stack_recall_hold) */
+    int relink;          /* the link is dropped to call the same phone again (bt_stack_relink) */
+    int relink_force;
 
     /* Pairing with a code (numeric comparison), under lock. The event thread never waits for the user: the code is
      * kept here for the screen, the answer comes back here, and the event thread sends it on its next pass. */
@@ -424,32 +427,6 @@ static int may_come_locked(struct bt_stack *bt, const uint8_t addr[6])
     if (bt->gate && call_order_locked(bt, idx) > 0)
         return memcmp(addr, bt->bonds[idx[0]].addr, 6) == 0;
     return 1;
-}
-
-/* The phone's UTF-8 name as the CIC's font and our 8-bit texts can show it: accents go, symbols are left out. */
-static void plain_name(const uint8_t *in, size_t len, char out[BT_PHONE_NAME])
-{
-    static const char latin1[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty";
-    static const char latin_a[] = "AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIiIiJjKkkLlLlLlLlLlNnNnNnnNnOoOoOoOoRrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzs";
-    size_t o = 0;
-    for (size_t i = 0; i < len && in[i] && o + 1 < BT_PHONE_NAME;) {
-        unsigned c = in[i++];
-        int more = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : c >= 0xc0 ? 1 : 0;
-        if (more) {
-            c &= 0x3fu >> more;
-            for (; more > 0 && i < len && (in[i] & 0xc0u) == 0x80u; more--)
-                c = c << 6 | (in[i++] & 0x3fu);
-            c = c == 0xa0 ? ' ' : c >= 0xc0 && c < 0x100 ? (unsigned char)latin1[c - 0xc0]
-                : c >= 0x100 && c < 0x180 ? (unsigned char)latin_a[c - 0x100]
-                : c == 0x2018 || c == 0x2019 ? '\'' : c == 0x2013 || c == 0x2014 ? '-' : 0;
-        }
-        if (c < 0x20 || c > 0x7e || (c == ' ' && (!o || out[o - 1] == ' ')))
-            continue;
-        out[o++] = (char)c;
-    }
-    while (o && out[o - 1] == ' ')
-        o--;
-    out[o] = '\0';
 }
 
 /* ---- HCI command helpers ---- */
@@ -816,6 +793,9 @@ static void handle_hci_event(struct bt_stack *bt, const uint8_t *evt, size_t len
              (unsigned)p[3]);
         if (bt->connected && handle == bt->acl_handle) {
             int next = bt->move_on || (bt->outgoing && !bt->served); /* we called it and nothing came of it */
+            int again = bt->relink;
+            uint8_t gone[6];
+            memcpy(gone, bt->peer_addr, 6);
             /* After the one just called, or from the top if this one came by itself or is no longer in the list. */
             pthread_mutex_lock(&bt->lock);
             int after = bt->outgoing && bond_find_locked(bt, bt->peer_addr) ? bt->page_pos : -1;
@@ -823,8 +803,20 @@ static void handle_hci_event(struct bt_stack *bt, const uint8_t *evt, size_t len
                 bt->cfm_wait = 0; /* the phone went while its code was on the screen */
                 LOGI(TAG, "pairing: the phone left before the code was answered");
             }
+            if (again && !bt->held && !bt->add) { /* bt_stack_relink: that phone again, as bt_stack_recall calls it */
+                bt->recall_only = 0;
+                if (!bt->has_once) {
+                    memcpy(bt->recall_addr, gone, 6);
+                    bt->recall_only = 1;
+                }
+                bt->page_fails = 0;
+                bt->page_force = bt->relink_force;
+                bt->page_at = mono_ms();
+                next = 0;
+            }
             pthread_mutex_unlock(&bt->lock);
             bt->move_on = 0;
+            bt->relink = 0;
             reset_link_state(bt);
             if (next && !bt->held && !bt->add) {
                 bt->page_fails = after;
@@ -966,7 +958,7 @@ static void handle_hci_event(struct bt_stack *bt, const uint8_t *evt, size_t len
         uint8_t p_msb[6];
         char name[BT_PHONE_NAME];
         bd_from_le(p + 1, p_msb);
-        plain_name(p + 7, plen - 7u, name);
+        bt_name_keep(p + 7, plen - 7u, name, sizeof(name));
         pthread_mutex_lock(&bt->lock);
         struct bt_bond *b = bond_find_locked(bt, p_msb);
         if (p[0] == 0 && b && name[0] && strcmp(b->name, name) != 0) {
@@ -976,7 +968,7 @@ static void handle_hci_event(struct bt_stack *bt, const uint8_t *evt, size_t len
         if (p[0] == 0 && name[0] && bt->cfm_wait && memcmp(bt->cfm_addr, p_msb, 6) == 0)
             snprintf(bt->cfm_name, sizeof(bt->cfm_name), "%s", name);
         pthread_mutex_unlock(&bt->lock);
-        LOGI(TAG, "the phone's name: status=0x%02x, %u characters", (unsigned)p[0], (unsigned)strlen(name));
+        LOGI(TAG, "the phone's name: status=0x%02x, %u bytes", (unsigned)p[0], (unsigned)strlen(name));
     } else if (code == HCI_EVT_CMD_STATUS && plen >= 4) {
         uint8_t st = p[0];
         uint16_t op = le16(p + 2);
@@ -1494,6 +1486,59 @@ int bt_stack_recall(struct bt_stack *bt, const char *peer_mac, int force)
     else
         LOGI(TAG, "calling the phone back%s (%s)", force ? ", also one disconnected by hand" : "",
              known ? "the one that left CarPlay" : "the calling order");
+    return why ? -1 : 0;
+}
+
+int bt_stack_relink(struct bt_stack *bt, const char *peer_mac, int force)
+{
+    uint8_t addr[6];
+    const char *why = NULL;
+    int has_peer = peer_mac && peer_mac[0] && parse_mac(peer_mac, addr) == 0;
+    if (!bt)
+        return -2;
+    pthread_mutex_lock(&bt->link_lock);
+    if (!bt->connected) {
+        pthread_mutex_unlock(&bt->link_lock);
+        return -2;
+    }
+    pthread_mutex_lock(&bt->lock);
+    const struct bt_bond *b = bond_find_locked(bt, bt->peer_addr);
+    if (bt->recall_off && !force)
+        why = "held off";
+    else if (bt->relink)
+        why = "its link is being dropped already";
+    else if (!bt->served)
+        why = "iAP2 is not up on its link yet";
+    else if (bt->add)
+        why = "a new phone is being added";
+    else if (bt->held)
+        why = "CarPlay holds a phone";
+    else if (bt->cfm_wait)
+        why = "a pairing code is on the screen";
+    else if (has_peer && memcmp(addr, bt->peer_addr, 6) != 0)
+        why = "another phone is on the link";
+    else if (!b)
+        why = "the phone on the link is not known";
+    else if (b->manual_disconnect && !force)
+        why = "it was disconnected by hand";
+    if (!why) {
+        if (force) {
+            bt->recall_off = 0;
+            for (int i = 0; i < bt->nbonds; i++)
+                bt->bonds[i].manual_disconnect = 0;
+        }
+        bt->relink = 1;
+        bt->relink_force = force;
+    }
+    pthread_mutex_unlock(&bt->lock);
+    if (!why)
+        hci_disconnect(bt, bt->acl_handle);
+    pthread_mutex_unlock(&bt->link_lock);
+    if (why)
+        LOGI(TAG, "calling the phone again: not now (%s)", why);
+    else
+        LOGI(TAG, "calling the phone again: its Bluetooth link is dropped first (iAP2 went through, CarPlay did not "
+                  "start)");
     return why ? -1 : 0;
 }
 

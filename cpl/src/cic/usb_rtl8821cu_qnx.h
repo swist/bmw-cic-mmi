@@ -34,9 +34,10 @@ int cp_rtl_qnx_gone(void);
 int cp_rtl_qnx_probe(int wait_ms);
 
 /* Opens the composite RTL8821CU device (waiting, until deadline_ms, for a
- * 0bda:1a2b CD-ROM's eject and re-enumeration) and attaches both Interface 0
- * (BT HCI) and the vendor-specific FF/FF/FF WLAN interface. Returns NULL on
- * error/timeout. */
+ * 0bda:1a2b CD-ROM's eject and re-enumeration; while the CIC's own driver
+ * holds the CD-ROM and the eject cannot be sent yet, up to 2 minutes for that
+ * and 15 s more from the eject) and attaches both Interface 0 (BT HCI) and the
+ * vendor-specific FF/FF/FF WLAN interface. Returns NULL on error/timeout. */
 struct cp_rtl_qnx *cp_rtl_qnx_open(int64_t deadline_ms, int (*cancelled)(void),
                                    struct rtl_usb **wlan_out, struct bt_hci_usb **bt_out);
 void cp_rtl_qnx_close(struct cp_rtl_qnx *r);

@@ -10,8 +10,10 @@
  *     the route opened): nothing decodes until an IDR.
  *   KEY_FRAME_CATCH_UP: the decoder has its references but is behind; an IDR lets it drop what waits before it.
  *     Only worth it when the sender makes a fresh IDR: giving old frames again (screen mirroring) only adds to the
- *     backlog. */
-enum key_frame_reason { KEY_FRAME_NEED = 1, KEY_FRAME_CATCH_UP = 2 };
+ *     backlog.
+ *   KEY_FRAME_AGAIN (rgb_route.c only, never in want_idr): as KEY_FRAME_NEED, but the phone was asked a while ago and
+ *     there is still no first picture: the frames since its last IDR are given again too. */
+enum key_frame_reason { KEY_FRAME_NEED = 1, KEY_FRAME_CATCH_UP = 2, KEY_FRAME_AGAIN = 3 };
 
 /* video_dsp.c calls request(user, reason) when the DSP writer (cicaalive) asks for a key frame (it attached, lost
  * sync, or is behind). cicplay.c sets it to its worker's key frame request (forceKeyFrame to the phone, or the kept
@@ -20,6 +22,11 @@ void video_dsp_set_key_frame_request(void (*request)(void *user, enum key_frame_
 /* Any thread: the same request, from libcicplay itself (rgb_route.c: the first picture, a stall, a backlog). 1 if a
  * hook was set. */
 int video_dsp_request_key_frame(enum key_frame_reason reason);
+
+/* Bytes in the ring that cicaalive has not read yet; -1 without cicaalive (frames are dropped then). Not at the same
+ * time as video_frame or video_close. */
+struct video;
+int video_dsp_unread(const struct video *v);
 
 /* rgb_route.c, from cicplay.c's worker. waiting 1: CarPlay's screen stream is being asked back after screen mirroring
  * (airplay_screen_back), so the picture route neither gives up for "no picture" (rgb.dsp.no_picture) nor asks for key

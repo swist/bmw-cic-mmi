@@ -2,6 +2,7 @@
 #include "asn_program.h"
 
 #include <dirent.h>
+#include <stdlib.h>
 #include <string.h>
 
 int cic_asn_program(const char *dir)
@@ -15,4 +16,10 @@ int cic_asn_program(const char *dir)
         asn = strncmp(e->d_name, "CicHighAsn", 10) == 0;
     closedir(d);
     return asn;
+}
+
+int cic_asn_env(void)
+{
+    const char *env = getenv("LMGR_ASN");
+    return env && env[0] == '1';
 }

@@ -89,6 +89,31 @@ for ALT in /mnt/hbuser/*/ro/Plugins/$SUB; do
 done
 
 prog "60 REMOVING FILES"
+# CarPlay: a running session is told to stop feeding the DSP, and its DSP link (in RAM, to the patched image in $HDD)
+# is removed before $HDD goes: left behind, it would point at nothing, and the DSP's next reboot (a disc, Android
+# Auto) would not find its image until the CIC restarts. Only CarPlay's own link is removed (dspload checks); its
+# dspload runs from /tmp, as $HDD is about to go. Android Auto's files and link are not touched.
+if [ "$1" = cpl ] && [ -d "$HDD" ]; then
+    : >/dev/shmem/cpl.live.stop && echo "CPL_LIVE_STOP_ASKED" || echo "CPL_LIVE_STOP_FAILED"
+    REBOOT_BIN=
+    for H in "$HDD/dspload" "$USB/CPL/dspload"; do
+        [ -f "$H" ] || continue
+        if cp "$H" /tmp/un_dspload && chmod 755 /tmp/un_dspload && /tmp/un_dspload verify /tmp/un_dspload "$H"; then
+            REBOOT_BIN=/tmp/un_dspload
+            echo "DSP_HELPER $H"
+            break
+        fi
+        rm -f /tmp/un_dspload
+    done
+    if [ -n "$REBOOT_BIN" ]; then
+        "$REBOOT_BIN" release "$HDD/dvd_dm642_cpl.bin"
+        RC=$?
+        [ "$RC" = 0 ] && echo "DSP_LINK_RELEASED" || echo "DSP_LINK_RELEASE_FAILED rc=$RC (gone at the CIC's restart)"
+    else
+        echo "DSP_LINK_NOT_RELEASED (no dspload; gone at the CIC's restart)"
+    fi
+    rm -f /tmp/un_dspload
+fi
 if [ -d "$HDD" ]; then
     changed
     # A running plugin may still write a log in between: a second try.

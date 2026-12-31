@@ -151,6 +151,45 @@ static int request_key_frame(enum key_frame_reason reason)
     return done;
 }
 
+/* 1 if the hook was there and a non-zero want_idr was served. Clears want_idr before
+ * invoking the hook (using CAS where available) so a concurrent upgrade (2 -> 1) or a
+ * fresh ask written during the hook is not overwritten. */
+static int serve_want_idr(volatile uint32_t *want_idr, int self, enum key_frame_reason *why_out)
+{
+    int done = 0;
+    pthread_mutex_lock(&g_hook_lock);
+    if (g_hook) {
+        uint32_t ask = *want_idr;
+        if (ask) {
+#if defined(__GNUC__) && (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 1))
+            if (!__sync_bool_compare_and_swap((uint32_t *)want_idr, ask, 0u)) {
+                uint32_t cur = *want_idr;
+                if (cur && cur != KEY_FRAME_CATCH_UP) {
+                    ask = cur;
+                    __sync_bool_compare_and_swap((uint32_t *)want_idr, ask, 0u);
+                }
+            }
+#else
+            if (*want_idr == ask) {
+                *want_idr = 0;
+            } else {
+                uint32_t cur = *want_idr;
+                if (cur && cur != KEY_FRAME_CATCH_UP) {
+                    ask = cur;
+                    if (*want_idr == ask)
+                        *want_idr = 0;
+                }
+            }
+#endif
+            *why_out = (ask == KEY_FRAME_CATCH_UP && !self) ? KEY_FRAME_CATCH_UP : KEY_FRAME_NEED;
+            g_hook(g_hook_user, *why_out);
+            done = 1;
+        }
+    }
+    pthread_mutex_unlock(&g_hook_lock);
+    return done;
+}
+
 int video_dsp_request_key_frame(enum key_frame_reason reason) { return request_key_frame(reason); }
 
 /* ---------------- poller thread ---------------- */
@@ -195,11 +234,8 @@ static void *poller_main(void *arg)
          * were dropped here too, the references are lost whatever it says. */
         ask = v->ring->want_idr;
         if (configured && ask) {
-            enum key_frame_reason why = ask == KEY_FRAME_CATCH_UP && !self ? KEY_FRAME_CATCH_UP : KEY_FRAME_NEED;
-            if (request_key_frame(why)) {
-                /* a new ask written since the read (e.g. 1 over 2) is served at the next poll */
-                if (v->ring->want_idr == ask)
-                    v->ring->want_idr = 0;
+            enum key_frame_reason why = KEY_FRAME_NEED;
+            if (serve_want_idr(&v->ring->want_idr, self, &why)) {
                 v->idr_asks++;
                 pthread_mutex_lock(&v->lock);
                 v->self_idr = 0;
@@ -583,21 +619,30 @@ static void video_frame_submit(struct video *v, const uint8_t *data, size_t len,
     }
     rec_len = sei_len + src_len;
     put_us = mark = dsp_now_us();       /* the record's PTS */
-    if (!v->reader_alive ||
-        dsp_vring_put_parts(v->ring, sei_len ? sei : NULL, (uint32_t)sei_len, src, (uint32_t)src_len,
-                            au.idr, mark, cpr_frame_tag(sei_len ? sei_session : 0))) {
-        v->ring->frames_drop++;
-        v->dropped++;
-        v->t.dropped++;
-        v->need_idr = 1;
-        if (v->reader_alive) {
-            ask_key_frame(v);
-            if (v->ring->frames_drop - v->logged_drop >= 30) {
-                v->logged_drop = v->ring->frames_drop;
-                LOGW(TAG, "ring drops=%u (reader slow)", (unsigned)v->ring->frames_drop);
+    /* Publish CPR_H_SENT before r->wpos becomes visible to higher-priority cicaalive,
+     * rolling back cleanly if dsp_vring_put_parts fails (ring full or no reader). */
+    {
+        uint32_t tag = 0;
+        struct cpr_sent_tok sent_tok = {0, 0};
+        if (v->reader_alive)
+            sent_tok = cpr_frame_reserve(sei_len ? sei_session : 0, timing ? start : put_us, &tag);
+        if (!v->reader_alive ||
+            dsp_vring_put_parts(v->ring, sei_len ? sei : NULL, (uint32_t)sei_len, src, (uint32_t)src_len,
+                                au.idr, mark, tag)) {
+            cpr_frame_rollback(sent_tok);
+            v->ring->frames_drop++;
+            v->dropped++;
+            v->t.dropped++;
+            v->need_idr = 1;
+            if (v->reader_alive) {
+                ask_key_frame(v);
+                if (v->ring->frames_drop - v->logged_drop >= 30) {
+                    v->logged_drop = v->ring->frames_drop;
+                    LOGW(TAG, "ring drops=%u (reader slow)", (unsigned)v->ring->frames_drop);
+                }
             }
+            return;
         }
-        return;
     }
     if (timing) {
         d = us_since(&mark);
@@ -605,10 +650,6 @@ static void video_frame_submit(struct video *v, const uint8_t *data, size_t len,
         if (d > v->t.put_max)
             v->t.put_max = d;
     }
-    /* RGB route: the host block's sent count (only records in the ring; the drops above do
-     * not count), with this access unit's arrival for the flip thread's latency estimate (a
-     * log line only: with logging off the put time stands in). */
-    cpr_frame_sent(sei_len ? sei_session : 0, timing ? start : put_us);
     cpr_reader_dropped(((volatile uint32_t *)v->ring->pad)[3]);
     if (v->need_idr) {
         /* Clear any stale key-frame request queued while waiting for this IDR
@@ -640,6 +681,11 @@ void video_frame_length4(struct video *v, const uint8_t *data, size_t len)
     video_frame_submit(v, data, len, 1);
 }
 
+int video_dsp_unread(const struct video *v)
+{
+    return v && v->ring && v->reader_alive && v->ring->reader_pid ? (int)ring_backlog(v->ring) : -1;
+}
+
 void video_close(struct video *v)
 {
     if (!v)
@@ -656,6 +702,8 @@ void video_close(struct video *v)
         v->ring->cfg_gen++;
         cpr_clock_disable();            /* the DSP stops publishing; the offer goes */
         clock_offer(v->ring);
+        dsp_vring_unmap(v->ring);
+        v->ring = NULL;
     }
     LOGI(TAG, "closed: %lu frames (%llu bytes) in, %lu to the ring, %lu dropped, %lu malformed, "
               "largest %u (max NAL %u; >=%u: %lu, >=%u: %lu), RGB bootstrap SEIs %lu, RGB sent (last session) %u",
