@@ -19,8 +19,13 @@
 #include "voice_gain_db.h"
 #include "statbox.h"
 #ifdef __QNX__
+#if __GNUC__ < 4
 #include <unistd.h>   /* lseek: its off_t is not long here, so it is not declared below */
+#endif
 extern "C" {
+#if __GNUC__ >= 4     /* the public GCC 13 toolchain: its unistd.h brings a struct timespec of its own */
+int lseek(int, int, int);
+#endif
 int open(const char*, int, ...);
 int write(int, const void*, unsigned int);
 int close(int);
