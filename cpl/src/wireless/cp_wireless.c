@@ -336,7 +336,8 @@ static void snd_check_stuck(struct cp_wireless *w, uint64_t now)
     char why[128];
     int dump = 0;
     pthread_mutex_lock(&w->snd_lock);
-    if (w->snd_busy_since && !w->snd_busy_logged && now - w->snd_busy_since >= SND_STUCK_MS) {
+    /* now is from before the lock: a send that began since is newer than it */
+    if (w->snd_busy_since && !w->snd_busy_logged && now >= w->snd_busy_since + SND_STUCK_MS) {
         w->snd_busy_logged = 1;
         dump = 1;
         snprintf(why, sizeof(why), "a send has waited %u ms: endpoint %d, queue %u, %u bytes, %u frames behind it",
