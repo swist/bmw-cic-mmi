@@ -8,3 +8,5 @@
 #define MBEDTLS_NO_PLATFORM_ENTROPY   /* no /dev/urandom on the CIC */
 #define MBEDTLS_ENTROPY_HARDWARE_ALT  /* src/cic/cic_entropy.c */
 #define MBEDTLS_MPI_WINDOW_SIZE 5     /* cuts 1024..3072-bit exp_mod (~13 KB heap for 3072-bit) */
+#define MBEDTLS_TEST_SW_INET_PTON     /* x509_crt.c: its own inet_pton, as with gcc 3.3.5. GCC 13 has __has_include and
+                                       * would import the system's: one more name that the car would have to resolve */
