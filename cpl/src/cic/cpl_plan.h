@@ -19,6 +19,9 @@ int cpl_picture_save(int mode);
 void cpl_plan_take(void);
 /* That one. Before the first session: the default. */
 const struct cpl_picture *cpl_plan(void);
+/* 1: this car's DSP image may run without waiting for BMW's video output (tvofree, cpl_picture.h), so more than
+ * CPL_PIC_TVO_FPS pictures a second can be shown. Reads the DSP image file: once per session, not per picture. */
+int cpl_plan_tvofree_ok(void);
 
 #ifdef __cplusplus
 }

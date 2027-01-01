@@ -58,6 +58,8 @@ static int dsp_2363004(void)
     return len && w[8] == 'B' && w[9] == 'C' && w[10] == 'V' && w[11] == 'A' && end == DSP_STOCK + 8 + ((len + 3) & ~3L);
 }
 
+int cpl_plan_tvofree_ok(void) { return dsp_2363004(); }
+
 static const struct cpl_picture *plan_of(int i)
 {
     const struct cpl_picture *p = &kCplPicture[i];

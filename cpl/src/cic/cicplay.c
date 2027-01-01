@@ -1088,7 +1088,7 @@ static int mirror_start(struct session *s, const struct airplay_config *ac, stru
      * and 480x1040 in portrait (which the DSP rotates 90 deg CCW to 1040x480), filling full 480px height. */
     mc.width_px = 1040;                  /* the same in every picture mode */
     mc.height_px = 1040;
-    mc.max_fps = cpl_plan()->fps ? CPL_PIC_TVO_FPS : ac->max_fps;
+    mc.max_fps = ac->max_fps < CPL_PIC_TVO_FPS ? ac->max_fps : CPL_PIC_TVO_FPS;
     g_mirror_live = 0;
     g_mirror_ready = 0;
     g_mirror = ap_mirror_start(&mc, &mcb, s);
@@ -2274,6 +2274,7 @@ static void *worker(void *arg)
     video_dsp_set_key_frame_request(on_key_frame_request, NULL);
 
     const struct cpl_picture *plan = cpl_plan();
+    int tvofree = plan->tvofree;
     struct airplay_config ac;
     memset(&ac, 0, sizeof(ac));
     ac.name = car_name();
@@ -2307,7 +2308,15 @@ static void *worker(void *arg)
                 ac.max_fps = v;
             fclose(f);
         }
-        LOGI(TAG, "maxFPS offered: %d%s", ac.max_fps, f ? " (" CPL_FPS_TXT ")" : "");
+        /* BMW's video output takes 25 a second: above that the DSP must not wait for it, as in the stretched modes. */
+        if (ac.max_fps > CPL_PIC_TVO_FPS) {
+            tvofree = cpl_plan_tvofree_ok();
+            if (!tvofree) {
+                LOGW(TAG, "maxFPS %d: this car's DSP image shows %d at most", ac.max_fps, CPL_PIC_TVO_FPS);
+                ac.max_fps = CPL_PIC_TVO_FPS;
+            }
+        }
+        LOGI(TAG, "maxFPS offered: %d%s%s", ac.max_fps, f ? " (" CPL_FPS_TXT ")" : "", tvofree ? ", tvofree" : "");
     }
     ac.media_output_latency_us = CPL_MEDIA_LATENCY_US;
     LOGI(TAG, "media outputLatencyMicros offered: %d", ac.media_output_latency_us);
@@ -2332,7 +2341,7 @@ static void *worker(void *arg)
     ac.width_px = ac.view_areas[0].width = plan->w;
     ac.height_px = ac.view_areas[0].height = plan->h;
     l1_quad_offer((unsigned)plan->w, (unsigned)plan->h, (unsigned)ac.max_fps, plan->stretch);
-    cpr_set_tvofree(plan->tvofree);
+    cpr_set_tvofree(tvofree);
     g_rgb_offered = 1;
     cpr_set_stream_on(g_rgb_offered);
     /* The second view area only at the panel's own size: in the smaller modes it would be under 500 pixels wide, far below what

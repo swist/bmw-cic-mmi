@@ -2,7 +2,7 @@
  * force for a session.
  *
  *            size       offered     on the screen   tvofree
- *  Sharp     1280x480   maxfps.txt  as it is        no        the default: CarPlay as it always was
+ *  Sharp     1280x480   maxfps.txt  as it is        above 25  the default: CarPlay as it always was
  *  Balanced  840x320    30          stretched       yes       not driven yet at this width. At 800x320, one drive of 4.3 min on DSP
  *                                                             image 2363004: 25.5 to 30.1 shown a second, at most 3 waiting
  *  Smooth    640x240    30          stretched       yes       the lightest to decode; used in a car at 720x240, not measured
@@ -15,7 +15,7 @@
  * stretch: to the full screen (l1_quad.h, which takes these two sizes).
  * tvofree: the DSP does not wait for BMW's own video output, which takes 25 pictures a second and no more. Needed above 25,
  *   without use below. Only on DSP image 2363004, the one it was driven on: on the others the DSP waits as it always did, and
- *   the two modes offer 25 (cpl_plan.c). */
+ *   the two modes offer 25 (cpl_plan.c), and so does Sharp when maxfps.txt says more (cicplay.c). */
 #ifndef CPL_PICTURE_H
 #define CPL_PICTURE_H
 
