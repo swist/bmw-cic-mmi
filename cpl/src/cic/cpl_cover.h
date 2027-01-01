@@ -35,7 +35,8 @@ void cpl_cover_clear(void);
 
 /* A number for the file held under this id, new with each file; 0: none. */
 unsigned cpl_cover_serial(int transfer_id);
-/* Decodes that file into box x box pixels at most, its shape kept. 0: not held any more, or not a picture. Takes a few
+/* Decodes that file into box x box pixels, its shape kept, black beside one that is not square: HmiMain remembers the
+ * size of the first picture it loads under an id. 0: not held any more, or not a picture. Takes a few
  * tenths of a second: on a thread of its own, at a lower priority meanwhile. */
 struct cpl_cover_image *cpl_cover_render(unsigned serial, unsigned box);
 

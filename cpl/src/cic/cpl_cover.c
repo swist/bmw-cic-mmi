@@ -139,8 +139,8 @@ static void scale_row(const uint8_t *in, unsigned short *out, const struct span 
     }
 }
 
-/* Each target pixel is the mean of the source's under it. 0: no memory. */
-static int scale(const uint8_t *in, unsigned iw, unsigned ih, uint8_t *out, unsigned w, unsigned h)
+/* Each target pixel is the mean of the source's under it; stride: bytes from one target row to the next. 0: no memory. */
+static int scale(const uint8_t *in, unsigned iw, unsigned ih, uint8_t *out, unsigned w, unsigned h, unsigned stride)
 {
     struct span *sx = malloc((w + h) * sizeof(*sx)), *sy = sx + w;
     unsigned short *wx = malloc((iw + 2 * w + ih + 2 * h) * sizeof(*wx)), *wy = wx + iw + 2 * w;
@@ -164,7 +164,8 @@ static int scale(const uint8_t *in, unsigned iw, unsigned ih, uint8_t *out, unsi
                 sum[x] += row[x] * q;
         }
         for (x = 0; x < w * 3; x++)
-            *out++ = (uint8_t)((sum[x] + 32768) >> 16);
+            out[x] = (uint8_t)((sum[x] + 32768) >> 16);
+        out += stride;
     }
     free(sx);
     free(wx);
@@ -173,33 +174,29 @@ static int scale(const uint8_t *in, unsigned iw, unsigned ih, uint8_t *out, unsi
     return ok;
 }
 
-static struct cpl_cover_image *decode(const uint8_t *data, size_t len, unsigned box, int *iw, int *ih)
+static struct cpl_cover_image *decode(const uint8_t *data, size_t len, unsigned box, unsigned *w, unsigned *h, int *iw, int *ih)
 {
     struct cpl_cover_image *img = NULL;
-    unsigned w, h, side;
+    unsigned side;
     int parts;
     uint8_t *rgb = stbi_load_from_memory(data, (int)len, iw, ih, &parts, 3);
     if (!rgb)
         return NULL;
     side = *iw > *ih ? *iw : *ih;
-    w = (*iw * box + side / 2) / side & ~1u;
-    h = (*ih * box + side / 2) / side & ~1u;
-    if (w >= 2 && h >= 2)
-        img = malloc(sizeof(*img) + CPL_COVER_HEADER + w * h * 3);
+    *w = (*iw * box + side / 2) / side;
+    *h = (*ih * box + side / 2) / side;
+    if (*w && *h)
+        img = calloc(1, sizeof(*img) + CPL_COVER_HEADER + box * box * 3);
     if (img) {
         unsigned char *d = img->data;
-        img->w = (unsigned short)w;
-        img->h = (unsigned short)h;
-        img->len = CPL_COVER_HEADER + w * h * 3;
-        memset(d, 0, CPL_COVER_HEADER);
+        img->w = img->h = (unsigned short)box;
+        img->len = CPL_COVER_HEADER + box * box * 3;
         d[0] = 'D';
         d[1] = 'M';
-        d[2] = (unsigned char)w;
-        d[3] = (unsigned char)(w >> 8);
-        d[4] = (unsigned char)h;
-        d[5] = (unsigned char)(h >> 8);
+        d[2] = d[4] = (unsigned char)box;
+        d[3] = d[5] = (unsigned char)(box >> 8);
         d[14] = 7;
-        if (!scale(rgb, *iw, *ih, d + CPL_COVER_HEADER, w, h)) {
+        if (!scale(rgb, *iw, *ih, d + CPL_COVER_HEADER + ((box - *h) / 2 * box + (box - *w) / 2) * 3, *w, *h, box * 3)) {
             free(img);
             img = NULL;
         }
@@ -213,6 +210,7 @@ struct cpl_cover_image *cpl_cover_render(unsigned serial, unsigned box)
     struct cpl_cover_image *img;
     uint8_t *copy = NULL;
     size_t len = 0;
+    unsigned w, h;
     int i, iw = 0, ih = 0, policy, lowered = 0;
     struct sched_param was, low;
     uint32_t start = cpl_meta_now_ms();
@@ -234,14 +232,14 @@ struct cpl_cover_image *cpl_cover_render(unsigned serial, unsigned box)
         lowered = low.sched_priority >= sched_get_priority_min(policy) &&
                   pthread_setschedparam(pthread_self(), policy, &low) == 0;
     }
-    img = decode(copy, len, box, &iw, &ih);
+    img = decode(copy, len, box, &w, &h, &iw, &ih);
     if (lowered)
         pthread_setschedparam(pthread_self(), policy, &was);
     free(copy);
     if (img) {
         img->serial = serial;
-        LOGI(TAG, "%lu bytes, %dx%d, drawn at %ux%u in %lu ms", (unsigned long)len, iw, ih, (unsigned)img->w,
-             (unsigned)img->h, (unsigned long)(cpl_meta_now_ms() - start));
+        LOGI(TAG, "%lu bytes, %dx%d, drawn at %ux%u in %lu ms", (unsigned long)len, iw, ih, w, h,
+             (unsigned long)(cpl_meta_now_ms() - start));
     } else {
         LOGW(TAG, "%lu bytes could not be decoded: %s", (unsigned long)len,
              stbi_failure_reason() ? stbi_failure_reason() : "no memory");

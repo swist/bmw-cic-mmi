@@ -487,7 +487,8 @@ void cover_drop(int which) {
     void* store = pic_store();
     ((Drop)(g_pic_near - kPicDrop))(store, cover_pic(store, which));
 }
-/* g_cover.img into the store under kCoverId[which]; 1: there. */
+/* g_cover.img into the store under kCoverId[which]; 1: there. The store keeps the size of an id's first picture, so every
+ * cover has the same (COVER_BOX). */
 int cover_load(int which) {
     static unsigned long vt[16];
     for (unsigned i = 0; i < 16; ++i) vt[i] = (unsigned long)&cs_no;
@@ -682,12 +683,11 @@ int cover_write(PageRec* r) {
     if (!r->cover) r->saved_cover = content_id(cc);
     r->cover = 1;
     content_set_id(cc, kCoverId[g_cover.at]);
-    const int w = g_cover.img->w, h = g_cover.img->h;
-    int rect[4]; rect[0] = COVER_X; rect[1] = COVER_TOP + (COVER_BOX - h) / 2; rect[2] = w; rect[3] = h;
+    int rect[4]; rect[0] = COVER_X; rect[1] = COVER_TOP; rect[2] = rect[3] = COVER_BOX;
     typedef void (*SetRect)(void*, const int*, int);
     ((SetRect)word((void*)word(peer, 0), kPeerSetRect))(peer, rect, 1);
     label_visible(c, 1);
-    if (g_cover.told++ < 5) { char t[120]; unsigned n = m_put_str(t, 0, "meta: cover on the entertainment page, "); n = m_put_int(t, n, w); n = m_put_str(t, n, "x"); n = m_put_int(t, n, h); t[n] = 0; mlog(t); }
+    if (g_cover.told++ < 5) mlog("meta: cover on the entertainment page");
     return 1;
 }
 void page_write(PageRec* r, PageLines* l, int log_lines) {
