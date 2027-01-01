@@ -764,6 +764,7 @@ static void key_event(int focus, const unsigned* values, unsigned valid) {
  * Emitted by CAbstractContainer::onContainerVisible on both B1009 (1-byte Parcel) and B1107 (Map Variant 19),
  * and NOT withheld on B1107 while videoBuildUp is blocked (unlike event 1 focus). */
 static volatile int g_page_shown = 0;
+static void cam_app_back();
 static void visible_event(int vis) {
     if (g_logs) clog_val("page 410 visible (-1 not known)", vis);
     if (vis < 0) return;
@@ -779,6 +780,7 @@ static void visible_event(int vis) {
         /* Opening page 410 while it is up (disp_show) makes HmiMain close it and open it again at once: no leave. Without
            this the picture was hidden under the open page, black with popups.on, until a key. */
         else if (vis && g_focus_left && !g_live_user && g_cp_polling && !src_away()) {
+            cam_app_back();
             g_focus_left = 0; g_live_user = 1; screen_visible_sync(); clog("page 410 visible again before the picture was hidden -> stay in CarPlay display");
         }
         if (!back_now) return;   /* no other event follows: after RADIO its application is set again below, else CarPlay is back */
@@ -1463,6 +1465,9 @@ static int cam_app() {
     if (!g_cam_b || *(unsigned long*)g_cam_b->appmgr != g_cam_b->app_vptr) return -1;
     return (int)((volatile unsigned long*)g_cam_b->appmgr)[15];
 }
+/* Page 410 is in front again before the picture was hidden. If the screen was given back meanwhile, the guard takes that
+ * for a view that is over already: it then has to compare with CarPlay's application, not the one the user went to. */
+static void cam_app_back() { if (!g_cam) g_cam_app = cam_app(); }
 /* cam_view() from HmiMain's memory alone, for any thread (l1_auto: libcicplay's flip thread). */
 static int cam_view_mem() {
     if (!g_cam_b) return 0;
