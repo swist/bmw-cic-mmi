@@ -3,7 +3,8 @@
  * While CarPlay's sound is the current entertainment source (connection 0x80, HmiMain source 17, "AUX"):
  *   - the artist, album and title of the track the phone reports (cpl_meta.h) are the lines of the entertainment
  *     details page in the split screen (CMainMenuEntertainmentSplitscreenController), as for an iPod; a line without
- *     text is hidden;
+ *     text is hidden; where the cover of the track is there (cpl_cover.h) and the build's row has what it takes, that
+ *     cover with artist and title under it, in the label HmiMain keeps for an iPod's;
  *   - the multimedia status bar of the central display shows the title of the track that plays, or "CarPlay" while none
  *     does (the text CMultimediaStatusbar::updateAuxInFront sets), beside CarPlay's icon; in a build that cannot give
  *     it room there without an icon, beside which it would be cut.
@@ -20,6 +21,7 @@
 #define CPL_META_HMI_H
 
 struct cpl_now_playing;
+struct cpl_cover_image;
 
 struct CplMetaHmiHost {
     const char* profile;                   /* name of the HmiMain profile in use, 0 = none matched */
@@ -33,6 +35,8 @@ struct CplMetaHmiHost {
     int (*audio_ours)(void);               /* 1 while CarPlay holds its sound connection (0x80) */
     int (*picture_on)(void);               /* 1 while CarPlay's picture is on the screen; may be 0 (no redraw) */
     unsigned long (*icon)(int text_width); /* cpl_hmi_host's; 0: no icon */
+    unsigned (*cover_serial)(int artwork_id);   /* cpl_cover_serial, cpl_cover_render; 0: no covers */
+    struct cpl_cover_image* (*cover_render)(unsigned serial, unsigned box);
 };
 
 /* Called once on the HMI thread after the plugin found its HmiMain profile and ProcUnit. Copies *host. */

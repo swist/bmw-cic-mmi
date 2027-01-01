@@ -7794,6 +7794,8 @@ static void meta_hmi_bind() {
     h.audio_ours = &meta_audio_ours;
     h.picture_on = &meta_picture_on;
     h.icon = g_host.icon;
+    h.cover_serial = &cpl_cover_serial;
+    h.cover_render = &cpl_cover_render;
     cpl_meta_hmi_start(&h);
 }
 #endif

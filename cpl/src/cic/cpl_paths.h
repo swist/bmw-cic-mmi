@@ -337,6 +337,9 @@
 #define CPL_SPLIT_ON CPL_DIR "/split.on"
 /* Switch, with split.on: no arc at the pane's left edge while CarPlay has the focus, and CPL_SPLIT_WIDTH_NO_ARC. */
 #define CPL_SPLIT_ARC_OFF CPL_DIR "/split_arc.off"
+/* Switch, with split.on: no album cover in the pane's entertainment details, and the iPhone is not asked for it
+ * (cpl_cover.h). Read at each Connect. */
+#define CPL_COVER_OFF CPL_DIR "/cover.off"
 
 /* The volume is shown for 3 s after each change (volbar_hook.c). Switch: volbar.off (Volume bar on the Settings page) = not.
  * CPL_VOLBAR_MARK is only there while that starts: found at two starts in a row, it is switched off. */

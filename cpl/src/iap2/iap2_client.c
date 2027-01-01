@@ -371,7 +371,7 @@ static struct outcome send_subscriptions(struct link_run *run)
             return ended(IAP2_CLOSE_TIMED_OUT, "Timed out during wireless iAP2 control bring-up");
         struct iap2_buf body;
         iap2_buf_init(&body);
-        uint16_t id = iap2_build_subscription(&body, i);
+        uint16_t id = iap2_build_subscription(&body, i, c->callbacks.on_artwork != NULL);
         struct outcome sent = send_message(run, id, &body, left);
         if (sent.done)
             return sent;
@@ -619,21 +619,21 @@ static void on_bt_artwork(void *user, int transfer_id, const uint8_t *data, size
 {
     struct iap2_client *c = user;
     if (c->callbacks.on_artwork)
-        c->callbacks.on_artwork(c->user, IAP2_LINK_BLUETOOTH, data, len);
+        c->callbacks.on_artwork(c->user, IAP2_LINK_BLUETOOTH, transfer_id, data, len);
 }
 
 static void on_tunnel_artwork(void *user, int transfer_id, const uint8_t *data, size_t len)
 {
     struct iap2_client *c = user;
     if (c->callbacks.on_artwork)
-        c->callbacks.on_artwork(c->user, IAP2_LINK_TUNNEL, data, len);
+        c->callbacks.on_artwork(c->user, IAP2_LINK_TUNNEL, transfer_id, data, len);
 }
 
 static void on_usb_artwork(void *user, int transfer_id, const uint8_t *data, size_t len)
 {
     struct iap2_client *c = user;
     if (c->callbacks.on_artwork)
-        c->callbacks.on_artwork(c->user, IAP2_LINK_USB, data, len);
+        c->callbacks.on_artwork(c->user, IAP2_LINK_USB, transfer_id, data, len);
 }
 
 /* --- lifecycle --- */

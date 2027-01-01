@@ -231,6 +231,13 @@ focus is in CarPlay. A black line is left between the two, as beside the Main Me
 pixels, unless `split_width.txt` says otherwise. With the focus in the pane the arc is there, as it belongs to the
 pane's menu.
 
+With the pane on the entertainment details, CarPlay's track is there: artist, album and title. On B1107-501-1123L it is
+the album's cover, with artist and title under it, in the place the CIC has for an iPod's (not tried in a car yet). The
+iPhone then sends the cover of each track, about 100 KB, over the same link as the music; without `split.on` it is not
+asked to. An empty file `cover.off` in `CPLSET/`, beside `split.on`, leaves it at the three lines and the iPhone sends no
+covers. `plugin.log` says `meta: cover on the entertainment page`, `cicplay.log` the size of each cover. It takes effect
+at the next Connect.
+
 On a CIC whose software is not as expected, `split.on` shows the CIC's messages only (`popups only` in `plugin.log`). The
 split screen was tried in a car on B1107-501-1121A; HmiMain is laid out the same in B1107-501-1123C, B1107-501-1123S,
 B1203-490-1135A and B1203-490-1215A.

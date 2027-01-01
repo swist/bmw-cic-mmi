@@ -30,11 +30,24 @@
  * another ProcUnit, is BMW's alone. The slots, the way ids are passed and where a content keeps them are those of
  * 1019C and later; the builds before it differ (PageForm).
  *
+ * The same page has one more CHmiLabel for the cover of an iPod's track, right after the line arrays. BMW's layout hides
+ * it first, whatever the source, and for AUX leaves it so. A cover comes out of HmiMain's picture store: BMW loads the
+ * picture it got into it under an id of its own making and gives the label that id. The same is done here with the
+ * cover the iPhone sent (cpl_cover.h), under two ids in turn that HmiMain does not reach; the picture is taken out again
+ * once no page shows it. Read in B1107-501-1123L; a row says whether its build has it (cover).
+ *
  * THmiString<unsigned short> is one pointer to UTF-16 data, after a 12-byte header {refs, length, capacity}. Its
  * assignment shares the source's buffer when refs >= 0 and copies it when refs < 0. Every string handed to HmiMain
  * here is built with refs = -1 in our own static buffer: HmiMain copies it and never keeps or frees ours. */
 #include "cpl_meta_hmi.h"
 #include "cpl_meta.h"
+#include "cpl_cover.h"
+#ifdef __QNX__   /* declared like cpl_hmi.cpp's */
+extern "C" { void free(void*); void* memcpy(void*, const void*, size_t); }
+#else
+#include <stdlib.h>
+#include <string.h>
+#endif
 
 /* A namespace of its own: cpl_hmi.cpp includes this file after its anonymous namespace, whose names (kExecVptr...)
  * would otherwise meet these. */
@@ -88,6 +101,7 @@ struct MetaBuild {
     const unsigned char* sig_page;  /* 5 x 16 bytes, in the order of kPageSigs, then the two thunks' first 16; 0: the real ones */
     const PageForm* form;           /* 0: kPageStd */
     unsigned long sb_label_vt, sb_icon;  /* sb_args 1: CGfxLabel's vptr, where the icon's id is */
+    unsigned char cover;            /* 1: the page's cover label is 0x20 after page_icons, and the store takes a picture */
 };
 
 /* B1003-500-0947B's setter and current source: their code is 1019C's (sb_set but for the icon taken by value), only
@@ -133,7 +147,7 @@ const MetaBuild kMetaBuilds[] = {
     /* B1107-501-1123L Build 32 (profile "9283417A"), ported by hmi_meta.py */
     {"9283417A", 0x091bb7dcUL, 0x091bb14cUL,
      0x089b5df8UL, 0x089b67f8UL, 4, 0x0899e500UL,
-     0x0917e09cUL, 0x0898b41cUL, 0x0899166cUL, 0x082471a4UL, 0x082471ecUL, 0x08992254UL, 0x440, 0, 0, 0, 0, 0, 0, 0},
+     0x0917e09cUL, 0x0898b41cUL, 0x0899166cUL, 0x082471a4UL, 0x082471ecUL, 0x08992254UL, 0x440, 0, 0, 0, 0, 0, 0, 0, 1},
     /* B1203-490-1215A Build 105, ported by hmi_meta.py */
     {"B1203-490-1215A", 0x091ce738UL, 0x091ce0a8UL,
      0x089c117cUL, 0x089c1b7cUL, 4, 0x089a9878UL,
@@ -205,6 +219,7 @@ const unsigned char kSigPicStore[16] = {0x86,0x2f,0xc6,0x2f,0xe6,0x2f,0x22,0x4f,
 const unsigned char kSigPicId[16] = {0x86,0x2f,0x96,0x2f,0xa6,0x2f,0xb6,0x2f,0xc6,0x2f,0xd6,0x2f,0xe6,0x2f,0x22,0x4f};
 const unsigned char kSigPicGet[16] = {0x86,0x2f,0x96,0x2f,0xa6,0x2f,0xb6,0x2f,0xc6,0x2f,0xe6,0x2f,0x22,0x4f,0x19,0xc7};
 const unsigned char kSigPicLoad[16] = {0x86,0x2f,0x96,0x2f,0xa6,0x2f,0xb6,0x2f,0xc6,0x2f,0xd6,0x2f,0xe6,0x2f,0xcb,0xff};
+const unsigned char kSigPicDrop[16] = {0x86,0x2f,0x96,0x2f,0xa6,0x2f,0xc6,0x2f,0xe6,0x2f,0x22,0x4f,0x21,0xc7,0x21,0xdc};
 /* The page's functions: where 16 bytes are compared, the same in every row, but for what a PageForm has of its own.
  * page_place's are the ones that take its five arguments. */
 struct PageSig { unsigned off; unsigned char b[16]; };
@@ -228,7 +243,8 @@ const unsigned long kCurPu = 0x08d5c528UL, kExecAdd = 0x08d5f9a4UL, kExecVptr = 
 /* HmiMain's picture store (CHmiBitmapManager), at the same distances from a function iba_profiles.h has (kPicNear) in
  * every HmiMain from B1107 on that was read. store() is the store itself; id(store, &handle, 0, 0);
  * get(store, id, &surface), 1: loaded; load(store, id, stream, format, keep). */
-const unsigned long kPicNear = 0x08ae34e4UL, kPicStore = 0x2348, kPicId = 0x21e4, kPicGet = 0x1f5c, kPicLoad = 0x1e2c;
+const unsigned long kPicNear = 0x08ae34e4UL, kPicStore = 0x2348, kPicId = 0x21e4, kPicGet = 0x1f5c, kPicLoad = 0x1e2c,
+                    kPicDrop = 0x1894;   /* drop(store, id): the picture is freed, the id stays */
 const unsigned kPuScanFrom = 0x100, kPuScanTo = 0x700;   /* inside the smallest ProcUnit (0x720 bytes) */
 /* Content-data vtable slots (byte offsets). */
 const unsigned kContentSetId = 0x8, kContentSetString = 0xc;
@@ -248,6 +264,13 @@ const unsigned kPageDtor = 0, kPageDtorDel = 4, kPageBase = 0x14;
 const unsigned kPageLabels = 0x10, kPageSource = 0x24;   /* from page_icons */
 const unsigned kPageHide = 0x16a8, kPageRows = 2;
 const unsigned kPageY[PAGE_LINES] = {0, 0x74, 0xe8};
+/* With a cover: the cover from the top, one row each of artist and title under it, the title where BMW has it under an
+ * iPod's cover. The page's own origin of the lines is y 70 and, for the texts, x 214. */
+const unsigned kCoverLabel = 0x20;            /* from page_icons */
+const unsigned kCoverY[PAGE_LINES] = {0x122, kPageHide, 0x15c};
+enum { COVER_BOX = 270, COVER_X = 214, COVER_TOP = 70 };
+const unsigned kPeerSetRect = 0x54;           /* a component's window: setRect(&{x, y, w, h}, 1), as page_place calls it */
+const unsigned long kCoverId[2] = {0x13ffca01UL, 0x13ffca02UL};   /* 0x13......: pictures made while running, HmiMain counts from 0 */
 
 /* ---------------- THmiString<unsigned short> we own ---------------- */
 enum { STR_UNITS = 128 };
@@ -285,6 +308,7 @@ volatile int g_mh_on = 0, g_mh_stop = 0;
 struct Want {
     int active;
     unsigned redraw;                /* status bar: written afresh once for each new number */
+    unsigned cover;                 /* the page: the serial of the cover to show, 0 none */
     unsigned short text[PAGE_LINES][STR_UNITS]; unsigned n[PAGE_LINES];
 };
 struct Job {
@@ -302,9 +326,21 @@ SbState g_sb;
 HmiStr g_empty;
 /* The entertainment details pages of the HMI ProcUnit, alive (a destructor hook forgets them), and the lines they should
  * show (or last showed: still the texts to find there when they are put back). */
-struct PageRec { void* page; int written; unsigned long saved_icon[PAGE_LINES], saved_label[PAGE_LINES]; };
+struct PageRec { void* page; int written, cover; unsigned long saved_icon[PAGE_LINES], saved_label[PAGE_LINES], saved_cover; };
 struct PageState { int on; int active; int in_bmw; int told_seen, told_again, told_peer; HmiStr line[PAGE_LINES]; PageRec rec[PAGES_KEPT]; };
 PageState g_page;
+/* The cover. next: decoded by the poll thread, which touches it only while no page job is queued; the job takes it over.
+ * The rest is the HMI thread's. */
+struct CoverState {
+    int on;                                /* this build has the label and the store's functions are the ones read */
+    cpl_cover_image* next;
+    cpl_cover_image* img;                  /* kept: HmiMain may drop the picture when short of memory */
+    int show;                              /* img belongs to the track shown */
+    int at;                                /* which of kCoverId the page shows */
+    unsigned loaded;                       /* the serial of what is in the store under it, 0 nothing */
+    int told, told_load;
+};
+CoverState g_cover;
 
 /* ---------------- small helpers ---------------- */
 unsigned m_put_str(char* b, unsigned n, const char* s) { while (*s) b[n++] = *s++; return n; }
@@ -419,6 +455,74 @@ void pic_keep(unsigned long handle) {
     void* surface = 0;
     if (((Get)(g_pic_near - kPicGet))(store, id, &surface) == 1) ((Load)(g_pic_near - kPicLoad))(store, id, surface, 0, 1);
 }
+/* ---------------- cover (HMI thread) ---------------- */
+/* HmiMain's IHmiStream over a cover in memory: its first word is the vtable. The methods return 1 for done. */
+struct CoverStream { const unsigned long* vt; const unsigned char* d; size_t len, at; };
+void cs_none(void*) {}
+int cs_no(void*) { return 0; }
+int cs_read(void* self, void* to, size_t n, size_t* got) {
+    CoverStream* s = (CoverStream*)self;
+    size_t left = s->len - s->at, k = n < left ? n : left;
+    memcpy(to, s->d + s->at, k);
+    s->at += k;
+    if (got) *got = k;
+    return k == n;
+}
+int cs_seek(void* self, long off, int whence) {
+    CoverStream* s = (CoverStream*)self;
+    long at = whence == 1 ? (long)s->at + off : whence == 2 ? (long)s->len + off : off;
+    if (at < 0 || (size_t)at > s->len) return 0;
+    s->at = (size_t)at;
+    return 1;
+}
+int cs_tell(void* self, long* at) { *at = (long)((CoverStream*)self)->at; return 1; }
+void* pic_store() { return ((Fn0)(g_pic_near - kPicStore))(); }
+/* The store's id for a handle; made, if it is new, as one whose picture HmiMain cannot load by itself (1). */
+unsigned long cover_pic(void* store, int which) {
+    typedef unsigned long (*Id)(void*, const unsigned long*, int, int);
+    return ((Id)(g_pic_near - kPicId))(store, &kCoverId[which], 1, 0);
+}
+void cover_drop(int which) {
+    typedef void (*Drop)(void*, unsigned long);
+    void* store = pic_store();
+    ((Drop)(g_pic_near - kPicDrop))(store, cover_pic(store, which));
+}
+/* g_cover.img into the store under kCoverId[which]; 1: there. */
+int cover_load(int which) {
+    static unsigned long vt[16];
+    for (unsigned i = 0; i < 16; ++i) vt[i] = (unsigned long)&cs_no;
+    vt[0] = vt[1] = (unsigned long)&cs_none;
+    vt[2] = (unsigned long)&cs_read; vt[4] = (unsigned long)&cs_seek; vt[5] = (unsigned long)&cs_tell;
+    CoverStream s;
+    s.vt = vt; s.d = g_cover.img->data; s.len = g_cover.img->len; s.at = 0;
+    unsigned long params[3] = {4, 0, 0};   /* the raw format, little-endian */
+    typedef int (*Load)(void*, unsigned long, void*, unsigned long*, int);
+    void* store = pic_store();
+    cover_drop(which);   /* a picture that is there is not loaded again */
+    int rc = ((Load)(g_pic_near - kPicLoad))(store, cover_pic(store, which), &s, params, 1);
+    if (rc != 0 && g_cover.told_load++ < 5) { char t[120]; unsigned n = m_put_str(t, 0, "meta: cover: HmiMain did not load it, result "); n = m_put_int(t, n, rc); t[n] = 0; mlog(t); }
+    return rc == 0;
+}
+/* The picture to show is in the store: loaded now if it is a new one, or if HmiMain dropped it. */
+int cover_ready() {
+    if (!g_cover.on || !g_cover.show || !g_cover.img) return 0;
+    typedef int (*Get)(void*, unsigned long, void**);
+    void* store = pic_store(); void* surface = 0;
+    if (g_cover.loaded == g_cover.img->serial) {
+        if (((Get)(g_pic_near - kPicGet))(store, cover_pic(store, g_cover.at), &surface) == 1 && surface) return 1;
+        return cover_load(g_cover.at);
+    }
+    if (!cover_load(!g_cover.at)) return 0;
+    g_cover.at = !g_cover.at; g_cover.loaded = g_cover.img->serial;
+    return 1;
+}
+/* After the pages were written: what none of them shows any more. */
+void cover_tidy(int all) {
+    if (!g_cover.on || !g_cover.loaded) return;
+    cover_drop(!g_cover.at);
+    if (all) { cover_drop(g_cover.at); g_cover.loaded = 0; }
+}
+
 /* Keeps what HmiMain has there, to put it back; never our own text, nor the icon that goes with it. */
 void sb_save(void* sb) {
     unsigned long icon = sb_icon(sb);
@@ -545,6 +649,47 @@ unsigned long content_id(const void* c) {
     unsigned long type = word(c, 4);
     return type == 2 || type == 3 ? word(c, form().id_at) : form().empty;
 }
+/* The page's cover label and its content, each step checked; 0: not there (covers then stay off). */
+void* page_cover(void* page, void** content) {
+    if (!g_cover.on) return 0;
+    void* c = ptr(page, g_mb->page_icons + kCoverLabel);
+    if (!c) return 0;   /* not built yet */
+    *content = is_label(c) ? vcall0(c, form().content) : 0;
+    if (is_a(*content, g_mb->vt_content)) return c;
+    mlog_hex("meta: cover: the page's cover is not the label read: off; it is ", (unsigned long)c);
+    g_cover.on = 0;
+    return 0;
+}
+void label_visible(void* c, int on) {
+    typedef void (*Visible)(void*, int);
+    ((Visible)word((void*)word(c, 0), form().set_visible))(c, on);
+}
+/* Hidden, and the id it had before: BMW's layout hides it too, and its iPod code gives it another id before showing it. */
+void cover_off(PageRec* r) {
+    void* cc; void* c = r->cover ? page_cover(r->page, &cc) : 0;
+    r->cover = 0;
+    if (!c) return;
+    unsigned long id = content_id(cc);
+    if (id != kCoverId[0] && id != kCoverId[1]) return;
+    label_visible(c, 0);
+    content_set_id(cc, r->saved_cover);
+}
+/* 1: the cover is on the page. */
+int cover_write(PageRec* r) {
+    void* cc; void* c = page_cover(r->page, &cc);
+    void* peer = c ? vcall0(c, form().peer) : 0;
+    if (!peer || !cover_ready()) return 0;
+    if (!r->cover) r->saved_cover = content_id(cc);
+    r->cover = 1;
+    content_set_id(cc, kCoverId[g_cover.at]);
+    const int w = g_cover.img->w, h = g_cover.img->h;
+    int rect[4]; rect[0] = COVER_X; rect[1] = COVER_TOP + (COVER_BOX - h) / 2; rect[2] = w; rect[3] = h;
+    typedef void (*SetRect)(void*, const int*, int);
+    ((SetRect)word((void*)word(peer, 0), kPeerSetRect))(peer, rect, 1);
+    label_visible(c, 1);
+    if (g_cover.told++ < 5) { char t[120]; unsigned n = m_put_str(t, 0, "meta: cover on the entertainment page, "); n = m_put_int(t, n, w); n = m_put_str(t, n, "x"); n = m_put_int(t, n, h); t[n] = 0; mlog(t); }
+    return 1;
+}
 void page_write(PageRec* r, PageLines* l, int log_lines) {
     for (unsigned i = 0; i < PAGE_LINES; ++i)   /* place moves the components' windows: all there, as for BMW's iPod page */
         if (!vcall0(l->icon[i], form().peer) || !vcall0(l->label[i], form().peer)) {
@@ -557,13 +702,17 @@ void page_write(PageRec* r, PageLines* l, int log_lines) {
         n = m_put_str(t, n, ", text "); n = m_put_hex(t, n, r->saved_label[0]); t[n] = 0; mlog(t);
         log_lines = 1;
     }
+    const int cover = cover_write(r);
+    if (!cover) cover_off(r);
+    const unsigned* y = cover ? kCoverY : kPageY;
+    const unsigned rows = cover ? 1 : kPageRows;
     FnPlace place = (FnPlace)g_mb->page_place;
     for (unsigned i = 0; i < PAGE_LINES; ++i) {
         if (g_page.line[i].len > 0) {
             content_set_id(l->icon_c[i], form().icon[i]);
             ((FnSetStr)word((void*)word(l->label_c[i], 0), kContentSetString))(l->label_c[i], &g_page.line[i].p, 1);
-            place(r->page, i, kPageY[i], kPageRows, 0);
-        } else place(r->page, i, kPageHide, kPageRows, 0);
+            place(r->page, i, y[i], rows, 0);
+        } else place(r->page, i, kPageHide, rows, 0);
     }
     r->written = 1;
     if (log_lines) {
@@ -583,6 +732,7 @@ void page_put_back(PageRec* r, PageLines* l, int bmw_ran) {
     g_page.in_bmw = 1;
     if (!bmw_ran) g_po_refresh(r->page);
     g_po_layout(r->page);
+    cover_off(r);
     for (unsigned i = 0; i < PAGE_LINES; ++i) if (page_line_ours(l, i)) {
         content_set_id(l->icon_c[i], r->saved_icon[i]); content_set_id(l->label_c[i], r->saved_label[i]);
     }
@@ -604,7 +754,7 @@ void page_seen(void* page) {
     PageRec* r = 0;
     for (unsigned i = 0; i < PAGES_KEPT; ++i) if (g_page.rec[i].page == page) r = &g_page.rec[i];
     for (unsigned i = 0; i < PAGES_KEPT && !r; ++i) if (!g_page.rec[i].page) {
-        r = &g_page.rec[i]; r->page = page; r->written = 0;
+        r = &g_page.rec[i]; r->page = page; r->written = r->cover = 0;
         if (g_page.told_seen < 10) {
             ++g_page.told_seen;
             char t[160]; unsigned n = m_put_str(t, 0, "meta: entertainment page seen "); n = m_put_hex(t, n, (unsigned long)page);
@@ -657,7 +807,10 @@ void page_job(void* ctx, int, void*) {
         g_page.active = j->want.active > 0;
         if (g_page.active)   /* else the last texts stay: page_put_back looks for them */
             for (unsigned i = 0; i < PAGE_LINES; ++i) str_set(&g_page.line[i], j->want.text[i], j->want.n[i]);
+        if (g_cover.next) { free(g_cover.img); g_cover.img = g_cover.next; g_cover.next = 0; }
+        g_cover.show = g_page.active && g_cover.img && g_cover.img->serial == j->want.cover;
         for (unsigned i = 0; i < PAGES_KEPT && g_page.on; ++i) if (g_page.rec[i].page) page_sync(&g_page.rec[i], 0, 1);
+        cover_tidy(!g_cover.show);
     }
     j->pending = 0;
 }
@@ -702,6 +855,7 @@ void page_stop() {
     g_page.active = 0;
     if (on_pu(g_mh.hmi_pu))
         for (unsigned i = 0; i < PAGES_KEPT && g_page.on; ++i) if (g_page.rec[i].page) page_sync(&g_page.rec[i], 0, 0);
+    if (on_pu(g_mh.hmi_pu)) cover_tidy(1);
     if (!g_page.on) return;
     page_unhook();
     for (unsigned i = 0; i < PAGES_KEPT; ++i) g_page.rec[i].page = 0;
@@ -710,7 +864,7 @@ void page_stop() {
 
 /* ---------------- poll thread ---------------- */
 int want_same(const Want* a, const Want* b) {
-    if (a->active != b->active || a->redraw != b->redraw) return 0;
+    if (a->active != b->active || a->redraw != b->redraw || a->cover != b->cover) return 0;
     for (unsigned l = 0; l < PAGE_LINES; ++l) {
         if (a->n[l] != b->n[l]) return 0;
         for (unsigned i = 0; i < a->n[l]; ++i) if (a->text[l][i] != b->text[l][i]) return 0;
@@ -720,7 +874,7 @@ int want_same(const Want* a, const Want* b) {
 /* One text (the others 0) or the page's three. */
 void want_fill(Want* w, int active, const char* a, const char* b, const char* c) {
     const char* s[PAGE_LINES]; s[0] = a; s[1] = b; s[2] = c;
-    w->active = active; w->redraw = 0;
+    w->active = active; w->redraw = 0; w->cover = 0;
     for (unsigned l = 0; l < PAGE_LINES; ++l) w->n[l] = active && s[l] ? cpl_meta_utf16(s[l], w->text[l], STR_UNITS) : 0;
 }
 /* Queues the job when what it should show changed, or with refresh while active (the status bar may have been
@@ -732,6 +886,19 @@ void offer(Job* j, void* pu, unsigned exec_off, JobFn fn, const Want* w, int ref
     if (job_queue(j, pu, exec_off, fn)) return;
     j->want.active = -1;   /* not done: offered again next round */
     if (!(*told)++) mlog("meta: an executor refused the job (add returned -1)");
+}
+/* The serial of the cover to show with this track, 0 none: decoded first, if it is a new one. Until a new track's cover is
+ * here the phone still names the old one (or none). Only while no page job is queued, which may take g_cover.next. */
+unsigned cover_poll(const struct cpl_now_playing* np, int active) {
+    static unsigned ready = 0, failed = 0;
+    if (!active) return 0;
+    unsigned s = np->artwork_id == 0xff ? 0 : g_mh.cover_serial(np->artwork_id);
+    if (!s || s == failed || s == ready) return s == failed ? 0 : s;
+    cpl_cover_image* img = g_mh.cover_render(s, COVER_BOX);
+    if (!img) { failed = s; return 0; }
+    free(g_cover.next);
+    g_cover.next = img;
+    return ready = s;
 }
 enum { SB_REDRAW_1 = 3, SB_REDRAW_2 = 7 };   /* rounds of 500 ms, the first one sees the picture gone */
 volatile int g_poll_running = 0;
@@ -766,6 +933,7 @@ void* meta_poll(void*) {
         offer(&g_job_sb, g_sb_on ? g_mh.hmi_pu : 0, g_mh.hmi_exec_off, &sb_job, &w, refresh || !g_sb.written, &told_sb);
         /* Only when it changes: BMW drawing the page again comes through the hooks. */
         want_fill(&w, ours && track, np.artist, np.album, np.title);
+        if (g_cover.on && g_page.on) w.cover = g_job_page.pending ? g_job_page.want.cover : cover_poll(&np, w.active);
         offer(&g_job_page, g_page.on ? g_mh.hmi_pu : 0, g_mh.hmi_exec_off, &page_job, &w, 0, &told_page);
         g_mh.sleep_ms(500);
     }
@@ -797,6 +965,9 @@ void meta_start(const CplMetaHmiHost* host) {
                  bytes_are(near - kPicGet, kSigPicGet) && bytes_are(near - kPicLoad, kSigPicLoad) ? near : 0;
     if (g_sb_on && near && !g_pic_near) mlog("meta: status bar: HmiMain's picture store not found, the icon may go when memory is short");
     page_hook();
+    g_cover.on = g_mb->cover && g_page.on && g_pic_near && bytes_are(g_pic_near - kPicDrop, kSigPicDrop) && g_mh.cover_serial && g_mh.cover_render;
+    g_cover.show = g_cover.told = g_cover.told_load = 0;
+    if (g_page.on) mlog(g_cover.on ? "meta: cover: HmiMain can show it" : "meta: cover: not in this build, texts only");
     if (!g_sb_on && !g_page.on) { mlog("meta: neither the status bar nor the entertainment page can be reached: off"); return; }
     mlog2("meta: on for ", g_mb->version);
     g_mh_stop = 0; g_mh_on = 1;

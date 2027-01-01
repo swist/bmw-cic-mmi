@@ -191,11 +191,12 @@ struct iap2_callbacks {
    * during the call; see iap2_wire.h for a reader. */
   void (*on_message)(void *user, enum iap2_link link, uint16_t message_id,
                      const uint8_t *body, size_t len);
-  /* Now-playing artwork from the file transfer session. len 0 means the
-   * artwork was cleared. Called on the pump thread; do not call any iap2_*
-   * function from it. */
-  void (*on_artwork)(void *user, enum iap2_link link, const uint8_t *data,
-                     size_t len);
+  /* Now-playing artwork from the file transfer session, under the id the
+   * now-playing update names it by. len 0 means the artwork was cleared.
+   * Called on the pump thread; do not call any iap2_* function from it.
+   * Only with this callback is the phone asked for artwork. */
+  void (*on_artwork)(void *user, enum iap2_link link, int transfer_id,
+                     const uint8_t *data, size_t len);
   /* The phone started (non-zero) or stopped wanting location: feed
    * iap2_send_location while it does. Tunnel and USB links only. */
   void (*on_location_wanted)(void *user, int wanted);

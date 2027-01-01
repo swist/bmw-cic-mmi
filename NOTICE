@@ -236,6 +236,13 @@ from UxPlay's lib/fairplay_playfair.c:
 licensed under the GNU Lesser General Public License v2.1 or later, used here
 under the GNU General Public License v3.0 (LGPL-2.1 section 3).
 
+10. stb_image 2.34
+------------------
+Statically linked into CPL/libcicplay.so (cpl/third_party/stb), unchanged.
+https://github.com/nothings/stb
+Public domain (or the MIT License, Copyright (c) 2017 Sean Barrett), as the end
+of stb_image.h says; used here as public domain.
+
 Not included and not covered
 ----------------------------
 BMW CIC firmware (HmiMain, stock DSP image, system libraries) and any Apple

@@ -111,9 +111,10 @@ void iap2_build_carplay_start_session_wired(struct iap2_buf *b,
  * parameter 1 whether the phone may charge from it. */
 void iap2_build_power_source_update(struct iap2_buf *b, int available_current_ma, int charging);
 
-/* The five Start*Updates messages sent after authentication, in order. */
+/* The five Start*Updates messages sent after authentication, in order.
+ * artwork: the phone also sends the cover of each track, about 100 KB. */
 #define IAP2_SUBSCRIPTION_COUNT 5
-uint16_t iap2_build_subscription(struct iap2_buf *b, int index);
+uint16_t iap2_build_subscription(struct iap2_buf *b, int index, int artwork);
 
 /* 0x4300 CarPlayAvailability: each transport is a group with a u8 "available"
  * (parameter 0). Fields are 1 available, 0 unavailable, -1 not stated. */

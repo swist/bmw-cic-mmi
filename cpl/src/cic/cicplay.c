@@ -71,6 +71,7 @@
 #include "l1_layer.h"
 #include "iap2/iap2.h"
 #include "cpl_meta_iap2.h"
+#include "cpl_cover.h"
 #include "nav_align.h"
 #include "ndr_gps.h"
 #include "net/cp_net.h"
@@ -1399,6 +1400,13 @@ static void on_iap2_stage(void *user, enum iap2_link link, enum iap2_stage stage
     }
 }
 
+static void on_iap2_artwork(void *user, enum iap2_link link, int transfer_id, const uint8_t *data, size_t len)
+{
+    (void)user;
+    (void)link;
+    cpl_cover_put(transfer_id, data, len);
+}
+
 static void on_iap2_closed(void *user, enum iap2_link link, enum iap2_close_reason reason,
                            const char *detail)
 {
@@ -2485,12 +2493,15 @@ static void *worker(void *arg)
         if (*p != ':')
             strncat(serial, p, 1);
 
-    static const struct iap2_callbacks icb = {
+    cpl_cover_clear();   /* the last session's */
+    struct iap2_callbacks icb = {
         .on_stage = on_iap2_stage,
         .on_closed = on_iap2_closed,
         .on_message = cpl_meta_on_iap2_message,
         .on_location_wanted = on_location_wanted,
     };
+    if (cpl_cover_wanted())
+        icb.on_artwork = on_iap2_artwork;
 
     if (wireless) {
         struct rtl_usb *wlan_usb = NULL;
