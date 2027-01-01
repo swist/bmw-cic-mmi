@@ -94,7 +94,6 @@
  * auto-open stays off until Auto-open is set to On. */
 #define CPL_AUTO_OFF CPL_DIR "/autostart.off"
 #define CPL_DARK_TXT CPL_DIR "/dark.txt" /* the choice made on the "Dark mode" page (dark_mode.h); none: never */
-#define CPL_PICTURE_TXT CPL_DIR "/picture.txt" /* the choice made on the "Picture" page (cpl_plan.h); none: sharp */
 #define CPL_AUTO_MARK CPL_DIR "/autostart.run"
 #define CPL_AUTO_RETRY CPL_DIR "/autostart.retry"
 #define CPL_HMI_CORE "/mnt/hbdebug/core/HmiMain.core" /* its newest crash dump */
@@ -284,15 +283,17 @@
 #define CPL_MODEL "CIC HIGH"
 #define CPL_MANUFACTURER "bmw-cic-carplay"
 
-/* Screen offered to the phone: the picture mode's (common/cpl_picture.h;
- * 1280x480 by default), one view area of the same size, the native L1 route.
- * With split.on and the mode "sharp" a second one, CPL_SPLIT_WIDTH (or
+/* Screen offered to the phone: the panel's own, CPL_PANEL_W x CPL_PANEL_H,
+ * one view area of the same size, the native L1 route.
+ * With split.on a second one, CPL_SPLIT_WIDTH (or
  * CPL_SPLIT_TXT) wide, for beside the CIC's split screen (cpl_split.cpp).
  * CPL_WIDTH / CPL_UI_WIDTH are only the video ring header's nominal size
  * (video_dsp.c) and the offer's starting values, which cicplay.c replaces.
  * Physical size: the 8.8" 8:3 panel, 209 x 78 mm (computed from the diagonal:
  * 209.3 x 78.5; larger values cause iOS to draw small controls beside a huge
  * map). */
+#define CPL_PANEL_W 1280
+#define CPL_PANEL_H 480
 #define CPL_WIDTH 800
 #define CPL_HEIGHT 480
 #define CPL_UI_WIDTH 720
@@ -304,7 +305,7 @@
 #define CPL_WIDE_MM_H 78
 /* maxFPS offered to the phone. 10 leaves headroom for the DM642 decoder so the
  * DSP does not saturate on complex frames. CPL_FPS_TXT (a number 5..60)
- * replaces it. Only for a picture mode without a rate of its own. */
+ * replaces it. */
 #define CPL_FPS 10
 #define CPL_FPS_TXT CPL_DIR "/maxfps.txt"
 /* Written only when the graphics chip was seen to hang on a drawing of a

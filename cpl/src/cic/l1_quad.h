@@ -1,5 +1,5 @@
 /* Full screen from a 640 or 840 px wide CarPlay picture by Carmine's 2D engine (the picture modes Balanced and
- * Smooth of common/cpl_picture.h). The capture unit has no part in it.
+ * Smooth, taken out on 1 Jan 2027: nothing offers such a picture any more, so none of this runs). The capture unit has no part in it.
  *
  *   DSP      widens each row to 1280 (com/c64avc/shim/c64x/hup.h, CPR_FMT_STRETCH) and writes the picture into one of
  *            three source surfaces in VRAM: 1280 x h, 4096 bytes a row

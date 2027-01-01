@@ -13,11 +13,15 @@
 #include "cpl_paths.h"
 #undef CPL_DSP_IMG
 #define CPL_DSP_IMG "dsp.img"
-#undef CPL_PICTURE_TXT
-#define CPL_PICTURE_TXT "picture.txt"
 #include "cic/cpl_plan.c"
 #include "shim/c64x/hup.c"
 #include "shim/vwait.h"
+
+/* What the route is tested with: the panel's own size, which is all that CarPlay offers now, and two stretched sizes, which
+ * nothing offers any more though the code for them is still there. */
+enum { CPL_PIC_SHARP, CPL_PIC_BALANCED, CPL_PIC_SMOOTH, CPL_PICS, CPL_PIC_DEFAULT = CPL_PIC_SHARP };
+struct cpl_picture { short w, h, fps; unsigned char stretch, tvofree; };
+static const struct cpl_picture kCplPicture[CPL_PICS] = {{1280, 480, 0, 0, 0}, {840, 320, 30, 1, 1}, {640, 240, 30, 1, 1}};
 
 #define CHECK(x) do { if (!(x)) { printf("line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 
@@ -140,71 +144,19 @@ static void dsp_image(long stock, long blob)
 static void test_plan(void)
 {
     static const long other[] = {2356132, 2362340, 2362232, 2026684};
-    const struct cpl_picture *p;
-    unsigned i, m;
-    CHECK(cpl_plan() == &kCplPicture[CPL_PIC_SHARP]);
-    cpl_plan_take();
-    CHECK(cpl_plan() == &kCplPicture[CPL_PIC_SHARP]);
-    p = cpl_plan();                              /* as without picture modes */
-    CHECK(p->w == 1280 && p->h == 480 && p->fps == 0 && !p->stretch && !p->tvofree);
-    dsp_image(2363004, 1085728);
-    for (m = 0; m < CPL_PICS; m++)
-        CHECK(plan_of((int)m) == &kCplPicture[m]);
-    for (i = 0; i < 6; i++) {
-        if (i < 4)
-            dsp_image(other[i], 1085728);
-        else if (i == 4)
-            dsp_image(2363004, 0);               /* a stock one */
-        else
-            remove(CPL_DSP_IMG);
-        CHECK(plan_of(CPL_PIC_SHARP) == p);
-        for (m = CPL_PIC_BALANCED; m <= CPL_PIC_SMOOTH; m++) {
-            const struct cpl_picture *q = plan_of((int)m);
-            CHECK(q->fps == 25 && !q->tvofree && q->stretch && q->w == kCplPicture[m].w && q->h == kCplPicture[m].h);
-        }
-    }
-    for (m = CPL_PIC_BALANCED; m < CPL_PICS; m++)        /* sizes that both chips' code take */
-        CHECK(l1_quad_width((unsigned)kCplPicture[m].h) == (unsigned)kCplPicture[m].w && HUP_SRC_OK((unsigned)kCplPicture[m].w));
-}
-
-/* picture.txt: each choice into the plan. */
-static void file(const char *text)
-{
-    FILE *f = fopen(CPL_PICTURE_TXT, "w");
-    CHECK(f && fputs(text, f) >= 0 && fclose(f) == 0);
-    cpl_plan_take();
-}
-
-static void test_choice(void)
-{
-    static const char *const junk[] = {"", "\n", "Smooth\n", "2\n", "smoother\n", "smoo", " smooth\n", "balanced-and-much-longer\n"};
-    static const char *const end[] = {"", "\n", "\r\n", " \n"};
-    char line[40];
     unsigned i;
-    int m;
     dsp_image(2363004, 1085728);
-    cpl_plan_take();                             /* no file */
-    CHECK(cpl_plan() == &kCplPicture[CPL_PIC_SHARP] && access(CPL_PICTURE_TXT, F_OK) != 0);
-    for (i = 0; i < sizeof junk / sizeof junk[0]; i++) {
-        file("balanced\n");
-        CHECK(cpl_plan() == &kCplPicture[CPL_PIC_BALANCED]);
-        file(junk[i]);
-        CHECK(cpl_plan() == &kCplPicture[CPL_PIC_SHARP]);
+    CHECK(cpl_plan_tvofree_ok());
+    for (i = 0; i < 4; i++) {
+        dsp_image(other[i], 1085728);
+        CHECK(!cpl_plan_tvofree_ok());
     }
-    for (m = 0; m < CPL_PICS; m++) {
-        for (i = 0; i < 4; i++) {
-            snprintf(line, sizeof line, "%s%s", kCplPicture[m].name, end[i]);
-            file(line);
-            CHECK(cpl_plan() == &kCplPicture[m]);
-        }
-        file("");
-        CHECK(cpl_picture_save(m) && cpl_plan() == &kCplPicture[CPL_PIC_SHARP]);     /* not before a session */
-        cpl_plan_take();
-        CHECK(cpl_plan() == &kCplPicture[m] && access(CPL_PICTURE_TXT ".new", F_OK) != 0);
-    }
-    CHECK(mkdir(CPL_PICTURE_TXT ".new", 0755) == 0);     /* cannot be written: the choice before stays */
-    CHECK(!cpl_picture_save(CPL_PIC_BALANCED) && cpl_picture_file() == CPL_PIC_SMOOTH);
-    CHECK(rmdir(CPL_PICTURE_TXT ".new") == 0);
+    dsp_image(2363004, 0);                       /* a stock one */
+    CHECK(!cpl_plan_tvofree_ok());
+    remove(CPL_DSP_IMG);
+    CHECK(!cpl_plan_tvofree_ok());
+    for (i = CPL_PIC_BALANCED; i < CPL_PICS; i++)        /* sizes that both chips' code take */
+        CHECK(l1_quad_width((unsigned)kCplPicture[i].h) == (unsigned)kCplPicture[i].w && HUP_SRC_OK((unsigned)kCplPicture[i].w));
 }
 
 /* ---------------- libgf, video memory, the engine ---------------- */
@@ -433,12 +385,13 @@ static void *dsp_main(void *arg)
 /* cicplay.c's part of a Connect in mode m, whose phone sends pw x ph, and the plugin's. */
 static void connect_mode(int m, unsigned pw, unsigned ph)
 {
-    const struct cpl_picture *p = plan_of(m);
+    const struct cpl_picture *p = &kCplPicture[m];
+    int tvofree = p->tvofree && cpl_plan_tvofree_ok();
     pthread_t t;
     g_pw = pw;
     g_ph = ph;
-    l1_quad_offer((unsigned)p->w, (unsigned)p->h, (unsigned)(p->fps ? p->fps : 25), p->stretch);
-    cpr_set_tvofree(p->tvofree);
+    l1_quad_offer((unsigned)p->w, (unsigned)p->h, (unsigned)(tvofree ? p->fps : CPL_PIC_TVO_FPS), p->stretch);
+    cpr_set_tvofree(tvofree);
     cpr_set_stream_on(1);
     l1_set_mirror(0);
     l1_set_size(0, 0);
@@ -664,7 +617,6 @@ int main(int argc, char **argv)
     if (!strcmp(t, "hup")) test_hup();
     else if (!strcmp(t, "vwait")) test_vwait();
     else if (!strcmp(t, "plan")) test_plan();
-    else if (!strcmp(t, "choice")) test_choice();
     else if (!strcmp(t, "default")) test_default();
     else if (!strcmp(t, "stretch")) test_stretch(m);
     else if (!strcmp(t, "small")) test_small(m, why);

@@ -125,29 +125,12 @@ touches; if it cannot be written, the mark stays on the choice before.
 "With lights on" and "At night" need the car's signals. The line under the choices shows what the car says now.
 They are read on every CIC version CarPlay supports; in a car they have been tested on `B1107-501-1123B`.
 
-## Picture
-
-**Apple CarPlay > Settings > Picture** trades sharpness for a smoother picture. The two smaller ones are stretched to the
-full screen. A choice is taken at the next Connect and kept in `/mnt/hbdebug/cpl/picture.txt` (`sharp`, `balanced` or
-`smooth`), which the installer never changes; if it cannot be saved the line under the choices says "Not saved".
-
-| Choice | From the iPhone | Pictures a second offered |
-| --- | --- | --- |
-| Sharp (default) | 1280x480 | `maxfps.txt`, else 10 |
-| Balanced | 840x320 | 30 with the DSP image of 2,363,004 bytes, else 25 |
-| Smooth | 640x240 | as Balanced |
-
-The two smaller modes need the decoder (`h264blob*.bin`) of the same sources: an older one shows them small, in the middle.
-If the stretch cannot be had, the picture is shown small, in the middle. If the graphics chip hangs, the screen can stay as it
-is until the CIC restarts; the stretch then stays off for that start (`stretch.hang` in `/mnt/hbdebug/cpl`). Host test:
-`python3 cpl/tools/test_picture_modes.py`.
-
 ## Settings on the CIC (Settings button)
 
 The CarPlay page has four buttons, Connect, Disconnect, Phones and **Settings**, then a blank line and the status line
 ("Waiting" while there is nothing else to say). Settings opens a page with five rows, each with BMW's own checkbox, the
-**Speech volume** row (see [below](#speech-volume)), and the **Dark mode** and **Picture** rows, which open a page (see
-[Dark mode](#dark-mode) and [Picture](#picture)): pushing a checkbox row switches it on or off, and the page stays
+**Speech volume** row (see [below](#speech-volume)), and the **Dark mode** row, which opens a page (see
+[Dark mode](#dark-mode)): pushing a checkbox row switches it on or off, and the page stays
 open. Back goes to the CarPlay page:
 
 | Row | File in `/mnt/hbdebug/cpl` | Takes effect |
@@ -240,8 +223,7 @@ do what `pan` does.
 While it is open, CarPlay is told to lay itself out in the 760 pixels left of the pane, as a second view area of the
 same display, and gets the whole display back when it is closed. `CPLSET/split_width.txt` sets that width: `760` (the
 default) ends where the pane's arc begins and leaves a black strip beside it, `800` or `840` go on under the arc. It
-takes effect at the next Connect. That second view area is there only in the picture mode Sharp ([Picture](#picture)): in the
-other two CarPlay keeps the whole display, and the pane covers its right part.
+takes effect at the next Connect.
 
 An empty file `split_arc.off` in `CPLSET/`, beside `split.on`, takes away the arc at the pane's left edge while the
 focus is in CarPlay. A black line is left between the two, as beside the Main Menu, and CarPlay goes on up to it: 838

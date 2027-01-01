@@ -102,15 +102,6 @@
 #define CPL_MSG_DARK_IS_NIGHT "night"
 #define CPL_MSG_DARK_UNKNOWN "not known"
 #define CPL_MSG_DARK_NEXT "From the next Connect"
-/* ---- "Picture" (common/cpl_picture.h): its page's title, its row in Settings ("Picture: " and the choice), its page's radio
- * buttons and the line under them (or CPL_MSG_S_NOT_SAVED) ---- */
-#define CPL_MSG_PIC_TITLE "Picture"
-#define CPL_MSG_PIC_ROW "Picture: "
-#define CPL_MSG_PIC_SHARP "Sharp"
-#define CPL_MSG_PIC_BALANCED "Balanced"
-#define CPL_MSG_PIC_SMOOTH "Smooth"
-#define CPL_MSG_PIC_NEXT "Applies from the next Connect"
-
 /* ---- Talking to the CIC ---- */
 #define CPL_MSG_CIC_NOT_RESPONDING_RETRY "Not responding, try again"
 #define CPL_MSG_CIC_NOT_RESPONDING "Not responding"

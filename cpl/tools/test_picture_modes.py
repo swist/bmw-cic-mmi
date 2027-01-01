@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Host test of the picture modes (cpl/src/common/cpl_picture.h): the DSP's widening against its definition, tvofree's pace,
-the plan by DSP image and by picture.txt, and the video route with the stretch, its fallbacks and the default mode (test_picture_modes.c).
+"""Host test of the picture route: the DSP's widening against its definition, tvofree's pace,
+which DSP image may run faster than 25 a second, and the video route with the stretch, its fallbacks and the default mode (test_picture_modes.c).
 
 Usage:  python3 cpl/tools/test_picture_modes.py            (needs a C compiler: CC, else cc)
         python3 cpl/tools/test_picture_modes.py render W H IN OUT
@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 HERE = ROOT / 'tools'
 
-CASES = [('hup',), ('vwait',), ('plan',), ('choice',), ('default',), ('stretch', '1'), ('stretch', '2'),
+CASES = [('hup',), ('vwait',), ('plan',), ('default',), ('stretch', '1'), ('stretch', '2'),
          *((('small', m, why)) for m in '12' for why in '01234'), ('mirror',)]
 
 

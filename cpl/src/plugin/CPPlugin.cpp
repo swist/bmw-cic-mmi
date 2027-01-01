@@ -134,11 +134,9 @@ enum {
     MODEL_GAP = 386,         /* the blank line between the buttons and the status */
     MODEL_BTN_FIRST = 440,   /* 440..443: button labels, in CPL_W_BTN_* order */
     ACTION_SET_FIRST = 520, ACTION_SET_ROWS = 3,   /* 520..522: Settings and its rows (cicplay_hmi_settings 0..2) */
-    ACTION_SET_MORE = 525, ACTION_SET_PIC = 12,   /* 525 Dark mode, 526 CIC messages, 531 Radio with CarPlay: 3, 4, 9 */
+    ACTION_SET_MORE = 525, ACTION_SET_COUNT = 12,   /* 525 Dark mode, 526 CIC messages, 531 Radio with CarPlay: 3, 4, 9 */
     SET_FREE_FIRST = 5, SET_FREE_LAST = 8,   /* 527..530: no such actions (they were the Wi-Fi codecs page) */
-    ACTION_SET_SPEECH = 534,   /* Speech volume: 10, 535 Volume bar: 11 */
-    /* 686 Picture and 687..689, the radio buttons of the page it opens: cicplay_hmi_settings 12..15; 16: that page is shown */
-    ACTION_PIC_FIRST = 686, ACTION_SET_COUNT = 16, PAGE_PIC = 680, PAGE_PIC_FIRST = 681,
+    ACTION_SET_SPEECH = 534, SET_SPEECH = 10,   /* Speech volume: 10, 535 Volume bar: 11 */
     PAGE_MAIN = 20, PAGE_MAIN_FIRST = 21,
     CP_SCREEN = 410, CP_KEYS = 411,
     CP_EVENT_VISIBLE = 11, CP_PARAM_VISIBLE = 23,
@@ -961,7 +959,7 @@ static void sh_logs_toggle(void* obj) {
     }
     if (sh_hmi) sh_hmi->on_logs(obj, sh_logs);   /* redraws the settings list */
 }
-/* The Settings button and its rows (CPPlugin.xml 520..522, 525, 526, 531, 534, 535, 686..689): all of it in libcicplay (cicplay_hmi_settings),
+/* The Settings button and its rows (CPPlugin.xml 520..522, 525, 526, 531, 534, 535): all of it in libcicplay (cicplay_hmi_settings),
  * loaded here as Connect does. Each action's handler object is its own byte of sh_set_obj, so one stub tells them apart. */
 static unsigned char sh_set_obj[ACTION_SET_COUNT];
 static bool onSetting(void* obj, const bmw::Parcel&) {
@@ -974,8 +972,6 @@ static bool onSetting(void* obj, const bmw::Parcel&) {
     if (sh_hmi_settings && sh_hmi_settings(app, i) == 1) sh_logs_toggle(app);
     return true;
 }
-static bool onPicFocus(void* obj, const KeyMap&) { if (sh_hmi_settings) sh_hmi_settings(obj, ACTION_SET_COUNT); return false; }
-static bool onPicParcel(void* obj, const bmw::Parcel&) { if (sh_hmi_settings) sh_hmi_settings(obj, ACTION_SET_COUNT); return false; }
 static bool onLocation(void*, const bmw::Parcel& parcel) {
     char text[64];
     if (sh_parcel_text(parcel, text, sizeof text) && sh_hmi) sh_hmi->on_location(text);
@@ -995,7 +991,7 @@ static void key_handlers(bmw::PluginApp* app) {
     AddMap add_map = self ? (AddMap)dlsym(self, "_ZN3bmw9PluginApp17addHandlerWithMapEjRKNS_8DelegateIbRKNS_3MapIjNS_7VariantEEEvvvEE") : 0;
     AddMapSub add_map_sub = self ? (AddMapSub)dlsym(self, "_ZN3bmw9PluginApp17addHandlerWithMapEjjRKNS_8DelegateIbRKNS_3MapIjNS_7VariantEEEvvvEE") : 0;
     if (add_map && add_map_sub) {
-        KeyHandler keys = {app, &onKeys}, focus = {app, &onFocus}, vis = {app, &onVisible}, page = {app, &onPageFocus}, dark = {app, &onDarkFocus}, pic = {app, &onPicFocus};
+        KeyHandler keys = {app, &onKeys}, focus = {app, &onFocus}, vis = {app, &onVisible}, page = {app, &onPageFocus}, dark = {app, &onDarkFocus};
         KeyHandler list = {app, &onPhonesFocus<CPL_PHONES_SHOW>}, one = {app, &onPhonesFocus<CPL_PHONE_SHOW>};
         KeyHandler del = {app, &onPhonesFocus<CPL_PHONE_DEL_SHOW>}, pair = {app, &onPhonesFocus<CPL_PAIR_SHOW>};
         KeyHandler add = {app, &onPhonesFocus<CPL_ADD_SHOW>};
@@ -1019,8 +1015,6 @@ static void key_handlers(bmw::PluginApp* app) {
         add_map_sub(app, PAGE_ADD_NEXT, 1, add);   /* the cursor may skip the label and land on Next */
         add_map_sub(app, PAGE_DARK, 1, dark);
         add_map_sub(app, PAGE_DARK_FIRST, 1, dark);
-        add_map_sub(app, PAGE_PIC, 1, pic);
-        add_map_sub(app, PAGE_PIC_FIRST, 1, pic);
         sh_clog("key handlers: addHandlerWithMap");
         return;
     }
@@ -1037,7 +1031,6 @@ static void key_handlers(bmw::PluginApp* app) {
     h.stub = &onPhonesParcel<CPL_ADD_SHOW>; app->addHandler(PAGE_ADD, 1, h); app->addHandler(PAGE_ADD_FIRST, 1, h);
     app->addHandler(PAGE_ADD_NEXT, 1, h);
     h.stub = &onDarkParcel; app->addHandler(PAGE_DARK, 1, h); app->addHandler(PAGE_DARK_FIRST, 1, h);
-    h.stub = &onPicParcel; app->addHandler(PAGE_PIC, 1, h); app->addHandler(PAGE_PIC_FIRST, 1, h);
     sh_clog_val("key handlers: Parcel (no addHandlerWithMap), readers found", g_parcel_u8 && g_parcel_avail);
 }
 
@@ -1298,8 +1291,7 @@ extern "C" void* cpl_create(bmw::IDispatcher& dispatcher, const char* name,
     for (int i = 0; i < ACTION_SET_COUNT; ++i) {
         if (i >= SET_FREE_FIRST && i <= SET_FREE_LAST) continue;
         Handler h; h.object = &sh_set_obj[i]; h.stub = &onSetting;
-        app->addHandler(i >= ACTION_SET_PIC ? ACTION_PIC_FIRST + i - ACTION_SET_PIC
-                        : i >= ACTION_SET_PIC - 2 ? ACTION_SET_SPEECH + i - (ACTION_SET_PIC - 2)
+        app->addHandler(i >= SET_SPEECH ? ACTION_SET_SPEECH + i - SET_SPEECH
                         : i < ACTION_SET_ROWS ? ACTION_SET_FIRST + i : ACTION_SET_MORE + i - ACTION_SET_ROWS, h);
     }
     for (int m = 0; m < DARK_MODES; ++m) { Handler h; h.object = &sh_dark_obj[m]; h.stub = &onDark; app->addHandler(ACTION_DARK_FIRST + m, h); }

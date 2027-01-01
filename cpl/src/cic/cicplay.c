@@ -2273,8 +2273,7 @@ static void *worker(void *arg)
     pthread_mutex_unlock(&g_wake_lock);
     video_dsp_set_key_frame_request(on_key_frame_request, NULL);
 
-    const struct cpl_picture *plan = cpl_plan();
-    int tvofree = plan->tvofree;
+    int tvofree = 0;
     struct airplay_config ac;
     memset(&ac, 0, sizeof(ac));
     ac.name = car_name();
@@ -2295,12 +2294,7 @@ static void *worker(void *arg)
             g_night = -1;          /* what an earlier session was told is not for this one */
         LOGI(TAG, "dark mode: %s", ac.automatic_look ? "on" : "never");
     }
-    LOGI(TAG, "picture mode: %s, %dx%d%s%s", plan->name, plan->w, plan->h, plan->stretch ? ", stretched" : "",
-         plan->tvofree ? ", tvofree" : "");
-    if (plan->fps) {
-        ac.max_fps = plan->fps;
-        LOGI(TAG, "maxFPS offered: %d (the picture mode's)", ac.max_fps);
-    } else {
+    {
         FILE *f = fopen(CPL_FPS_TXT, "r");
         int v = 0;
         if (f) {
@@ -2308,7 +2302,7 @@ static void *worker(void *arg)
                 ac.max_fps = v;
             fclose(f);
         }
-        /* BMW's video output takes 25 a second: above that the DSP must not wait for it, as in the stretched modes. */
+        /* BMW's video output takes 25 a second: above that the DSP must not wait for it (cpl_plan.h). */
         if (ac.max_fps > CPL_PIC_TVO_FPS) {
             tvofree = cpl_plan_tvofree_ok();
             if (!tvofree) {
@@ -2336,24 +2330,18 @@ static void *worker(void *arg)
         status(CPL_MSG_NO_DSP_ROUTE);
         goto out;
     }
-    /* The picture mode's size, one view area. The physical size stays the panel's, so the phone lays out for that. Before
-     * the plugin may set up the route (g_rgb_offered). */
-    ac.width_px = ac.view_areas[0].width = plan->w;
-    ac.height_px = ac.view_areas[0].height = plan->h;
-    l1_quad_offer((unsigned)plan->w, (unsigned)plan->h, (unsigned)ac.max_fps, plan->stretch);
+    /* The panel's own size, one view area. Before the plugin may set up the route (g_rgb_offered). */
+    ac.width_px = ac.view_areas[0].width = CPL_PANEL_W;
+    ac.height_px = ac.view_areas[0].height = CPL_PANEL_H;
+    l1_quad_offer(CPL_PANEL_W, CPL_PANEL_H, (unsigned)ac.max_fps, 0);   /* never stretched */
     cpr_set_tvofree(tvofree);
     g_rgb_offered = 1;
     cpr_set_stream_on(g_rgb_offered);
-    /* The second view area only at the panel's own size: in the smaller modes it would be under 500 pixels wide, far below what
-     * Apple's guide names as the smallest screen (748x456). There the split screen's pane covers CarPlay's right part. */
     if (access(CPL_SPLIT_ON, F_OK) == 0) {
-        if (!plan->stretch) {
-            ac.view_areas[1] = ac.view_areas[0];
-            ac.view_areas[1].width = split_width();
-            ac.view_area_count = 2;
-            ac.initial_view_area = g_view;
-        } else
-            LOGI(TAG, "no view area beside the split screen in this picture mode");
+        ac.view_areas[1] = ac.view_areas[0];
+        ac.view_areas[1].width = split_width();
+        ac.view_area_count = 2;
+        ac.initial_view_area = g_view;
     }
     ac.width_mm = CPL_WIDE_MM_W;
     ac.height_mm = CPL_WIDE_MM_H;
@@ -2847,7 +2835,6 @@ int cicplay_start(void)
     pthread_mutex_unlock(&g_ui_lock);
     if (busy)
         return 1;
-    cpl_plan_take();                     /* not in the worker: the plugin may ask for the display as soon as this returns */
     g_stop = 0;
     g_closed = 0;
     g_recall_off = 0;

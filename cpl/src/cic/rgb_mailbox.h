@@ -46,8 +46,8 @@
 /* The stretch (l1_quad.h): the DSP writes a picture 640, 720, 800 or 840 wide and exactly height high 1280 wide, and says so in its ycc
  * word (CPR_YCC_STRETCH); any other picture as without the bit. Order 0 only. */
 #define CPR_FMT_STRETCH  0x2000u
-/* Host block +0x34 (CPR_H_FLAGS): the picture mode's tvofree (common/cpl_picture.h; the DSP's
- * RGBOUT_HF_TVOFREE). */
+/* Host block +0x34 (CPR_H_FLAGS): the DSP does not wait for BMW's video output (its
+ * RGBOUT_HF_TVOFREE): above CPL_PIC_TVO_FPS pictures a second, see cpl_plan.h. */
 #define CPR_HF_TVOFREE   0x1000u
 /* DSP block +0x78 (CPR_D_YCC), the YCbCr parameters of the picture of done_seq: */
 #define CPR_YCC_VALID    0x80000000u
@@ -72,7 +72,7 @@ enum {
      * per frame record (cpr_frame_sent); the DSP reads the block twice until both reads
      * agree, and skips the output while sent - decoded >= 2. */
     CPR_H_SENT,
-    /* +0x34: DSP flags (CPR_HF_*), written at each session's start; 0 in the default picture mode. */
+    /* +0x34: DSP flags (CPR_HF_*), written at each session's start; 0 up to CPL_PIC_TVO_FPS. */
     CPR_H_FLAGS,
     /* +0x38: buf_bus[2]. At a configuration it is the buffer on the layer (the front,
      * if any): the DSP reaches it third, which needs an ack beyond the configuration's. */
