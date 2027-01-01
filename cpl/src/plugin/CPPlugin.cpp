@@ -425,6 +425,7 @@ static void sh_status_pre(void* app) {
 
 typedef const cpl_hmi_ops* (*HmiBindFn)(const cpl_hmi_host*);
 
+static unsigned long icon_beside(int text_width);
 static int load_hmi(void* app) {
     if (sh_lib_ready) pthread_mutex_lock(sh_lib_mtx);
     int ok = sh_hmi != 0;
@@ -442,6 +443,7 @@ static int load_hmi(void* app) {
         host.location_activate = &sh_location_activate;
         host.ui_rows = &sh_rows;
         host.ui_bool = &sh_bool;
+        host.icon = &icon_beside;
 #ifdef CPL_HMI_HOST_TEST
         const cpl_hmi_ops* ops = cicplay_hmi_bind(&host);
         if (ops && ops->version == CPL_HMI_API_VERSION) {
@@ -1084,6 +1086,125 @@ static int ptt_stock_write() {
     return 1;
 }
 
+/* ---------------- CarPlay's icon in the status bar ---------------- */
+/* HmiMain gives a picture of CPPlugin_images.zip its handle while it loads the menu, and the status bar takes only a
+ * handle. So the picture's model is caught in its init: a slot of an exported vtable, the same in every HmiMain seen
+ * (B1107 1121A, 1123C, 1123S; B1203 1135A, 1215A). ICON_ID: imageId of model 702 in CPPlugin.xml. */
+enum { ICON_ID = 770001, ICON_SLOT_INIT = 8, ICON_W_HANDLE = 9, ICON_W_ID = 13, ICON_W_STOCK = 14 };
+static unsigned long* g_icon_vt = 0;
+static void (*g_icon_init)(void*, void*) = 0;
+static const unsigned long* g_icon = 0;
+static int icon_is(const unsigned long* m) {
+    return m[0] == (unsigned long)(g_icon_vt + 2) && (m[ICON_W_ID] & 0xffffff) == ICON_ID && !m[ICON_W_STOCK];
+}
+static void icon_init(void* model, void* description) {
+    g_icon_init(model, description);
+    if (icon_is((const unsigned long*)model)) g_icon = (const unsigned long*)model;
+}
+static void icon_watch() {
+    void* self = dlopen(0, 2);
+    unsigned long* vt = self ? (unsigned long*)dlsym(self, "_ZTV17CImageIDDataModel") : 0;
+    if (!vt || g_icon_vt || !stock_code_ptr(vt[ICON_SLOT_INIT])) return;
+    g_icon_vt = vt;
+    g_icon_init = (void (*)(void*, void*))vt[ICON_SLOT_INIT];
+    vt[ICON_SLOT_INIT] = (unsigned long)&icon_init;
+}
+static void icon_unwatch() {
+    if (g_icon_vt && g_icon_vt[ICON_SLOT_INIT] == (unsigned long)&icon_init) g_icon_vt[ICON_SLOT_INIT] = (unsigned long)g_icon_init;
+    g_icon = 0;
+}
+
+/* ---------------- room for the text beside a status bar icon ---------------- */
+/* HmiMain's GOT, from its own program headers (see hmi_mapped), up to the end of the segment it is in. */
+static unsigned long* hmi_got(unsigned long** end) {
+    if (!hmi_mapped(0x08040000UL, 4096)) return 0;
+    const unsigned char* eh = (const unsigned char*)0x08040000UL;
+    const unsigned long* ph = (const unsigned long*)(eh + *(const unsigned long*)(eh + 28));
+    unsigned phnum = *(const unsigned short*)(eh + 44); unsigned long got = 0;
+    for (unsigned i = 0; i < phnum; ++i)
+        if (ph[i * 8] == 2 /* PT_DYNAMIC */)
+            for (const unsigned long* d = (const unsigned long*)ph[i * 8 + 2]; d[0]; d += 2) if (d[0] == 3 /* DT_PLTGOT */) got = d[1];
+    for (unsigned i = 0; got && i < phnum; ++i)
+        if (ph[i * 8] == 1 && got >= ph[i * 8 + 2] && got < ph[i * 8 + 2] + ph[i * 8 + 4]) {
+            *end = (unsigned long*)(ph[i * 8 + 2] + ph[i * 8 + 4]);
+            return (unsigned long*)got;
+        }
+    return 0;
+}
+/* The one word of HmiMain's GOT that holds v; 0: none, or several. */
+static unsigned long* hmi_got_word(unsigned long v) {
+    unsigned long* end = 0; unsigned long* at = 0;
+    for (unsigned long* p = hmi_got(&end); p && p < end; ++p)
+        if (*p == v) { if (at) return 0; at = p; }
+    return at;
+}
+/* HmiMain gives a text beside an icon 110 pixels, too few for "CarPlay". The width is a constant its status bar reads through
+ * the GOT in two of its functions, made and changed, each also in the vtable of a second base, as a thunk. Only inside
+ * them the GOT points to our width: the map's status bar reads the same constant and has no room to spare. The same in
+ * every HmiMain seen from B1107 on; elsewhere the thunks do not match and the width stays. */
+enum { SBW_STOCK = 110, SBW_MADE = 0x60 / 4, SBW_CHANGED = 0x78 / 4, SBW_MADE2 = 0x160 / 4, SBW_CHANGED2 = 0x1b8 / 4,
+       SBW_BASE_MADE = 4, SBW_BASE_CHANGED = 616 };
+typedef void (*SbwFn)(char*, int);
+static unsigned long* g_sbw_vt = 0;
+static unsigned long* g_sbw_at = 0;
+static unsigned long g_sbw_thunk[2];
+static SbwFn g_sbw_made = 0, g_sbw_changed = 0;
+static int g_sbw = SBW_STOCK;
+static void sbw_call(SbwFn fn, char* self, int what) {
+    unsigned long was = *g_sbw_at;   /* one may run inside the other */
+    *g_sbw_at = (unsigned long)&g_sbw;
+    fn(self, what);
+    *g_sbw_at = was;
+}
+static void sbw_made(char* self, int a) { sbw_call(g_sbw_made, self, a); }
+static void sbw_changed(char* self, int what) { sbw_call(g_sbw_changed, self, what); }
+static void sbw_made2(char* base, int a) { sbw_call(g_sbw_made, base - SBW_BASE_MADE, a); }
+static void sbw_changed2(char* base, int what) { sbw_call(g_sbw_changed, base - SBW_BASE_CHANGED, what); }
+/* Where a thunk goes: add #-n,r4 (or mov.w n,r1; add r1,r4), mov.l pool,r3; add r12,r3; jmp @r3, with r12 = the GOT. */
+static unsigned long sbw_thunk(unsigned long t, int base, unsigned long got) {
+    if (!stock_code_ptr(t)) return 0;
+    const unsigned short* h = (const unsigned short*)t;
+    if (h[0] >> 12 == 9) {
+        if ((short)h[2 + (h[0] & 0xff)] != -base || h[1] != 0x341c) return 0;
+        h += 2;
+    } else if (h[0] != (0x7400 | (-base & 0xff))) return 0;
+    else ++h;
+    if (h[0] >> 8 != 0xd3 || h[1] != 0x33cc || h[2] != 0x432b) return 0;
+    return got + *(const unsigned long*)((((unsigned long)h + 4) & ~3UL) + (h[0] & 0xff) * 4);
+}
+static void sbw_watch() {
+    void* self = dlopen(0, 2);
+    if (g_sbw_vt || !self) return;
+    unsigned long stock = (unsigned long)dlsym(self, "GFXPOS_STATUSBAR_INFOSTR_W_SMALL");
+    unsigned long* vt = (unsigned long*)dlsym(self, "_ZTV22CPeerL6StatusbarNormal");
+    unsigned long* end = 0; unsigned long got = (unsigned long)hmi_got(&end);
+    if (!vt || !stock || !got || *(const int*)stock != SBW_STOCK) return;
+    if (!stock_code_ptr(vt[SBW_MADE]) || !stock_code_ptr(vt[SBW_CHANGED])) return;
+    if (sbw_thunk(vt[SBW_MADE2], SBW_BASE_MADE, got) != vt[SBW_MADE] ||
+        sbw_thunk(vt[SBW_CHANGED2], SBW_BASE_CHANGED, got) != vt[SBW_CHANGED]) return;
+    g_sbw_at = hmi_got_word(stock);
+    if (!g_sbw_at) return;
+    g_sbw_made = (SbwFn)vt[SBW_MADE]; g_sbw_changed = (SbwFn)vt[SBW_CHANGED];
+    g_sbw_thunk[0] = vt[SBW_MADE2]; g_sbw_thunk[1] = vt[SBW_CHANGED2];
+    vt[SBW_MADE] = (unsigned long)&sbw_made; vt[SBW_CHANGED] = (unsigned long)&sbw_changed;
+    vt[SBW_MADE2] = (unsigned long)&sbw_made2; vt[SBW_CHANGED2] = (unsigned long)&sbw_changed2;
+    g_sbw_vt = vt;
+}
+static void sbw_unwatch() {
+    unsigned long* vt = g_sbw_vt;
+    if (!vt) return;
+    if (vt[SBW_MADE] == (unsigned long)&sbw_made) vt[SBW_MADE] = (unsigned long)g_sbw_made;
+    if (vt[SBW_CHANGED] == (unsigned long)&sbw_changed) vt[SBW_CHANGED] = (unsigned long)g_sbw_changed;
+    if (vt[SBW_MADE2] == (unsigned long)&sbw_made2) vt[SBW_MADE2] = g_sbw_thunk[0];
+    if (vt[SBW_CHANGED2] == (unsigned long)&sbw_changed2) vt[SBW_CHANGED2] = g_sbw_thunk[1];
+    g_sbw_vt = 0;
+}
+static unsigned long icon_beside(int text_width) {
+    const unsigned long icon = g_sbw_vt && g_icon && icon_is(g_icon) ? g_icon[ICON_W_HANDLE] : 0;
+    g_sbw = icon && text_width ? text_width : SBW_STOCK;
+    return icon;
+}
+
 /* ---------------- early-boot nosvs.on + auto-open thread ---------------- */
 /* Runs at ~9-10 s after boot (before the auto-open thread's wait and well before iSpeech starts). nosvs.on and auxsrc
  * are on the HDD, which is not always mounted by then, and auxsrc's spawn can fail while the CIC starts: it then
@@ -1324,6 +1445,8 @@ extern "C" void* cpl_create(bmw::IDispatcher& dispatcher, const char* name,
     unlink(CPL_ROUTE_LOCK);   /* left by an HmiMain that died while CarPlay held the route */
     sh_app = app;
     capture_hmi_pu();
+    sbw_watch();
+    if (g_sbw_vt) icon_watch();
     g_ao_quit = 0;
     sh_spawn(&lang_thread);
     sh_spawn(&ao_thread);     /* runs nosvs_apply(), then sleeps CPL_AUTO_DELAY_S */
@@ -1338,6 +1461,8 @@ extern "C" void cpl_destroy(void* app) {
     if (sh_native_vt) *reinterpret_cast<unsigned long**>(app) = sh_native_vt;
     if (sh_menu_mtx_ready) pthread_mutex_unlock(sh_menu_mtx);
     if (sh_hmi) sh_hmi->destroy();
+    icon_unwatch();
+    sbw_unwatch();
     typedef void (*DeletingDestructor)(void*);
     DeletingDestructor* nativeVtable = *reinterpret_cast<DeletingDestructor**>(app);
     nativeVtable[1](app);     /* native deleting destructor: framework allocator + cleanup */

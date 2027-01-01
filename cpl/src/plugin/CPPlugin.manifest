@@ -13,6 +13,7 @@
         </dependencies>
         <parameters>
             <DescFile>/mnt/hbdebug/cpl/CPPlugin.xml</DescFile>
+            <ImageDBFile>/mnt/hbdebug/cpl/CPPlugin_images.zip</ImageDBFile>
         </parameters>
     </config>
 </plugin>

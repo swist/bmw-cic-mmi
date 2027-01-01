@@ -27,7 +27,8 @@ Usage:  python3 cpl/tools/build.py [--out DIR] [--no-blob]    (DIR defaults to c
 Result: DIR/usb/                    copy its contents to the root of a FAT32 USB stick:
           copie_scr.sh              encoded CarPlay installer (cpl/installer/copie_scr.plain.sh)
           CPL/                      CPPlugin.so, libcicplay.so, auxsrc, cicaalive, dspload,
-                                    CPPlugin.xml, CPPlugin-split.xml, CPPlugin.manifest, install.sh, fw/, h264blob*.bin
+                                    CPPlugin.xml, CPPlugin-split.xml, CPPlugin-listicon.xml, CPPlugin-split-listicon.xml,
+                                    CPPlugin_images.zip, CPPlugin.manifest, install.sh, fw/, h264blob*.bin
           CPLSET/                   settings from cpl/stick/CPLSET/
           ICONS/                    OEM exit icons from ICONS_DIR
           MFI/                      MFi identity from MFI_DIR (when set; not in the zip)
@@ -921,6 +922,22 @@ def main():
     if xml.count(no_split) != 1:
         raise SystemExit('CPPlugin.xml: the table layout of page 410 not found')
     (pay / 'CPPlugin-split.xml').write_bytes(xml.replace(no_split, split))
+    # For listicon.on: the same with an icon on CarPlay's entry in CD/Multimedia. The imageIdModels go last.
+    xml = (pay / 'CPPlugin.xml').read_text(encoding='utf-8')
+    for before, add in (('    </models>\n', '      <imageIdModel id="700" imageId="770002" />\n'),
+                        ('  </pluginApp>\n', '    <entryButton id="701" action="303" text="Apple CarPlay" imageModel="700">\n'
+                                             '      <properties><property id="22" value="true" /></properties>\n'
+                                             '    </entryButton>\n')):
+        if xml.count(before) != 1:
+            raise SystemExit(f'CPPlugin.xml: {before.strip()} not found once')
+        xml = xml.replace(before, add + before)
+    (pay / 'CPPlugin-listicon.xml').write_bytes(xml.encode('utf-8'))
+    # Both switches: the two changes together.
+    (pay / 'CPPlugin-split-listicon.xml').write_bytes(xml.encode('utf-8').replace(no_split, split))
+    # HmiMain does not read a stored entry, only a deflated one.
+    with zipfile.ZipFile(pay / 'CPPlugin_images.zip', 'w', zipfile.ZIP_DEFLATED) as z:
+        for png in sorted((SRC / 'plugin' / 'images').glob('*.png')):
+            z.writestr(zipfile.ZipInfo(png.name), png.read_bytes(), zipfile.ZIP_DEFLATED)
 
     fw_files = [REALTEK_FW / name for name in REALTEK_FW_FILES]
     missing = [f.name for f in fw_files if not f.is_file()]

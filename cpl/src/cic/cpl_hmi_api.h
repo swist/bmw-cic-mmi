@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define CPL_HMI_API_VERSION 10
+#define CPL_HMI_API_VERSION 11
 
 /* What on_dark is told besides a choice (dark_mode.h's DARK_*): the page is shown, fill it. */
 #define CPL_DARK_SHOW (-1)
@@ -55,6 +55,9 @@ typedef struct cpl_hmi_host {
     /* A list (raListModel) of one column, n rows of UTF-8 text; nothing is sent for n < 1. */
     void (*ui_rows)(void *app, unsigned model, const char *const *rows, int n);
     void (*ui_bool)(void *app, unsigned model, int on);   /* a raBoolModel (a checkbox) */
+    /* The handle of CarPlay's status bar icon, and from the status bar's next text on this many pixels for a text beside
+     * an icon (0: HmiMain's own). 0: no icon, or no room for a text beside it; the width is HmiMain's then. */
+    unsigned long (*icon)(int text_width);
 } cpl_hmi_host;
 
 /* Operations provided by libcicplay.so's HMI module to CPPlugin.so. */

@@ -92,6 +92,7 @@
       <raDataModel id="672" />
       <raDataRequestModel id="430" modelType="vehicle.location" />
       <raDataRequestModel id="431" modelType="mmi.language" />
+      <imageIdModel id="702" imageId="770001" />
     </models>
     <hmiStates>
       <hmiState id="20" text="Apple CarPlay">
@@ -167,7 +168,17 @@
       </hmiState>
       <terminalUI id="410" action="411" text="Apple CarPlay">
         <properties><property id="26" value="2,0,8" /></properties>
-        <components />
+        <components>
+          <!-- The status bar draws the icon only once a screen of ours has drawn it, off screen does not count: one pixel (9, 10: width, height). -->
+          <image id="703" model="702">
+            <properties>
+              <property id="9" value="1" />
+              <property id="10" value="1" />
+              <property id="20" value="0" />
+              <property id="21" value="0" />
+            </properties>
+          </image>
+        </components>
       </terminalUI>
     </hmiStates>
     <events>

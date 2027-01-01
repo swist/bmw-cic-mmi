@@ -1,5 +1,5 @@
-/* cpl_meta_hmi.cpp: CarPlay's now-playing track on the entertainment details page, and "CarPlay" in the multimedia
- * status bar (cpl_meta_hmi.h). Part of libcicplay: cpl_hmi.cpp includes it.
+/* cpl_meta_hmi.cpp: CarPlay's now-playing track on the entertainment details page and in the multimedia status bar
+ * (cpl_meta_hmi.h). Part of libcicplay: cpl_hmi.cpp includes it.
  *
  * How HmiMain does it itself (the same in every build of kMetaBuilds, offsets apart):
  *
@@ -11,8 +11,9 @@
  * ResourceHandle: their ids are plain values, the setter takes the icon itself, not a pointer to it, and -1 is no icon.
  * B0909-500-0920E has no status bar object either: its setter (text, icon) writes the status bar's source label, a
  * CGfxLabel in a global pointer with its text at +0x60, and the icon's id in another global. Beside an icon HmiMain
- * gives the text 110 pixels, too few for "CarPlay", which it then cuts; without one 165. So it is written without an
- * icon (handle 0, ResourceHandleInvalid; -1 for an id), as HmiMain does for a station's name.
+ * gives the text 110 pixels, too few for "CarPlay", which it then cuts; without one 165. The plugin widens the first
+ * where it can and has CarPlay's icon then (cpl_hmi_host's icon). Elsewhere the text is written without an icon (handle
+ * 0, ResourceHandleInvalid; -1 for an id), as HmiMain does for a station's name.
  * The bar (CPeerL6StatusbarNormal) copies the text into its label when the setter notifies it, but asks for a repaint
  * only if it is visible then (read in B1107-501-1123L), and a text equal to the label's changes nothing. Ours is written
  * while CarPlay's picture hides the bar, and a car showed "AUX" on it after leaving CarPlay although the object still
@@ -200,6 +201,10 @@ const unsigned char kSigSbGet[16] = {0xc6,0x2f,0xe6,0x2f,0x22,0x4f,0x06,0xc7,0x0
 const unsigned char kSigCurSource[16] = {0xc6,0x2f,0xe6,0x2f,0x22,0x4f,0x13,0xc7,0x12,0xdc,0x0c,0x3c,0xf8,0x7f,0x48,0x24};
 const unsigned char kSigSbSet4[16] = {0x86,0x2f,0x96,0x2f,0xa6,0x2f,0xb6,0x2f,0xc6,0x2f,0xd6,0x2f,0xe6,0x2f,0xcb,0xff};
 const unsigned char kSigSbSet3[16] = {0x86,0x2f,0x96,0x2f,0xc6,0x2f,0xe6,0x2f,0x22,0x4f,0x0d,0xc7,0x0c,0xdc,0x0c,0x3c};
+const unsigned char kSigPicStore[16] = {0x86,0x2f,0xc6,0x2f,0xe6,0x2f,0x22,0x4f,0x10,0xc7,0x10,0xdc,0x0c,0x3c,0x10,0xd1};
+const unsigned char kSigPicId[16] = {0x86,0x2f,0x96,0x2f,0xa6,0x2f,0xb6,0x2f,0xc6,0x2f,0xd6,0x2f,0xe6,0x2f,0x22,0x4f};
+const unsigned char kSigPicGet[16] = {0x86,0x2f,0x96,0x2f,0xa6,0x2f,0xb6,0x2f,0xc6,0x2f,0xe6,0x2f,0x22,0x4f,0x19,0xc7};
+const unsigned char kSigPicLoad[16] = {0x86,0x2f,0x96,0x2f,0xa6,0x2f,0xb6,0x2f,0xc6,0x2f,0xd6,0x2f,0xe6,0x2f,0xcb,0xff};
 /* The page's functions: where 16 bytes are compared, the same in every row, but for what a PageForm has of its own.
  * page_place's are the ones that take its five arguments. */
 struct PageSig { unsigned off; unsigned char b[16]; };
@@ -220,12 +225,21 @@ const int kSourceAux = 17;          /* AS_Aux_IN_Stereo_HU: connection 0x80 */
  * connection master factory. */
 const unsigned long kCurPu = 0x08d5c528UL, kExecAdd = 0x08d5f9a4UL, kExecVptr = 0x0922d2b8UL,
                     kExecLoop = 0x08d5fce4UL, kCmFactory = 0x08b9d1b0UL;
+/* HmiMain's picture store (CHmiBitmapManager), at the same distances from a function iba_profiles.h has (kPicNear) in
+ * every HmiMain from B1107 on that was read. store() is the store itself; id(store, &handle, 0, 0);
+ * get(store, id, &surface), 1: loaded; load(store, id, stream, format, keep). */
+const unsigned long kPicNear = 0x08ae34e4UL, kPicStore = 0x2348, kPicId = 0x21e4, kPicGet = 0x1f5c, kPicLoad = 0x1e2c;
 const unsigned kPuScanFrom = 0x100, kPuScanTo = 0x700;   /* inside the smallest ProcUnit (0x720 bytes) */
 /* Content-data vtable slots (byte offsets). */
 const unsigned kContentSetId = 0x8, kContentSetString = 0xc;
 /* Status bar object: shown text and icon; sb_args 1: the label's text. */
 const unsigned kSbText = 200, kSbIcon = 0xc4, kSbLabelText = 0x60;
-/* The status bar's text while CarPlay's sound is ours and current. */
+/* What it shows right of the text: TP (0: off), a symbol in its place (5: on) and one at the end (0: none). */
+const unsigned kSbTp = 0xac, kSbTp2 = 0xb4, kSbEnd = 0xb8;
+const unsigned long kSbTp2On = 5;
+/* The text beside an icon starts at 277: up to TP's place at 400, or, with nothing there, to the end of the bar. */
+const int kSbRoom = 123, kSbRoomAll = 163;
+/* The status bar's text while CarPlay's sound is ours and current and no track plays. */
 const char* const kSbCarPlay = "CarPlay";
 const unsigned long kSbNoIcon = 0, kSbNoIconId = 0xffffffffUL;   /* no icon: the handle, or the id (sb_args 2, 1) */
 /* Entertainment details page: vtable slots, its second base's place, and BMW's iPod lines: place(page, line, y, text
@@ -280,9 +294,10 @@ struct Job {
 };
 Job g_job_sb, g_job_page;
 int g_sb_on = 0;                    /* the status bar may be written */
+unsigned long g_pic_near = 0;       /* kPicNear in this build; 0: the picture store may not be asked */
 
 /* Applied state (owned by the thread of each display). */
-struct SbState { int written; unsigned redrawn; int saved; HmiStr saved_text; unsigned long saved_icon; HmiStr text; };
+struct SbState { int written; unsigned redrawn; int saved; HmiStr saved_text; unsigned long saved_icon; HmiStr text; unsigned long icon; int room; };
 SbState g_sb;
 HmiStr g_empty;
 /* The entertainment details pages of the HMI ProcUnit, alive (a destructor hook forgets them), and the lines they should
@@ -306,11 +321,6 @@ unsigned m_put_int(char* b, unsigned n, int v) {
     while (k) b[n++] = t[--k];
     return n;
 }
-/* UTF-16 -> ASCII for the log ('?' for the rest). */
-unsigned m_put_u16(char* b, unsigned n, const unsigned short* u, unsigned len, unsigned max) {
-    for (unsigned i = 0; i < len && i < max; ++i) b[n++] = (char)(u[i] >= 0x20 && u[i] < 0x7f ? u[i] : '?');
-    return n;
-}
 void mlog(const char* s) { if (g_mh.log) g_mh.log(s); }
 void mlog2(const char* a, const char* b) { char t[200]; unsigned n = m_put_str(t, 0, a); n = m_put_str(t, n, b); t[n] = 0; mlog(t); }
 void mlog_hex(const char* a, unsigned long v) { char t[160]; unsigned n = m_put_str(t, 0, a); n = m_put_hex(t, n, v); t[n] = 0; mlog(t); }
@@ -319,10 +329,6 @@ unsigned m_put_len(char* b, unsigned n, const HmiStr* s) {
     n = m_put_str(b, n, " ("); n = m_put_int(b, n, (int)s->len); return m_put_str(b, n, " characters)");
 }
 void mlog_len(const char* a, const HmiStr* s) { char t[200]; unsigned n = m_put_str(t, 0, a); n = m_put_len(t, n, s); t[n] = 0; mlog(t); }
-/* Only for a text of ours ("CarPlay"). */
-void mlog_line(const char* a, const HmiStr* s) {
-    char t[200]; unsigned n = m_put_str(t, 0, a); t[n++] = '"'; n = m_put_u16(t, n, s->d, (unsigned)s->len, 96); t[n++] = '"'; t[n] = 0; mlog(t);
-}
 /* s is p, or p followed by a space ("B1009-500-1023B" is not "B1009-500-1023BJ (Build 106)"). */
 int is_version(const char* s, const char* p) { while (*p) if (*s++ != *p++) return 0; return *s == 0 || *s == ' '; }
 int bytes_are(unsigned long a, const unsigned char* sig) {
@@ -395,13 +401,28 @@ void sb_write(void* sb, const HmiStr* s, unsigned long icon) {
         ((Set3)g_mb->sb_set)(sb, &s->p, &icon);
     }
 }
-int sb_text_ours(void* sb) { return str_same(sb_text(sb), &g_sb.text); }
-/* Text and icon: with our text but an icon again, HmiMain would cut it. */
-int sb_ours(void* sb) { return sb_text_ours(sb) && sb_icon(sb) == sb_no_icon(); }
-/* Keeps what HmiMain has there, to put it back; never our own text, nor the missing icon that goes with it. */
+int sb_text_ours(void* sb) { return g_sb.text.len && str_same(sb_text(sb), &g_sb.text); }
+/* Text and icon: with our text but another icon, HmiMain would cut it. */
+int sb_ours(void* sb) { return sb_text_ours(sb) && sb_icon(sb) == g_sb.icon; }
+int sb_room(const void* sb) {
+    return word(sb, kSbTp) || word(sb, kSbTp2) == kSbTp2On || word(sb, kSbEnd) ? kSbRoom : kSbRoomAll;
+}
+/* Short of video memory HmiMain drops the pictures it has not drawn lately. The status bar loads its own again but not
+ * ours, only the widget on CarPlay's page does. Asked to load a picture that is there, the store just notes "keep". */
+void pic_keep(unsigned long handle) {
+    if (!g_pic_near) return;
+    void* store = ((Fn0)(g_pic_near - kPicStore))();
+    typedef unsigned long (*Id)(void*, const unsigned long*, int, int);
+    typedef int (*Get)(void*, unsigned long, void**);
+    typedef int (*Load)(void*, unsigned long, const void*, const void*, int);
+    const unsigned long id = ((Id)(g_pic_near - kPicId))(store, &handle, 0, 0);
+    void* surface = 0;
+    if (((Get)(g_pic_near - kPicGet))(store, id, &surface) == 1) ((Load)(g_pic_near - kPicLoad))(store, id, surface, 0, 1);
+}
+/* Keeps what HmiMain has there, to put it back; never our own text, nor the icon that goes with it. */
 void sb_save(void* sb) {
     unsigned long icon = sb_icon(sb);
-    if (sb_text_ours(sb)) { if (icon != sb_no_icon()) g_sb.saved_icon = icon; return; }
+    if (sb_text_ours(sb)) { if (icon != g_sb.icon) g_sb.saved_icon = icon; return; }
     if (g_sb.saved && icon == g_sb.saved_icon && str_same(sb_text(sb), &g_sb.saved_text)) return;
     str_copy_from(&g_sb.saved_text, sb_text(sb));
     g_sb.saved_icon = icon; g_sb.saved = 1;
@@ -425,15 +446,21 @@ void sb_job(void* ctx, int, void*) {
         int src = sb_source();
         if (!sb) mlog("meta: status bar: no status bar object yet");
         else if (j->want.active && src == kSourceAux) {
-            str_set(&g_sb.text, j->want.text[0], j->want.n[0]);   /* always kSbCarPlay */
-            if (g_sb.redrawn != j->want.redraw) { g_sb.redrawn = j->want.redraw; sb_redraw(sb); }
-            if (!sb_ours(sb)) {
-                sb_save(sb);
-                sb_write(sb, &g_sb.text, sb_no_icon());
-                mlog_line("meta: status bar, no icon, ", &g_sb.text);
+            if (g_sb.redrawn != j->want.redraw) { g_sb.redrawn = j->want.redraw; sb_redraw(sb); }   /* the text shown so far */
+            if (!sb_ours(sb)) sb_save(sb);   /* before the new text: the last one of ours is not HmiMain's */
+            int room = g_mb->sb_args == 4 ? sb_room(sb) : 0;   /* 4: the only builds that can have room beside an icon */
+            const unsigned long icon = room && g_mh.icon ? g_mh.icon(room) : 0;
+            if (icon) pic_keep(icon); else room = 0;
+            str_set(&g_sb.text, j->want.text[0], j->want.n[0]);
+            g_sb.icon = icon ? icon : sb_no_icon();
+            if (!sb_ours(sb) || room != g_sb.room) {
+                g_sb.room = room;
+                sb_write(sb, &g_sb.text, g_sb.icon);
+                mlog_len(icon ? "meta: status bar, icon" : "meta: status bar, no icon", &g_sb.text);
             }
             g_sb.written = 1;
         } else if (g_sb.written) {
+            if (g_mh.icon) g_mh.icon(0);
             /* Another source wrote its own text when it became current: nothing to put back then. */
             if (src == kSourceAux) {
                 if (!sb_text_ours(sb)) mlog("meta: status bar: HmiMain wrote its own text already");
@@ -728,7 +755,8 @@ void* meta_poll(void*) {
         }
         int refresh = (++tick % 4) == 0;
         /* Asked again each round until it is there: the source becomes ours a moment after the sound. */
-        want_fill(&w, ours, kSbCarPlay, 0, 0);
+        const int plays = np.valid && np.title[0] && np.state != CPL_PLAY_STOPPED && np.state != CPL_PLAY_PAUSED;
+        want_fill(&w, ours, plays ? np.title : kSbCarPlay, 0, 0);
         /* The picture left the screen, the sound is still ours: afresh 1 s and 3 s later. */
         int on = g_mh.picture_on && g_mh.picture_on() ? 1 : 0;
         if (on || !ours) gone = 0; else if (pic) gone = 1; else if (gone) ++gone;
@@ -764,6 +792,10 @@ void meta_start(const CplMetaHmiHost* host) {
     if (!sb_ok) { mlog2("meta: status bar functions differ from the table: status bar off; build ", g_mb->version); }
     if (g_mh.hmi_pu && !exec_is(g_mh.hmi_pu, g_mh.hmi_exec_off)) { mlog("meta: HMI executor not where the plugin found it: status bar and entertainment page off"); g_mh.hmi_pu = 0; }
     g_sb_on = sb_ok && g_mh.hmi_pu;
+    const unsigned long near = g_mb->sb_args == 4 ? g_mh.xlat(kPicNear) : 0;
+    g_pic_near = near && bytes_are(near - kPicStore, kSigPicStore) && bytes_are(near - kPicId, kSigPicId) &&
+                 bytes_are(near - kPicGet, kSigPicGet) && bytes_are(near - kPicLoad, kSigPicLoad) ? near : 0;
+    if (g_sb_on && near && !g_pic_near) mlog("meta: status bar: HmiMain's picture store not found, the icon may go when memory is short");
     page_hook();
     if (!g_sb_on && !g_page.on) { mlog("meta: neither the status bar nor the entertainment page can be reached: off"); return; }
     mlog2("meta: on for ", g_mb->version);

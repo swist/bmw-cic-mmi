@@ -7793,6 +7793,7 @@ static void meta_hmi_bind() {
     h.now_playing = &cpl_meta_get_now_playing;
     h.audio_ours = &meta_audio_ours;
     h.picture_on = &meta_picture_on;
+    h.icon = g_host.icon;
     cpl_meta_hmi_start(&h);
 }
 #endif

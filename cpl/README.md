@@ -187,6 +187,7 @@ have is removed from the CIC, but not `nosvs.on` on a CIC without the voice cont
 | `logs.on` | **Logging**, see [Settings](#settings-on-the-cic-settings-button). The stick has one. Past 4 MB a log becomes `<name>.old`, in place of the one before, and a new one begins | off |
 | `autostart.off` | **Auto-open** off, see [Settings](#settings-on-the-cic-settings-button). A stick without it turns Auto-open on | Auto-open on |
 | `popups.on` | [CIC messages over CarPlay](#cic-messages-over-carplay) | off |
+| `listicon.on` | the icon on CarPlay's entry in CD/Multimedia, see [CarPlay in the status bar](#carplay-in-the-status-bar). It stays on the stick: an update from a stick without it takes the icon off again | off |
 | `apnnav.on` | the experimental navigation prompts on Asian CICs, see [Troubleshooting](#troubleshooting) | off |
 | `nosvs.on` | makes the CIC act as if its voice control FSC (`00170001.swt`) were there; the `SVS` coding is still needed. The installer creates it by itself on a CIC without that file (`CPLINSTALL.TXT`: `SVS_FSC_MISSING`, then `SWITCH_AUTO nosvs.on`, or `SWITCH_KEEP nosvs.on` when an empty one is there already) | off |
 | `switches.list` | file names, one per line, that follow the stick both ways as above. Without it `maxfps.txt` and `autostart.off` are not copied at all | (stays on the stick) |
@@ -287,6 +288,15 @@ since the box was opened. The same again closes it. A shorter press is OPTION as
 The iPhone sends a picture only when something changes: with a still screen, a low bitrate and a long gap are not a stutter.
 The box is drawn by a program of its own, `statbox`, which only runs while the box is open, on a hardware layer nobody uses.
 It goes while CarPlay is not on screen, also under a camera or PDC. It is off after the CIC's start.
+
+## CarPlay in the status bar
+
+While CarPlay is the source, the status bar shows the title of the track that plays, or "CarPlay" while none does, beside
+CarPlay's icon in the CIC's own one-colour style. The icon is there on HmiMain builds from B1107 on; the older ones have
+no room for a text beside it and show the text alone.
+
+An empty file `listicon.on` in `CPLSET/` on the stick puts the icon on CarPlay's entry in CD/Multimedia too. The pictures
+are in `src/plugin/images/`; `build.py` packs them into `CPPlugin_images.zip`, which goes to `/mnt/hbdebug/cpl`.
 
 ## Languages
 
