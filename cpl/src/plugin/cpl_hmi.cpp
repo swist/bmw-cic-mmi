@@ -143,6 +143,7 @@ int cicplay_l1_auto_end(void);
 int cicplay_take_request_ui(void);
 int cicplay_call_state(void);
 void cicplay_night(int);
+int cicplay_sun_dark(void);
 void cicplay_screen_visible(int);
 void cicplay_view(int);
 void volbar_start(int (*)(const char*));   /* volbar.h */
@@ -165,6 +166,7 @@ enum {
 #else
 extern "C" void cicplay_night(int);   /* the test's, in place of libcicplay's */
 extern "C" void cicplay_view(int);
+extern "C" int cicplay_sun_dark(void);
 #endif /* !CPL_HMI_HOST_TEST */
 /* enum airplay_button values (src/airplay/airplay.h), passed through cicplay_input. */
 enum { AP_BUTTON_SELECT = 0, AP_BUTTON_HOME = 1, AP_BUTTON_BACK = 2,
@@ -4721,7 +4723,7 @@ static DarkSignal g_dark_s[2] = {{0, 0, "dark mode: dipped beam (0 off, -1 no va
                                  {0, 0, "dark mode: day / night (1 day, 2 night, -1 no value yet)", 0, 0, 0, -2, -1, 0, 0, 0, 0}};
 static int g_dark_ok = 0, g_dark_why = -1, g_dark = -1, g_dark_mode = DARK_NEVER;
 static int g_dark_told = 0;                                /* this session began with a look the phone can change */
-static int g_dark_day_gone = 0;                            /* no day / night from this car: the beam has to do */
+static int g_dark_day_gone = 0;                            /* no day / night from this car: the sun or the beam has to do */
 static unsigned long g_dark_vptr = 0;
 static long g_dark_read = 0, g_dark_since = 0;
 static void dark_log(int why) {
@@ -4745,7 +4747,10 @@ static void dark_line() {
     t[n] = 0; ui(g_app, DARK_M_LINE, t);
 }
 static void dark_decide() {
-    int v = dark_want(g_dark_mode, g_dark_s[0].last, g_dark_s[1].last, g_dark_day_gone);
+    static int said = -2;
+    int sun = g_dark_mode == DARK_AT_NIGHT && g_dark_day_gone ? cicplay_sun_dark() : -1;
+    if (sun >= 0 && sun != said) { said = sun; clog_val("dark mode: by the sun, down", sun); }
+    int v = dark_want(g_dark_mode, g_dark_s[0].last, g_dark_s[1].last, g_dark_day_gone, sun);
     if (v < 0 || v == g_dark) return;
     g_dark = v; cicplay_night(v); clog_val("dark mode: CarPlay dark", v);
 }
@@ -4821,9 +4826,10 @@ static void dark_tick(long now) {
     dark_signal(1, p, now);
     if (!g_dark_since) g_dark_since = g_dark_read;
     if (!g_dark_day_gone && g_dark_s[1].last < 0 && now - g_dark_since >= DARK_DAY_WAIT_MS) {
-        g_dark_day_gone = 1; clog("dark mode: the car does not say day or night: at night = with the lights on");
-        dark_decide();
+        g_dark_day_gone = 1;
+        clog("dark mode: the car does not say day or night: at night = by the sun, with the lights on until a GPS position");
     }
+    if (g_dark_day_gone) dark_decide();   /* each pass: the sun sets without a signal changing */
 }
 /* The saved choice (CPL_DARK_TXT; none or unreadable: never). */
 static int dark_file() {

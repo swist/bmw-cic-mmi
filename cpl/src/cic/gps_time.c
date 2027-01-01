@@ -1,6 +1,8 @@
 /* See gps_time.h. The calendar is computed here: QNX 6.3's timegm is not in every libc the CIC versions have. */
 #include "gps_time.h"
 
+#include <math.h>
+
 /* Days since 1970-01-01 of a Gregorian date; years are counted from March so that the leap day is the last. */
 static long long days_from_date(int y, int m, int d)
 {
@@ -44,15 +46,40 @@ enum gps_time_set gps_clock_set(struct gps_clock *c, const struct gps_utc *u, lo
     return r;
 }
 
+static long long clock_unix(const struct gps_clock *c, long long mono_ms)
+{
+    return c->unix_s + (mono_ms > c->mono_ms ? (mono_ms - c->mono_ms) / 1000 : 0);
+}
+
 int gps_clock_get(const struct gps_clock *c, long long mono_ms, struct gps_utc *u)
 {
     if (!c->have)
         return 0;
-    long long t = c->unix_s + (mono_ms > c->mono_ms ? (mono_ms - c->mono_ms) / 1000 : 0);
+    long long t = clock_unix(c, mono_ms);
     int s = (int)(t % 86400);
     date_from_days(t / 86400, &u->year, &u->month, &u->day);
     u->hour = s / 3600;
     u->minute = s / 60 % 60;
     u->second = s % 60;
     return 1;
+}
+
+/* The sun's place by the Astronomical Almanac's low-precision formulae (0.01 degrees until 2050), d in days since
+ * 2000-01-01 12:00 UTC. Down: its centre more than 0.833 degrees under the horizon (its radius and the refraction),
+ * as sunrise and sunset are defined. */
+int gps_clock_sun_down(const struct gps_clock *c, long long mono_ms, double lat_deg, double lon_deg)
+{
+    if (!c->have)
+        return -1;
+    const double rad = 3.14159265358979323846 / 180.0;
+    double d = (double)(clock_unix(c, mono_ms) - 946728000LL) / 86400.0;
+    double g = (357.529 + 0.98560028 * d) * rad;                                     /* mean anomaly */
+    double l = (280.459 + 0.98564736 * d) * rad + (1.915 * sin(g) + 0.020 * sin(2 * g)) * rad; /* ecliptic longitude */
+    double e = (23.439 - 0.00000036 * d) * rad;                                      /* obliquity */
+    double sin_dec = sin(e) * sin(l);
+    double ra = atan2(cos(e) * sin(l), cos(l));
+    double h = (280.46061837 + 360.98564736629 * d + lon_deg) * rad - ra;            /* local hour angle */
+    double lat = lat_deg * rad;
+    double sin_alt = sin(lat) * sin_dec + cos(lat) * sqrt(1.0 - sin_dec * sin_dec) * cos(h);
+    return sin_alt < -0.01454;                                                       /* sin(-0.833 degrees) */
 }

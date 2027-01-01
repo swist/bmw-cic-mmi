@@ -119,7 +119,7 @@ touches; if it cannot be written, the mark stays on the choice before.
 
 - **Never** (default): CarPlay looks as it did without this setting.
 - **With lights on**: while the dipped beam is on, also in daylight when it rains.
-- **At night**: by the car's own day / night signal, which the CIC's map follows when its colours are automatic. A car that does not send it gets "With lights on".
+- **At night**: by the car's own day / night signal, which the CIC's map follows when its colours are automatic. A car that does not send it gets sunrise and sunset where it is, from the GPS position and time, and "With lights on" until a first GPS position and time are there.
 - **Always**.
 
 "With lights on" and "At night" need the car's signals. The line under the choices shows what the car says now.

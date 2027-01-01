@@ -30,5 +30,8 @@ enum gps_time_set {
 enum gps_time_set gps_clock_set(struct gps_clock *c, const struct gps_utc *utc, long long mono_ms);
 /* The UTC at mono_ms: 1, or 0 while no GPS time has been received. */
 int gps_clock_get(const struct gps_clock *c, long long mono_ms, struct gps_utc *utc);
+/* Whether the sun is below the horizon at mono_ms at a place given in degrees (north and east positive): 1 down,
+ * 0 up, -1 while no GPS time has been received. Sunrise and sunset to about a minute. */
+int gps_clock_sun_down(const struct gps_clock *c, long long mono_ms, double lat_deg, double lon_deg);
 
 #endif
