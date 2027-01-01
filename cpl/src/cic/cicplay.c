@@ -157,7 +157,7 @@ static int g_said_has_wifi;
  * CarPlay spec, 23.2.5 and 23.2.5.6). Set by the plugin (CICPLAY_IN_RECALL) and cp_ctrl, done by the worker. */
 static volatile int g_recall_off;         /* CPL_RECALL_HOLD until CPL_RECALL_ALLOW */
 static volatile int g_recall_now;         /* CPL_RECALL_NOW waits for the worker */
-static volatile int g_recall_unpublished; /* the phone is on our Wi-Fi without _carplay-ctrl._tcp */
+static volatile int g_recall_unpublished; /* on our Wi-Fi without _carplay-ctrl._tcp: 1 for 7 s, 2 for 23 s */
 
 /* ---------------- media: only while the plugin holds the route ---------------- */
 #define AUDIO_SLOTS 4                  /* stream types 100..103 */
@@ -1542,10 +1542,10 @@ static void on_wl_progress(void *user, const char *text)
     status(text);
 }
 
-static void on_wl_ctrl_unpublished(void *user)
+static void on_wl_ctrl_unpublished(void *user, int last)
 {
     (void)user;
-    g_recall_unpublished = 1;
+    g_recall_unpublished = last ? 2 : 1;
     wake_worker();
 }
 
@@ -1592,8 +1592,10 @@ static void recall_tick(struct cp_wireless *w, const char *owner, struct recall_
     if (r->mirror_was && !mirror && !came && g_phone_came)
         r->due = 1;   /* the mirroring it left CarPlay for has ended, or it walked off while mirroring */
     if (g_recall_unpublished) {
+        /* After 7 s only without a Bluetooth link: one that is up may be starting CarPlay right now. */
+        int last = g_recall_unpublished == 2;
         g_recall_unpublished = 0;
-        if (!came) {
+        if (!came && (last || !cp_wireless_bt_linked(w))) {
             r->due = 1;
             LOGI(TAG, "the iPhone is on our Wi-Fi without CarPlay: it is called over Bluetooth");
         }

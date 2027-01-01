@@ -76,6 +76,7 @@ int bt_stack_recall(struct bt_stack *bt, const char *peer_mac, int force);
  * holds a phone, a pairing code is on the screen, or calls are held off. 0 if the link is being dropped, -1 if not,
  * -2 if no link is up (nothing logged: bt_stack_recall is the call then). */
 int bt_stack_relink(struct bt_stack *bt, const char *peer_mac, int force);
+int bt_stack_linked(struct bt_stack *bt);   /* 1 while a phone holds its Bluetooth link */
 /* off 1: no call goes out by itself (the car is being switched off) until off 0; one that falls due meanwhile waits. */
 void bt_stack_recall_hold(struct bt_stack *bt, int off);
 

@@ -39,7 +39,7 @@ struct cp_wireless_cfg {
     void (*on_progress)(void *user, const char *text); /* for the screen, from the join to AirPlay */
     /* The phone is on our Wi-Fi without _carplay-ctrl._tcp (net/cp_ctrl.h cfg.unpublished). On cp_ctrl's thread. May be
      * NULL. */
-    void (*on_ctrl_unpublished)(void *user);
+    void (*on_ctrl_unpublished)(void *user, int last);
     /* Non-zero once the start is no longer wanted: cp_wireless_start looks at it between its steps (the longest takes
      * some 2.5 s), undoes what it did and returns NULL. May be NULL. */
     int (*cancelled)(void);
@@ -78,6 +78,7 @@ int cp_wireless_page_phone(struct cp_wireless *w, int force);
 /* bt_stack_recall / bt_stack_recall_hold (bt/bt_stack.h). */
 int cp_wireless_recall(struct cp_wireless *w, const char *peer_mac, int force);
 void cp_wireless_recall_hold(struct cp_wireless *w, int off);
+int cp_wireless_bt_linked(struct cp_wireless *w);   /* bt_stack_linked */
 /* bt_stack_relink (bt/bt_stack.h), and the phone's Wi-Fi association is ended with it, so that the call brings it back
  * as Disconnect and Connect would. Not when the phone on our Wi-Fi is known as another one than peer_mac. Its returns. */
 int cp_wireless_relink(struct cp_wireless *w, const char *peer_mac, int force);

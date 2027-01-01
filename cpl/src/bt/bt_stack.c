@@ -1489,6 +1489,16 @@ int bt_stack_recall(struct bt_stack *bt, const char *peer_mac, int force)
     return why ? -1 : 0;
 }
 
+int bt_stack_linked(struct bt_stack *bt)
+{
+    if (!bt)
+        return 0;
+    pthread_mutex_lock(&bt->link_lock);
+    int linked = bt->connected != 0;
+    pthread_mutex_unlock(&bt->link_lock);
+    return linked;
+}
+
 int bt_stack_relink(struct bt_stack *bt, const char *peer_mac, int force)
 {
     uint8_t addr[6];

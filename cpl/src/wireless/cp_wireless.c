@@ -474,11 +474,11 @@ static int cb_came(void *user)
     return w->cfg.airplay_came ? w->cfg.airplay_came(w->cfg.user) : 0;
 }
 
-static void cb_ctrl_unpublished(void *user)
+static void cb_ctrl_unpublished(void *user, int last)
 {
     struct cp_wireless *w = user;
     if (w->cfg.on_ctrl_unpublished)
-        w->cfg.on_ctrl_unpublished(w->cfg.user);
+        w->cfg.on_ctrl_unpublished(w->cfg.user, last);
 }
 
 static void cb_progress(void *user, const char *text)
@@ -1147,6 +1147,11 @@ void cp_wireless_recall_hold(struct cp_wireless *w, int off)
 {
     if (w && w->bt)
         bt_stack_recall_hold(w->bt, off);
+}
+
+int cp_wireless_bt_linked(struct cp_wireless *w)
+{
+    return (w && w->bt) ? bt_stack_linked(w->bt) : 0;
 }
 
 int cp_wireless_relink(struct cp_wireless *w, const char *peer_mac, int force)
