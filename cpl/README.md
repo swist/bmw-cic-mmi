@@ -35,6 +35,26 @@ The stick is `out/usb/` (copy its contents to the root of a FAT32 stick); `out/c
 without the MFi identity, and `out/cic_cpl-recovery.zip` is a stick that uninstalls CarPlay. `--no-blob` builds
 without the DSP decoder blobs (the TI tools are then not needed).
 
+### With GCC 13 instead of the QNX SDK (optional)
+
+With `QNX6_SH4` set to its directory, the build uses the public [ubis/qnx6-sh4-toolchain](https://github.com/ubis/qnx6-sh4-toolchain)
+(GCC 13), which needs no QNX licence. It needs release 13.5.0-2 or newer: older ones lack declarations our sources use.
+Without `QNX6_SH4` the build uses QNX's gcc 3.3.5 as before.
+The DSP decoder still needs the TI tools. `--blobs DIR` takes finished `h264blob*.bin` files from DIR instead (from a
+build of the same `com/c64avc` sources); `--no-blob`, as here, builds a stick without the decoder, in `cpl/out/usb/`:
+
+```bash
+docker run --rm --platform linux/amd64 -v "$PWD:/cic-repo" -v /path/to/icons:/icons:ro -w /cic-repo \
+    -e QNX6_SH4=/opt/qnx6-sh4 -e ICONS_DIR=/icons \
+    ghcr.io/ubis/qnx6-sh4-toolchain:13.5.0-2 \
+    python3 cpl/tools/build.py --no-blob
+```
+
+Don't install a stick built with `--no-blob`: the installer removes the decoder from the CIC when the stick has none, and CarPlay then has no picture.
+
+Experimental: a build from this repository with GCC 13 has run in one car so far, for a short time. `build.py` refuses a stick whose files
+name the repository's directory, so mount it under a name that is in no source file (`/src` is).
+
 ## Supported HmiMain builds
 
 | HmiMain build                             | Date       | DSP image | Status |
