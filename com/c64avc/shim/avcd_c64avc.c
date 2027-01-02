@@ -168,6 +168,13 @@ void avcd_c64avc_src_cpu(avcd_t *d)
     }
 }
 
+void avcd_c64avc_flush(avcd_t *d)
+{
+    if (d && d->obj) {
+        c64avc_row_flush_finish(((avcd_c64_ctx_t *)d->obj)->dec);
+    }
+}
+
 void avcd_c64avc_set_scratch(avcd_t *d, void *l2_scratch, uint32_t l2_scratch_bytes)
 {
     avcd_c64_ctx_t *ctx;

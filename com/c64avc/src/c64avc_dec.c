@@ -927,6 +927,49 @@ typedef jmp_buf dec_jmp_t;
 static dec_jmp_t dec_abort_jb;
 static volatile int dec_abort_armed;
 
+/* Second half of an MB row's flush, left open by the row pipeline so that the next row's first CABAC batch runs
+ * beside the QDMAs of the 1280x16 rows: wait for them (row_y / row_uv are free then) and store the side pads, built
+ * in ref_buf[1]. Called before anything writes row_y / row_uv or ref_buf[1]: the first batch of a row
+ * (c64avc_mc.c), the end of the slice, and the yield hook before it hands L2SCR on. */
+#ifdef _TMS320C6X
+#pragma FUNC_CANNOT_INLINE(c64avc_row_flush_finish)
+#endif
+void c64avc_row_flush_finish(c64avc_dec_t *dec)
+{
+    c64avc_l2scr_t *scr;
+    const c64avc_dpb_pic_t *pic;
+    uint8_t *y, *uv, *pad;
+    uint32_t width_px;
+#ifdef C64AVC_PROF
+    uint32_t p0, p1;
+#endif
+    if (dec == NULL || dec->flush_row == 0u)
+        return;
+#ifdef C64AVC_PROF
+    p0 = PROF_NOW();
+#endif
+    scr = dec->scr;
+    pic = &dec->dpb.pics[dec->dpb.cur_slot];
+    pad = scr->ref_buf[1];
+    width_px = (uint32_t)dec->cur_mb_w * 16u;
+    /* an inner row: 4 rows of the MB row above, then 12 of its own */
+    y = pic->y + ((uint32_t)dec->flush_row * 16u - 4u) * C64AVC_DPB_STRIDE_Y;
+    uv = pic->uv + ((uint32_t)dec->flush_row * 8u - 2u) * C64AVC_DPB_STRIDE_UV;
+    dec->flush_row = 0u;
+    c64avc_qdma_wait(scr);
+    /* in pairs (<= 2 QDMAs in flight for L2ALLOC3=2) */
+    c64avc_qdma_copy_2d(y - C64AVC_PAD_Y, C64AVC_DPB_STRIDE_Y, pad, 32u, 32u, 16u);
+    c64avc_qdma_copy_2d(y + width_px, C64AVC_DPB_STRIDE_Y, pad + 640u, 32u, 32u, 16u);
+    c64avc_qdma_wait(scr);
+    c64avc_qdma_copy_2d(uv - C64AVC_PAD_Y, C64AVC_DPB_STRIDE_UV, pad + 1280u, 32u, 32u, 8u);
+    c64avc_qdma_copy_2d(uv + width_px, C64AVC_DPB_STRIDE_UV, pad + 1600u, 32u, 32u, 8u);
+    c64avc_qdma_wait(scr);
+#ifdef C64AVC_PROF
+    p1 = PROF_NOW();
+    PROF_ADD(C64AVC_PROF_FLUSH, p0, p1);
+#endif
+}
+
 /* End-of-MB-row pipeline (30 calls/frame, cold in SDRAM): save intra_top, deblock, row_cb, QDMA flush + L2 pad, yield.
  * Returns 1 if yield_cb may have clobbered L2SCR (caller must reload bs_buf). */
 #ifdef _TMS320C6X
@@ -948,10 +991,13 @@ static int dec_finish_mb_row(c64avc_dec_t *dec, const c64avc_sps_t *sps, uint32_
     uint32_t n_cur = (mb_y + 1u == mb_h) ? 16u : 12u;
     uint32_t n_tot = n_top + n_cur;       /* up to 20 Y rows on last MB row (4 + 16) */
     uint32_t n_tot_uv = n_tot >> 1;       /* up to 10 UV rows on last MB row (2 + 8) */
-    uint8_t *left_y   = scr->ref_buf[0];           /* 20 * 32 = 640 B (0..639)     */
-    uint8_t *right_y  = scr->ref_buf[0] + 640u;    /* 20 * 32 = 640 B (640..1279)  */
-    uint8_t *left_uv  = scr->ref_buf[0] + 1280u;   /* 10 * 32 = 320 B (1280..1599) */
-    uint8_t *right_uv = scr->ref_buf[0] + 1600u;   /* 10 * 32 = 320 B (1600..1919) */
+    /* an inner row's flush ends in c64avc_row_flush_finish(): its pads stay in ref_buf[1], since the first MB's
+     * prefetch goes to ref_buf[0]. The first and the last row need ref_buf[1] for the rows above / below. */
+    int inner = mb_y > 0u && mb_y + 1u < mb_h;
+    uint8_t *left_y   = scr->ref_buf[inner ? 1 : 0];   /* 20 * 32 = 640 B (0..639)     */
+    uint8_t *right_y  = left_y + 640u;             /* 20 * 32 = 640 B (640..1279)  */
+    uint8_t *left_uv  = left_y + 1280u;            /* 10 * 32 = 320 B (1280..1599) */
+    uint8_t *right_uv = left_y + 1600u;            /* 10 * 32 = 320 B (1600..1919) */
     uint32_t r;
 #ifdef C64AVC_PROF
     uint32_t p0, p1;
@@ -1029,6 +1075,10 @@ static int dec_finish_mb_row(c64avc_dec_t *dec, const c64avc_sps_t *sps, uint32_
             dec_copy_l2_aligned16(dec->dbk_top_uv[r], scr->row_uv[6u + r], width_px);
         }
     }
+    if (inner) {
+        dec->flush_row = (uint8_t)mb_y;
+        goto flushed;
+    }
     c64avc_qdma_wait(scr);
 
     /* Flush left/right 32-byte pad strips in pairs (<= 2 QDMAs in flight for L2ALLOC3=2) */
@@ -1068,12 +1118,14 @@ static int dec_finish_mb_row(c64avc_dec_t *dec, const c64avc_sps_t *sps, uint32_
     /* Wait for final pad batch before audio yield (L2SCR now holds zero live state) */
     c64avc_qdma_wait(scr);
 
+flushed:
 #ifdef C64AVC_PROF
     p1 = PROF_NOW();
     PROF_ADD(C64AVC_PROF_FLUSH, p0, p1);
 #endif
 
-    /* 8. Audio pool yield point (L2SCR now holds zero live state; detect clobber for bs_buf reload) */
+    /* 8. Audio pool yield point (L2SCR holds no live state once the hook has called c64avc_row_flush_finish(), which
+     * it does before it hands L2SCR on; detect clobber for bs_buf reload) */
     dec->cur_mb_y_done = (uint8_t)(mb_y + 1u);
     if (dec->yield_cb != NULL) {
         uint32_t marker = scr->qdma_marker_src[0];
@@ -1085,7 +1137,7 @@ static int dec_finish_mb_row(c64avc_dec_t *dec, const c64avc_sps_t *sps, uint32_
         memcpy(scr->bs_buf[1] + DEC_BS_SENTINEL_OFF, &sent, 4u);
         if (dec->yield_cb(dec->yield_cb_user, mb_y) != 0 && dec_abort_armed) {
             /* the L2 code is gone (the caller could not put it back): never return into the slice loop, which runs
-             * in it (DSP), but back to dec_slice_guarded. Nothing is in flight: the QDMAs were waited for above. */
+             * in it (DSP), but back to dec_slice_guarded. Nothing is in flight: the hook ended the flush. */
             DEC_LONGJMP(dec_abort_jb);
         }
         if (dec->scr != scr || dec->scr->qdma_marker_src[0] != marker) {
@@ -1251,12 +1303,14 @@ static int dec_slice_guarded(c64avc_dec_t *dec, const c64avc_sps_t *sps, const c
 {
     int rc;
     dec_abort_armed = 1;
+    dec->flush_row = 0u;
     if (DEC_SETJMP(dec_abort_jb) != 0) {
         dec_abort_armed = 0;
         return C64AVC_ERR_MEM;
     }
     rc = dec_decode_slice_data(dec, sps, pps, bs);
     dec_abort_armed = 0;
+    c64avc_row_flush_finish(dec);       /* left open when the slice ends with its row */
     return rc;
 }
 

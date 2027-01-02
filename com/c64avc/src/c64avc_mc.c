@@ -1098,6 +1098,9 @@ C64_HOT void c64avc_reconstruct_mb_batch(c64avc_dec_t *dec, uint32_t mb_x0, uint
     uint32_t cx = mb_x0;
     uint32_t rem = n;
 
+    if (dec->flush_row != 0u)
+        c64avc_row_flush_finish(dec);       /* the row before is still on its way out of row_y / row_uv */
+
     while (rem > 0u) {
         uint32_t mbt = (uint32_t)mb->mb_type;
         uint32_t cur_run = 1u, next_slot = cur_slot;

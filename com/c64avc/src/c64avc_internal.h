@@ -380,7 +380,7 @@ struct c64avc_dec {
     int8_t          chg_prev_slot;
     uint8_t         chg_full;
     uint8_t         cur_mb_y_done;
-    uint8_t         pad2;
+    uint8_t         flush_row;       /* != 0: this MB row's flush is still open (c64avc_row_flush_finish) */
     uint32_t        pic_serial;      /* c64avc_pic_serial(): counts started pictures, never 0 once one started */
 };
 

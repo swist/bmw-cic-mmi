@@ -111,6 +111,9 @@ typedef struct c64avc_dec c64avc_dec_t;
 c64avc_dec_t *c64avc_init(const c64avc_cfg_t *cfg);
 
 /* Update L2 Scratch pointer before a decode call (if vdd relocates or re-activates scratch). */
+/* Ends the flush of the last MB row if it is still open. A yield_cb must call it before it lets anything else use
+ * the L2 scratch. */
+void c64avc_row_flush_finish(c64avc_dec_t *dec);
 void c64avc_set_scratch(c64avc_dec_t *dec, void *l2_scratch, uint32_t l2_scratch_bytes);
 
 /* Update row/yield callbacks after init. */

@@ -10,6 +10,8 @@
 #include "avcd.h"
 
 /* The decoder's L2 scratch for the next decode call (and again after the pool came back inside one) */
+/* before the L2 scratch is handed on inside a decode call: what the decoder still has in flight there ends */
+void avcd_c64avc_flush(avcd_t *d);
 void avcd_c64avc_set_scratch(avcd_t *d, void *l2_scratch, uint32_t l2_scratch_bytes);
 
 /* Called by the decoder once per macroblock row of a picture, in order, after the row's deblocking, while the

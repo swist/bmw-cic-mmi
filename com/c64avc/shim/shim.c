@@ -665,6 +665,7 @@ static int row_hook(void)
         return 0;
     }
     c0 = shim_stats.n_l2_copy;
+    avcd_c64avc_flush(&s->dec);
     shim_pool(0);
     shim_pool(1);
     if (row_ensure(s) != 0)
