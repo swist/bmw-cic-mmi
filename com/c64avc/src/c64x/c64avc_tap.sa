@@ -336,3 +336,107 @@ LOOP:   .trip   4, 16, 4
         CMPGT   left, 0, r
    [r]  B       STRIP
         .endproc
+
+; void c64avc_mc_bil8(const uint8_t *src, int ss, uint8_t *dst, int ds, int w, int h, int dx, int dy)
+;   chroma (8.4.2.2.2, CbCr pairs): ((8-dx)(8-dy) p[0] + dx(8-dy) p[2] + (8-dx)dy p[ss] + dx dy p[ss+2] + 32) >> 6.
+;   w pairs (2, 4 or 8), h rows (2, 4 or 8); src and ss anywhere, dst 4-byte aligned, ds a multiple of 4. It always
+;   reads the row below and the pair to the right, also where their weight is 0. c64avc_mc_chroma_nv12 jumps here. ii 6.
+        .sect   ".c64avc_hot:_c64avc_mc_bil8"
+        .global _c64avc_mc_bil8
+_c64avc_mc_bil8: .cproc  src, ss, dst, ds, w, h, dx, dy
+        .no_mdep
+        .rega   pa, pcc, k0a, k1a, k2a, k3a, rnda, oa, sa, dsa, ba, bda, left
+        .regb   pb, pd, k0b, k1b, k2b, k3b, rndb, ob, sb, dsb, bb, bdb, w8, n
+        .rega   ah:al, ch:cl, aah:aal, abh:abl, ach:acl, adh:adl, x0, x1, x2, x3, x4, x5, x6, x7, xr
+        .regb   bh:bl, dh:dl, bah:bal, bbh:bbl, bch:bcl, bdh:bdl, y0, y1, y2, y3, y4, y5, y6, y7, yr
+        .reg    ix, iy, r, k0, k1, k2, k3, t0, t1
+        SUB     8, dx, ix
+        SUB     8, dy, iy
+        MPY     ix, iy, k0
+        MPY     dx, iy, k1
+        MPY     ix, dy, k2
+        MPY     dx, dy, k3
+        PACK2   k0, k0, t0
+        PACKL4  t0, t0, k0a
+        PACK2   k1, k1, t1
+        PACKL4  t1, t1, k1a
+        PACK2   k2, k2, t0
+        PACKL4  t0, t0, k2a
+        PACK2   k3, k3, t1
+        PACKL4  t1, t1, k3a
+        MV      k0a, k0b
+        MV      k1a, k1b
+        MV      k2a, k2b
+        MV      k3a, k3b
+        MVKL    0x00200020, rnda
+        MVKH    0x00200020, rnda
+        MV      rnda, rndb
+        MV      src, pa
+        ADD     src, 2, pb
+        ADD     src, ss, pcc
+        ADD     pb, ss, pd
+        MV      ss, sa
+        MV      ss, sb
+        MV      dst, oa
+        ADD     dst, 4, ob
+        SHRU    ds, 2, dsa
+        SHRU    ds, 2, dsb
+        SUB     w, 2, w8                ; 0: four bytes wide
+        MPY     h, ss, r
+        SUB     8, r, ba
+        MV      ba, bb
+        MPY     h, ds, r
+        SUB     8, r, bda
+        MV      bda, bdb
+        MV      w, left
+STRIP:  .trip   1, 2
+        MV      h, n
+LOOP:   .trip   2, 8, 2
+        LDNDW   *pa++(sa), ah:al
+        LDNDW   *pb++(sb), bh:bl
+        LDNDW   *pcc++(sa), ch:cl
+        LDNDW   *pd++(sb), dh:dl
+        MPYU4   al, k0a, aah:aal
+        MPYU4   bl, k1a, abh:abl
+        MPYU4   cl, k2a, ach:acl
+        MPYU4   dl, k3a, adh:adl
+        MPYU4   ah, k0b, bah:bal
+        MPYU4   bh, k1b, bbh:bbl
+        MPYU4   ch, k2b, bch:bcl
+        MPYU4   dh, k3b, bdh:bdl
+        ADD2    aal, abl, x0
+        ADD2    acl, adl, x1
+        ADD2    x0, rnda, x2
+        ADD2    x1, x2, x3
+        ADD2    aah, abh, x4
+        ADD2    ach, adh, x5
+        ADD2    x4, rnda, x6
+        ADD2    x5, x6, x7
+        SHR2    x3, 6, x3
+        SHR2    x7, 6, x7
+        PACKL4  x7, x3, xr
+        STW     xr, *oa++[dsa]
+        ADD2    bal, bbl, y0
+        ADD2    bcl, bdl, y1
+        ADD2    y0, rndb, y2
+        ADD2    y1, y2, y3
+        ADD2    bah, bbh, y4
+        ADD2    bch, bdh, y5
+        ADD2    y4, rndb, y6
+        ADD2    y5, y6, y7
+        SHR2    y3, 6, y3
+        SHR2    y7, 6, y7
+        PACKL4  y7, y3, yr
+  [w8]  STW     yr, *ob++[dsb]
+        SUB     n, 1, n
+   [n]  B       LOOP
+        ADD     pa, ba, pa
+        ADD     pb, bb, pb
+        ADD     pcc, ba, pcc
+        ADD     pd, bb, pd
+        ADD     oa, bda, oa
+        ADD     ob, bdb, ob
+        SUB     left, 4, left
+        CMPGT   left, 0, r
+   [r]  B       STRIP
+        .endproc

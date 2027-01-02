@@ -4,7 +4,7 @@
 ; Every hot function lives in .sect ".c64avc_hot:_<funcname>".
 ;
 ; Implemented kernels:
-;   - _c64avc_mc_chroma_nv12    : 1/8-pel NV12 bilinear chroma MC (full-pel, 1D-H, 1D-V, 2D)
+;   - _c64avc_mc_chroma_nv12    : chroma MC: full-pel here, the rest in c64avc_mc_bil8 (c64avc_tap.sa)
 ;   - _c64avc_mc_luma           : luma MC: full-pel here, the rest in c64avc_mc_subpel (c64avc_mc.c, c64avc_tap.sa)
 ;   - _c64avc_mc_count_run_c64x : consecutive identical-MV P_Skip/P_16x16 run counter
 ;   - _c64avc_mc_job_run_c64x   : inter MC job executor (16-wide strip dispatch + cold gray/WP)
@@ -29,6 +29,7 @@
 ; ============================================================================
         .sect   ".c64avc_hot:_c64avc_mc_chroma_nv12"
         .global _c64avc_mc_chroma_nv12
+        .global _c64avc_mc_bil8
 _c64avc_mc_chroma_nv12:
         ; cyc 0: classify full-pel vs sub-pel and prep full-pel w=8 strides/ptrs
         OR      .L2X    A10, B10, B0            ; B0 = dx | dy (0 => full-pel; X2=A10)
@@ -38,7 +39,7 @@ _c64avc_mc_chroma_nv12:
 ||      ADD     .D1     A4, 8, A7               ; A7 = src + 8
 
         ; cyc 1: branch to sub-pel if B0!=0; A0 = A1|B0 (0 iff fp && w!=8)
-   [B0] B       .S1     _chr_subpel             ; takes effect after cyc 6 (at cyc 7)
+   [B0] B       .S1     _c64avc_mc_bil8         ; takes effect after cyc 6 (at cyc 7)
 ||      OR      .L1X    A1, B0, A0              ; A0 == 0 iff (fp && w != 8)
 || [B0] ZERO    .D1     A1                      ; A1 == 1 iff (fp && w == 8)
 ||      SHRU    .S2     B6, 3, B30              ; B30 = dst_stride >> 3
@@ -72,7 +73,7 @@ _c64avc_mc_chroma_nv12:
 ||      MV      .L2X    A6, B21                 ; (fp42) dst
 ||      SHRU    .S1X    B4, 1, A3               ; (subpel) src_stride >> 1
 
-        ; cyc 6 (t=3 for fp w=8) -> _chr_subpel lands next if B0 != 0
+        ; cyc 6 (t=3 for fp w=8) -> _c64avc_mc_bil8 lands next if B0 != 0
         SHRU    .S2     B6, 2, B20              ; (fp2/subpel) dst_stride >> 2
 || [A1] AND     .L2     -2, B31, B18            ; (fp w=8) clear GIE (B18 free in fp)
 
@@ -158,282 +159,6 @@ _chr_fp_w2:                                     ; 4B/row, h in {2, 4}
         STW     .D2T2   B16, *B21++[B20]        ; store r1 (h==2 returns after here)
         STW     .D2T1   A17, *B21++[B20]        ; store r2
         STW     .D2T2   B17, *B21++[B20]        ; store r3 (h==4 returns after here)
-
-; ============================================================================
-; Sub-pel chroma dispatcher
-; Live on entry (cyc 7):
-;   A4=src, B4=src_stride, A6=dst, B6=dst_stride, A8=w, B8=h, A10=dx, B10=dy
-;   A0=w>>1 (4B strip count), A20=s>>2, B20=d>>2, A3=s>>1, A21=8-dx, B22=8-dy
-; ============================================================================
-_chr_subpel:
-        ; t=0
-        MV      .L2     B10, B0                 ; B0 = dy
-||      MV      .L1     A10, A1                 ; A1 = dx
-||      MV      .S1     A20, A5                 ; A5 = s >> 2
-||      MV      .S2     B20, B9                 ; B9 = d >> 2
-||      MVK     .D2     2, B30                  ; B30 = 2 (MPYU timer mult)
-
-        ; t=1
-  [!B0] B       .S2     _chr_1dh                ; dy == 0 (dx != 0) -> lands after t=6
-||      PACK2   .S1     A21, A21, A28           ; (1dh) [wx0, wx0]
-||      PACK2   .L1     A10, A10, A27           ; (1dh) [dx, dx]
-||      CMPEQ   .L2     B0, 0, B2               ; B2 = (dy == 0)
-||      MPYU    .M1X    A21, B22, A18           ; (2d) wa = wx0 * wy0 (lands t=3)
-||      MPYU    .M2X    B22, A10, B18           ; (2d) wb = dx * wy0 (lands t=3)
-
-        ; t=2
-        MV      .L2X    A3, B5                  ; B5 = s >> 1 (for LDHU in 1dh/2d)
-||      PACKL4  .L1     A28, A28, A28           ; (1dh) w0_4
-||      OR      .S1X    A1, B2, A2              ; A2 == 0 iff (dy != 0 && dx == 0)
-||      MVC     .S2     CSR, B4                 ; save CSR (B4 free across entire _chr_subpel)
-
-        ; t=3
-  [!A2] B       .S1     _chr_1dv                ; dx == 0 && dy != 0 -> lands after t=8
-||      PACKL4  .L1     A27, A27, A27           ; (1dh) w1_4
-||      MVKL    .S2     0x00040004, B29         ; (1dh/1dv) rounding +4
-||      MPYU    .M1X    A21, B10, A19           ; (2d) wc = wx0 * dy (lands t=5)
-||      MPYU    .M2X    B10, A10, B19           ; (2d) wd = dx * dy (lands t=5)
-||      AND     .L2     -2, B4, B6              ; clear GIE (B6 free across _chr_subpel)
-
-        ; t=4
-        MVKH    .S2     0x00040004, B29
-||      MVKL    .S1     0x00040004, A29         ; (1dh) rounding +4
-||      PACK2   .L1     A18, A18, A25           ; (2d) [wa, wa]
-||      PACK2   .L2     B18, B18, B26           ; (2d) [wb, wb]
-||      MV      .D1     A4, A16                 ; (1dh/2d) sr0 = src
-||      ADD     .D2X    A4, 4, B16              ; (1dh/2d) sr4 = src + 4
-
-        ; t=5
-        MVKH    .S1     0x00040004, A29
-||      PACKL4  .L1     A25, A25, A25           ; (2d) wa_4
-||      PACKL4  .L2     B26, B26, B26           ; (2d) wb_4
-||      ADD     .D2     B8, 4, B0               ; (1dh/2d) B0 = h + 4
-||      MVC     .S2     B6, CSR                 ; GIE=0 before _chr_1dh / _chr_1dv / _chr_2d
-
-        ; t=6 (delay slot 5 of _chr_1dh -> _chr_1dh lands next if dy == 0!)
-        PACK2   .S1     A19, A19, A26           ; (2d) [wc, wc]
-||      PACK2   .S2     B19, B19, B27           ; (2d) [wd, wd]
-||      MV      .L2X    A6, B17                 ; (1dh/2d) dr = dst
-
-        ; t=7 (delay slot 4 of _chr_1dv)
-        PACKL4  .L1     A26, A26, A26           ; (2d) wc_4
-||      PACKL4  .L2     B27, B27, B27           ; (2d) wd_4
-||      MVKL    .S1     0x00200020, A29         ; (2d) rounding +32
-||      MVK     .S2     6, B2                   ; (2d) B2 = 6 (prolog timer -> 0 at t=21, STW at t=23)
-
-        ; t=8 (delay slot 5 of _chr_1dv -> _chr_1dv lands next if dx == 0!)
-        MVKH    .S1     0x00200020, A29
-||      MV      .D1     A25, A28                ; (2d) A28 = wa_4
-||      MV      .L1X    B26, A27                ; (2d) A27 = wb_4
-||      MV      .L2X    A26, B28                ; (2d) B28 = wc_4
-
-        SUB     .L1     A0, 1, A0               ; (2d) remaining strips after first
-
-; ============================================================================
-; 2D bilinear chroma (dx != 0 && dy != 0): 4B/iter in ii=3 (0 XP stalls, 0 bank conflicts)
-; Swapped hi/lo sum sides: A7=sum_hi->A19=hi_out, B7=sum_lo->B1=lo_out
-; so PACKL4 .L1X A19, B1, A17 has local src1=A19 and cross src2=B1!
-; ============================================================================
-_chr_2d_strip:
-        ; Prolog copy (t=0..2)
-        LDW     .D1T1   *A16++[A5], A18         ; t=0: c[0] (lands t=5)
-||      LDHU    .D2T2   *B16++[B5], B18         ; t=0: h[0] (lands t=5)
-||      BDEC    .S2     _chr_2d_lp, B0          ; jumps to _chr_2d_lp at t=6
-        NOP             2                       ; t=1, t=2
-
-_chr_2d_lp:                                     ; ii=3 kernel (t=3,4,5; 6,7,8; ...)
-        ; cyc 0 (t=0,3,6,9,12,15,18,21)
-        LDW     .D1T1   *A16++[A5], A18         ; t=0  -> lands t=5 (c[k])
-||      LDHU    .D2T2   *B16++[B5], B18         ; t=0  -> lands t=5 (h[k])
-||      PACKLH2 .L2X    B18, A18, B19           ; t=6  -> lands t=7 (d[k], local B18, X2=A18 LW=5)
-||      ADD2    .S1     A25, A29, A26           ; t=15 -> lands t=16 (top_hi+32)
-||      ADD2    .L1X    A26, B25, A7            ; t=18 -> lands t=19 (sum_hi, X1=B25 LW=17)
-||      BDEC    .S2     _chr_2d_lp, B0          ; loop control
-
-        ; cyc 1 (t=1,4,7,10,13,16,19,22)
-        MPYU4   .M1     A18, A28, A21:A20       ; t=7  -> lands t=11 (wa*c)
-||      MPYU4   .M2X    B28, A18, B21:B20       ; t=7  -> lands t=11 (wc*c, local B28, X2=A18 LW=5)
-||      ADD2    .S1     A20, A22, A24           ; t=13 -> lands t=14 (top_lo)
-||      ADD2    .D1     A21, A23, A25           ; t=13 -> lands t=14 (top_hi)
-||      ADD2    .L2     B20, B22, B24           ; t=13 -> lands t=14 (bot_lo)
-||      ADD2    .D2     B21, B23, B25           ; t=13 -> lands t=14 (bot_hi)
-||      PACKL4  .L1X    A19, B1, A17            ; t=22 -> lands t=23 (dst4, local A19, X1=B1 LW=20)
-||      SHRU2   .S2     B7, 6, B1               ; t=19 -> lands t=20 (lo_out)
-
-        ; cyc 2 (t=2,5,8,11,14,17,20,23)
-        MPYU4   .M1X    A27, B19, A23:A22       ; t=8  -> lands t=12 (wb*d, local A27, X1=B19 LW=7)
-||      MPYU4   .M2     B19, B27, B23:B22       ; t=8  -> lands t=12 (wd*d)
-||      ADD2    .D1     A24, A29, A3            ; t=14 -> lands t=15 (top_lo+32)
-||      ADD2    .L2X    B24, A3, B7             ; t=17 -> lands t=18 (sum_lo, X2=A3 LW=15)
-||      SHRU2   .S1     A7, 6, A19              ; t=20 -> lands t=21 (hi_out)
-||[!B2] STW     .D2T1   A17, *B17++[B9]         ; t=23 -> store row 0..h-1
-|| [B2] SUB     .S2     B2, 1, B2               ; prolog timer (6->0 at t=21, first STW at t=23)
-
-        ; End of strip
-   [A0] B       .S1     _chr_2d_strip
-||[!A0] RET     .S2     B3
-|| [A0] ADD     .D1     A4, 4, A4
-|| [A0] ADD     .L1     A6, 4, A6
-|| [A0] ADD     .L2     B8, 4, B0
-
-   [A0] MV      .L1     A4, A16
-|| [A0] ADD     .D2X    A4, 4, B16
-|| [A0] MVK     .S2     6, B2
-
-   [A0] MV      .L2X    A6, B17
-|| [A0] SUB     .S1     A0, 1, A0
-||[!A0] MVC     .S2     B4, CSR                 ; restore CSR (in RET B3 delay slot)
-        NOP             3
-
-; ============================================================================
-; 1D-H bilinear chroma (dy == 0, dx != 0): 4B/iter in ii=2 (0 XP stalls, 0 bank conflicts)
-; Load a into B18 (D1T2) and h into A18 (D2T1) so PACKLH2 .L1X A18, B18, A19
-; and MPYU4 .M1X A28, B18, A21:A20 both read the same X1=B18 as src2!
-; ============================================================================
-_chr_1dh:
-        SUB     .L1     A0, 1, A0               ; remaining strips after first
-||      MVK     .S2     0x0200, B2              ; timer: 0 at t=17
-
-_chr_1dh_strip:
-        ; Prolog copy 0 (t=0..1)
-        LDW     .D1T2   *A16++[A5], B18         ; t=0: a[0] -> B18 (lands t=5)
-||      LDHU    .D2T1   *B16++[B5], A18         ; t=0: h[0] -> A18 (lands t=5)
-||      BDEC    .S2     _chr_1dh_lp, B0         ; lands t=6
-        MPYU    .M2     B2, B30, B2             ; t=1: 0x0200 -> 0x0400 (lands t=3)
-
-        ; Prolog copy 1 (t=2..3)
-        LDW     .D1T2   *A16++[A5], B18         ; t=2: a[1] -> B18 (lands t=7)
-||      LDHU    .D2T1   *B16++[B5], A18         ; t=2: h[1] -> A18 (lands t=7)
-||      BDEC    .S2     _chr_1dh_lp, B0         ; lands t=8
-        MPYU    .M2     B2, B30, B2             ; t=3: 0x0400 -> 0x0800 (lands t=5)
-
-_chr_1dh_lp:                                    ; ii=2 kernel (t=4,5; 6,7; ...)
-        ; Even cyc (t=0,2,4,6,8,10,12,14,16)
-        LDW     .D1T2   *A16++[A5], B18         ; t=0  -> lands t=5 (a[k] -> B18)
-||      LDHU    .D2T1   *B16++[B5], A18         ; t=0  -> lands t=5 (h[k] -> A18)
-||      MPYU4   .M1X    A28, B18, A21:A20       ; t=6  -> lands t=10 (w0*a, local A28, X1=B18 LW=5)
-||      PACKLH2 .L1X    A18, B18, A19           ; t=6  -> lands t=7 (b[k], local A18, X1=B18 LW=5)
-||      SHRU2   .S1     A26, 3, A3              ; t=14 -> lands t=15 (lo_out)
-||      PACKL4  .L2X    B26, A3, B27            ; t=16 -> lands t=17 (dst4, local B26, X2=A3 LW=15)
-||      BDEC    .S2     _chr_1dh_lp, B0         ; loop control
-
-        ; Odd cyc (t=1,3,5,7,9,11,13,15,17)
-        MPYU4   .M1     A19, A27, A23:A22       ; t=7  -> lands t=11 (w1*b)
-||      MPYU    .M2     B2, B30, B2             ; timer (0 at t=17)
-||      ADD2    .L1     A20, A22, A24           ; t=11 -> lands t=12 (sum_lo)
-||      ADD2    .S1     A21, A23, A25           ; t=11 -> lands t=12 (sum_hi)
-||      ADD2    .D1     A24, A29, A26           ; t=13 -> lands t=14 (sum_lo+4)
-||      ADD2    .L2X    B29, A25, B25           ; t=13 -> lands t=14 (sum_hi+4, X2=A25 LW=12)
-||      SHRU2   .S2     B25, 3, B26             ; t=15 -> lands t=16 (hi_out)
-||[!B2] STW     .D2T2   B27, *B17++[B9]         ; t=17 -> store row 0..h-1
-
-        ; End of strip
-   [A0] B       .S1     _chr_1dh_strip
-||[!A0] RET     .S2     B3
-|| [A0] ADD     .D1     A4, 4, A4
-|| [A0] ADD     .L1     A6, 4, A6
-|| [A0] ADD     .L2     B8, 4, B0
-
-   [A0] MV      .L1     A4, A16
-|| [A0] ADD     .D2X    A4, 4, B16
-|| [A0] MVK     .S2     0x0200, B2
-
-   [A0] MV      .L2X    A6, B17
-|| [A0] SUB     .S1     A0, 1, A0
-||[!A0] MVC     .S2     B4, CSR                 ; restore CSR (in RET B3 delay slot)
-        NOP             3
-
-; ============================================================================
-; 1D-V bilinear chroma (dx == 0, dy != 0): 8B/iter in ii=4 (0 X-paths, 0 bank conflicts)
-; Handles w=8 (2 strips of 8B), w=4 (1 strip of 8B), w=2 (1 strip of 4B with B-store masked).
-; Live on entry: A4=src, A6=dst, A5=s>>2, B9=d>>2, A8=w, B8=h, B10=dy, B22=8-dy, B29=0x00040004
-; ============================================================================
-_chr_1dv:
-        PACK2   .L2     B22, B22, B28           ; [wy0, wy0]
-||      PACK2   .S2     B10, B10, B27           ; [dy, dy]
-||      CMPEQ   .L1     A8, 2, A1               ; A1 = (w == 2)
-||      MVK     .D2     1, B30                  ; B-side timer step = 1 (0 if w==2)
-||      MVKL    .S1     0x00040004, A29
-
-        PACKL4  .L2     B28, B28, B28           ; B28 = w0_4
-||      CMPEQ   .L1     A8, 8, A0               ; A0 = (w == 8) -> 1 extra strip after first
-||      MVKH    .S1     0x00040004, A29
-||      MV      .D1     A4, A16                 ; A16 = src_lo
-||      ADD     .D2     B8, 2, B0               ; B0 = h + 2 (N = h + 5 iters of ii=4)
-||      MVK     .S2     5, B2                   ; B-side timer = 5 (overridden if w==2)
-
-        PACKL4  .L2     B27, B27, B27           ; B27 = w1_4
-||      MV      .L1X    B9, A9                  ; A9 = d >> 2 (X1=B9)
-||      MV      .D1     A6, A17                 ; A17 = dst_lo
-||      ADD     .D2X    A6, 4, B17              ; B17 = dst_hi (X2=A6)
-||      MVK     .S1     5, A2                   ; A-side timer: 5->0 at t=23 -> stores at t=23
-|| [A1] ZERO    .S2     B30                     ; w==2 -> B30 = 0 (mask B-side STW forever!)
-
-        MV      .L1X    B28, A28                ; A28 = w0_4 (X1=B28, wrote 2 cyc ago -> no XP)
-||      MV      .L2X    A5, B5                  ; B5 = s >> 2 (X2=A5)
-|| [A1] MVK     .S2     1, B2                   ; w==2 -> B2 = 1 forever
-
-        MV      .L1X    B27, A27                ; A27 = w1_4 (X1=B27, wrote 2 cyc ago -> no XP)
-|| [A1] MV      .L2X    A4, B16                 ; w==2 -> B16 = src (X2=A4)
-||[!A1] ADD     .D2X    A4, 4, B16              ; w>=4 -> B16 = src + 4 (same X2=A4!)
-
-_chr_1dv_strip:
-        ; Prolog copy (t=0..3): loads + BDEC
-        LDW     .D1T1   *A16++[A5], A18         ; t=0: r[0] lo (lands t=5)
-||      LDW     .D2T2   *B16++[B5], B18         ; t=0: r[0] hi (lands t=5)
-        NOP                                     ; t=1
-        BDEC    .S2     _chr_1dv_lp, B0         ; t=2: jumps to _chr_1dv_lp at t=8
-        NOP                                     ; t=3
-
-_chr_1dv_lp:                                    ; ii=4 kernel (8B/4 cyc, 0 X-paths!)
-        ; cyc 0 (t=0,4,8,12,16,20)
-        LDW     .D1T1   *A16++[A5], A18         ; t=0  -> lands t=5 (r[k] lo)
-||      LDW     .D2T2   *B16++[B5], B18         ; t=0  -> lands t=5 (r[k] hi)
-||      MPYU4   .M1     A18, A27, A23:A22       ; t=8  -> lands t=12 (w1*r[k] lo)
-||      MPYU4   .M2     B18, B27, B23:B22       ; t=8  -> lands t=12 (w1*r[k] hi)
-||      ADD2    .L1     A24, A22, A3            ; t=16 -> lands t=17 (sum01 lo)
-||      ADD2    .S1     A25, A23, A7            ; t=16 -> lands t=17 (sum23 lo)
-||      ADD2    .L2     B24, B22, B1            ; t=16 -> lands t=17 (sum01 hi)
-||      ADD2    .S2     B25, B23, B7            ; t=16 -> lands t=17 (sum23 hi)
-
-        ; cyc 1 (t=1,5,9,13,17,21)
-        ADD2    .D1     A20, A29, A24           ; t=13 -> lands t=14 (w0*r[k]01 + 4)
-||      ADD2    .D2     B20, B29, B24           ; t=13 -> lands t=14 (w0*r[k]01 + 4)
-||      SHRU2   .S1     A3, 3, A19              ; t=17 -> lands t=18 (out01 lo)
-||      SHRU2   .S2     B1, 3, B19              ; t=17 -> lands t=18 (out01 hi)
-||      PACKL4  .L1     A31, A19, A26           ; t=21 -> lands t=22 (dst4 lo)
-||      PACKL4  .L2     B31, B19, B26           ; t=21 -> lands t=22 (dst4 hi)
-
-        ; cyc 2 (t=2,6,10,14,18,22)
-        ADD2    .D1     A21, A29, A25           ; t=14 -> lands t=15 (w0*r[k]23 + 4)
-||      ADD2    .D2     B21, B29, B25           ; t=14 -> lands t=15 (w0*r[k]23 + 4)
-|| [A2] SUB     .L1     A2, 1, A2               ; timer (5->0 at t=23 -> STW at t=23)
-|| [B2] SUB     .L2     B2, B30, B2             ; timer (stays 1 if w==2 since B30==0)
-||      BDEC    .S2     _chr_1dv_lp, B0         ; loop control
-
-        ; cyc 3 (t=3,7,11,15,19,23)
-        MPYU4   .M1     A18, A28, A21:A20       ; t=7  -> lands t=11 (w0*r[k] lo)
-||      MPYU4   .M2     B18, B28, B21:B20       ; t=7  -> lands t=11 (w0*r[k] hi)
-||      SHRU2   .S1     A7, 3, A31              ; t=19 -> lands t=20 (out23 lo)
-||      SHRU2   .S2     B7, 3, B31              ; t=19 -> lands t=20 (out23 hi)
-||[!A2] STW     .D1T1   A26, *A17++[A9]         ; t=23 -> store lo 4B
-||[!B2] STW     .D2T2   B26, *B17++[B9]         ; t=23 -> store hi 4B (masked if w==2)
-
-        ; End of strip (A0 == 1 only for 2nd strip of w==8)
-   [A0] B       .S1     _chr_1dv_strip
-||[!A0] RET     .S2     B3
-|| [A0] ADD     .D1     A4, 8, A16              ; 2nd strip: src + 8
-|| [A0] ADD     .L1     A6, 8, A17              ; 2nd strip: dst + 8
-|| [A0] ADD     .L2     B8, 2, B0               ; B0 = h + 2
-
-   [A0] ADD     .D2X    A4, 12, B16             ; 2nd strip: src + 12 (X2=A4)
-|| [A0] MVK     .S1     5, A2                   ; reset A2
-|| [A0] MVK     .S2     5, B2                   ; reset B2
-
-   [A0] ADD     .L2X    A6, 12, B17             ; 2nd strip: dst + 12 (X2=A6)
-|| [A0] ZERO    .L1     A0                      ; only 1 extra strip
-||[!A0] MVC     .S2     B4, CSR                 ; restore CSR (in RET B3 delay slot)
-        NOP             3
 
 ; ============================================================================
 ; void c64avc_mc_luma(const uint8_t *src, uint32_t src_stride,

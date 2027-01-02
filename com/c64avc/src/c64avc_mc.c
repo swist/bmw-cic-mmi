@@ -856,6 +856,7 @@ C64_INLINE void mc_box_rows(uint8_t *dst, const uint8_t *src, uint32_t stride, u
 /* c64avc_tap.sa */
 C64_HOT extern void c64avc_mc_tap8(const uint8_t *src, int t, int ss, uint8_t *dst, int ds, const uint8_t *sel, int sels,
                                    int w, int h);
+C64_HOT extern void c64avc_mc_bil8(const uint8_t *src, uint32_t ss, uint8_t *dst, uint32_t ds, int w, int h, int dx, int dy);
 C64_HOT extern void c64avc_mc_j1(const uint8_t *src, int ss, int16_t *dst, int n, int w);
 C64_HOT extern void c64avc_mc_j2(const int16_t *p, uint8_t *dst, int ds, int w, int h);
 
@@ -887,8 +888,10 @@ C64_HOT C64_NOINLINE void c64avc_mc_subpel(const uint8_t *src, uint32_t src_stri
     c64avc_mc_tap8(down ? sv : sh, down ? s : 1, s, dst, d, sel, sels, w, h);
 }
 #define MC_SUBPEL c64avc_mc_subpel
+#define MC_BIL8 c64avc_mc_bil8
 #else
 #define MC_SUBPEL c64avc_mc_luma
+#define MC_BIL8 c64avc_mc_chroma_nv12
 #endif
 
 /* Predict one partition from the fetched box */
@@ -904,6 +907,7 @@ C64_HOT static C64_NOINLINE void mc_box_part(c64avc_l2scr_t *scr, const mc_job_t
     uint32_t wide = pw >> 4, ts = wide ? 24u : 16u;
     uint32_t at = mb_x * 16u + px;
     const uint8_t *ys = job->ref_y_buf + ((int32_t)py + (mvy >> 2)) * st + (int32_t)px + (mvx >> 2);
+    const uint8_t *uvs = job->ref_uv_buf + ((int32_t)(py >> 1) + (mvy >> 3)) * cst + (int32_t)px + (mvx >> 3) * 2;
 
     if (dx | dy) {
         MC_SUBPEL(ys, (uint32_t)st, &scr->row_y[py][at], C64AVC_MAX_WIDTH, (int)pw, (int)ph, dx, dy, scr->mc_tmp);
@@ -911,10 +915,12 @@ C64_HOT static C64_NOINLINE void mc_box_part(c64avc_l2scr_t *scr, const mc_job_t
         mc_box_rows(tmp, ys, (uint32_t)st, wide, ph);
         c64avc_mc_luma(tmp, ts, &scr->row_y[py][at], C64AVC_MAX_WIDTH, (int)pw, (int)ph, 0, 0, scr->mc_tmp);
     }
-    mc_box_rows(tmp, job->ref_uv_buf + ((int32_t)(py >> 1) + (mvy >> 3)) * cst + (int32_t)px + (mvx >> 3) * 2,
-                (uint32_t)cst, wide, (ph >> 1) + (cdy ? 1u : 0u));
-    c64avc_mc_chroma_nv12(tmp, ts, &scr->row_uv[py >> 1][at], C64AVC_MAX_WIDTH, (int)(pw >> 1), (int)(ph >> 1),
-                          cdx, cdy);
+    if (cdx | cdy) {
+        MC_BIL8(uvs, (uint32_t)cst, &scr->row_uv[py >> 1][at], C64AVC_MAX_WIDTH, (int)(pw >> 1), (int)(ph >> 1), cdx, cdy);
+    } else {
+        mc_box_rows(tmp, uvs, (uint32_t)cst, wide, ph >> 1);
+        c64avc_mc_chroma_nv12(tmp, ts, &scr->row_uv[py >> 1][at], C64AVC_MAX_WIDTH, (int)(pw >> 1), (int)(ph >> 1), 0, 0);
+    }
 }
 
 C64_HOT static C64_NOINLINE void mc_split_run(c64avc_dec_t *dec, const c64avc_mb_t *mb, uint32_t mb_x, const mc_job_t *job)
