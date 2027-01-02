@@ -71,7 +71,7 @@ SECTIONS
         c64avc_tables.obj(.const:.string:_c64avc_zigzag_8x8)
         c64avc_tables.obj(.const:.string:_c64avc_flat_scale_4x4)
         c64avc_tables.obj(.const:.string:_c64avc_flat_scale_8x8)
-        c64avc_itrans.obj(.const:.string:_qp_per_rem)
+        c64avc_itrans.obj(.const*)
     }
     .c64avc_hot : load > R2LOAD, run = L2RGN,
                   LOAD_START(_c64hot_load), RUN_START(_c64hot_run), SIZE(_c64hot_size)
@@ -105,7 +105,9 @@ SECTIONS
         c64avc_intra_c64x.obj(.c64avc_hot:_c64avc_reconstruct_intra_mb)
         c64avc_itrans.obj(.c64avc_hot:_c64avc_idct_dc_4x4)
         c64avc_mc_c64x.obj(.c64avc_hot:_c64avc_mc_chroma_nv12)
-        c64avc_itrans_c64x.obj(.c64avc_hot:_c64avc_itrans_add_inter_mb)
+        c64avc_itrans.obj(.c64avc_hot:_c64avc_itrans_add_inter_mb)
+        c64avc_idct4.obj(.c64avc_hot:_c64avc_idct4_luma)
+        c64avc_idct4.obj(.c64avc_hot:_c64avc_idct4_chroma)
         c64avc_mc.obj(.c64avc_hot:_mc_split_submit)
         c64avc_mc.obj(.c64avc_hot:_mc_split_run)
         c64avc_mc.obj(.c64avc_hot:_mc_box_part)
@@ -119,7 +121,6 @@ SECTIONS
         c64avc_mc.obj(.c64avc_hot:_recon_mb_batch)      /* its body in a -DC64AVC_PROF build */
         c64avc_cabac.obj(.c64avc_hot:_c64avc_parse_mb_rest)
         c64avc_cabac_p.obj(.c64avc_hot:_c64avc_parse_p_c64x)
-        c64avc_itrans_c64x.obj(.c64avc_hot:_c64avc_iq_idct_4x4_chroma_add)
         c64avc_cabac.obj(.c64avc_hot:_c64avc_parse_pskip_mv)
         c64avc_intra_c64x.obj(.c64avc_hot:_c64avc_intra_pred_16x16)
         c64avc_itrans_c64x.obj(.c64avc_hot:_c64avc_iq_idct_4x4_add)

@@ -66,8 +66,10 @@ done
 pids=(); fail=0
 for s in "${SRCS[@]}"; do
     base=$(basename "$s"); stem="${base%.*}"
-    # linear assembly (*.sa): -mh, speculative loads, which its loops are scheduled with
-    sf=(); [ "${s##*.}" = sa ] && sf=(-mh)
+    # linear assembly (*.sa): -mh, speculative loads, and -ms0, short prologs and epilogs
+    sf=(); [ "${s##*.}" = sa ] && sf=(-mh -ms0)
+    # c64avc_itrans.c: loops may read 64 bytes past an array, for smaller code
+    [ "$base" = c64avc_itrans.c ] && sf=(-mh64)
     ( "$T/bin/cl6x" "${CF[@]}" "${sf[@]}" -c "$s" > "$O/obj/${stem}.log" 2>&1 ) &
     pids+=($!)
     # at most 16 at a time

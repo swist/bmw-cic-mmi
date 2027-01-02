@@ -1,0 +1,316 @@
+; c64avc_idct4.sa: the coded luma 4x4 blocks of one inter macroblock, scaled (flat list), transformed (H.264 8.5.12)
+; and added to the prediction, one block per loop pass. Linear assembly: cl6x schedules it; the register sides are
+; chosen here. Side A has coefficient rows 0 and 1, then columns 0 and 1; side B rows 2 and 3, then columns 2 and 3.
+;
+; void c64avc_idct4_luma(const int16_t *coeff, uint8_t *dst, uint32_t f0, uint32_t f1, uint32_t m, int n)
+;   coeff  mb->coeff_y (on a 4-byte boundary); dst: the MB in row_y (stride 1280)
+;   f0/f1  scaling factors of rows 0, 2 / 1, 3 (two halfwords, dequant << qp / 6)
+;   m      the coded blocks' bits, block 0 in bit 31; n: how many (1..16)
+        .sect   ".c64avc_hot:_c64avc_idct4_luma"
+        .global _c64avc_idct4_luma
+_c64avc_idct4_luma: .cproc  coeff, dst, pf0, pf1, pm, pn
+        .no_mdep
+        .rega   ca, pa, da, m, b, t, u, fa0, fa1, oa, ja, rnda, msb, k64a
+        .regb   cb, pb, fb0, fb1, ob, jb, rndb, n, blk, stp, v, ofs, k64b
+        .rega   ac0, ac1, ac2, ac3, ah0:al0, ah1:al1, ah2:al2, ah3:al3
+        .regb   bc0, bc1, bc2, bc3, bh0:bl0, bh1:bl1, bh2:bl2, bh3:bl3
+        .rega   ax0, ax1, ax2, ax3, ae0, ae1, ae2, ae3, as1, as3, ar0, ar1, ar2, ar3
+        .regb   bx0, bx1, bx2, bx3, be0, be1, be2, be3, bs1, bs3, br0, br1, br2, br3
+        .rega   aa0, aa1, ba0, ba1
+        .regb   aa2, aa3, ba2, ba3
+        .rega   ac, ag0, ag1, ag2, ag3, at1, at3, ay0, ay1, ay2, ay3
+        .regb   bc, bg0, bg1, bg2, bg3, bt1, bt3, by0, by1, by2, by3
+        .rega   ap0, ap2, ph0:pl0, ph2:pl2, au0, au1, au2, au3, av0, av1, av2, av3, aw0, aw2
+        .regb   bp1, bp3, ph1:pl1, ph3:pl3, bu0, bu1, bu2, bu3, bv0, bv1, bv2, bv3, bw1, bw3
+
+        MV      coeff, ca
+        ADD     coeff, 16, cb
+        MV      dst, da
+        MV      pf0, fa0
+        MV      pf0, fb0
+        MV      pf1, fa1
+        MV      pf1, fb1
+        MV      pm, m
+        MV      pn, n
+        MVKL    0x00200020, rnda
+        MVKH    0x00200020, rnda
+        MV      rnda, rndb
+        MVKL    0x40404040, k64a
+        MVKH    0x40404040, k64a
+        MV      k64a, k64b
+        MVK     640, ja                 ; two rows, in words
+        MVK     640, jb
+        MVK     5104, stp               ; four rows - 16
+        MVK     1, msb
+        SHL     msb, 31, msb
+
+LOOP:   .trip   1, 16
+        LMBD    1, m, b                 ; block
+        SHRU    msb, b, t
+        ANDN    m, t, m
+        ROTL    b, 5, u                 ; (.M: the .S units are full)
+        ADD     ca, u, pa
+        ADD     cb, u, pb
+        MV      b, blk
+        ROTL    blk, 30, v              ; row, in the low halfword
+        MPY     v, stp, ofs
+        ADDAW   ofs, blk, ofs
+        ADD     da, ofs, oa
+        ADDK    1280, ofs
+        ADD     ofs, da, ob
+        .mptr   oa, px+0, 0             ; rows are 1280 bytes apart: the same L1D bank
+        .mptr   ob, px+0, 0
+
+        LDW     *pa[0], ac0
+        LDW     *pa[1], ac1
+        LDW     *pa[2], ac2
+        LDW     *pa[3], ac3
+        LDW     *pb[0], bc0
+        LDW     *pb[1], bc1
+        LDW     *pb[2], bc2
+        LDW     *pb[3], bc3
+        MPY2    ac0, fa0, ah0:al0
+        MPY2    ac1, fa0, ah1:al1
+        MPY2    ac2, fa1, ah2:al2
+        MPY2    ac3, fa1, ah3:al3
+        PACK2   al2, al0, ax0     ; coefficient 0 of both rows, and so on
+        PACK2   ah2, ah0, ax1
+        PACK2   al3, al1, ax2
+        PACK2   ah3, ah1, ax3
+        SHR2    ax1, 1, as1
+        SHR2    ax3, 1, as3
+        ADD2    ax0, ax2, ae0
+        SUB2    ax0, ax2, ae1
+        SUB2    as1, ax3, ae2
+        ADD2    ax1, as3, ae3
+        ADD2    ae0, ae3, ar0
+        ADD2    ae1, ae2, ar1
+        SUB2    ae1, ae2, ar2
+        SUB2    ae0, ae3, ar3
+        MPY2    bc0, fb0, bh0:bl0
+        MPY2    bc1, fb0, bh1:bl1
+        MPY2    bc2, fb1, bh2:bl2
+        MPY2    bc3, fb1, bh3:bl3
+        PACK2   bl2, bl0, bx0     ; coefficient 0 of both rows, and so on
+        PACK2   bh2, bh0, bx1
+        PACK2   bl3, bl1, bx2
+        PACK2   bh3, bh1, bx3
+        SHR2    bx1, 1, bs1
+        SHR2    bx3, 1, bs3
+        ADD2    bx0, bx2, be0
+        SUB2    bx0, bx2, be1
+        SUB2    bs1, bx3, be2
+        ADD2    bx1, bs3, be3
+        ADD2    be0, be3, br0
+        ADD2    be1, be2, br1
+        SUB2    be1, be2, br2
+        SUB2    be0, be3, br3
+        PACK2   ar1, ar0, aa0           ; columns 0 and 1 of rows 0..3
+        PACKH2  ar1, ar0, aa1
+        PACK2   br1, br0, aa2
+        PACKH2  br1, br0, aa3
+        PACK2   ar3, ar2, ba0           ; columns 2 and 3
+        PACKH2  ar3, ar2, ba1
+        PACK2   br3, br2, ba2
+        PACKH2  br3, br2, ba3
+        ADD2    aa0, rnda, ac
+        ADD2    ac, aa2, ag0
+        SUB2    ac, aa2, ag1
+        SHR2    aa1, 1, at1
+        SHR2    aa3, 1, at3
+        SUB2    at1, aa3, ag2
+        ADD2    aa1, at3, ag3
+        ADD2    ag0, ag3, ay0
+        ADD2    ag1, ag2, ay1
+        SUB2    ag1, ag2, ay2
+        SUB2    ag0, ag3, ay3
+        ADD2    ba0, rndb, bc
+        ADD2    bc, ba2, bg0
+        SUB2    bc, ba2, bg1
+        SHR2    ba1, 1, bt1
+        SHR2    ba3, 1, bt3
+        SUB2    bt1, ba3, bg2
+        ADD2    ba1, bt3, bg3
+        ADD2    bg0, bg3, by0
+        ADD2    bg1, bg2, by1
+        SUB2    bg1, bg2, by2
+        SUB2    bg0, bg3, by3
+        LDW     *oa, ap0                ; pixels * 64, so that one saturating add and one shift do
+        LDW     *+oa[ja], ap2
+        LDW     *ob, bp1
+        LDW     *+ob[jb], bp3
+        MPYU4   ap0, k64a, ph0:pl0
+        MPYU4   ap2, k64a, ph2:pl2
+        MPYU4   bp1, k64b, ph1:pl1
+        MPYU4   bp3, k64b, ph3:pl3
+        SADD2   ay0, pl0, au0
+        SHR2    au0, 6, av0
+        SADD2   by0, ph0, bu0
+        SHR2    bu0, 6, bv0
+        SADD2   ay1, pl1, au1
+        SHR2    au1, 6, av1
+        SADD2   by1, ph1, bu1
+        SHR2    bu1, 6, bv1
+        SADD2   ay2, pl2, au2
+        SHR2    au2, 6, av2
+        SADD2   by2, ph2, bu2
+        SHR2    bu2, 6, bv2
+        SADD2   ay3, pl3, au3
+        SHR2    au3, 6, av3
+        SADD2   by3, ph3, bu3
+        SHR2    bu3, 6, bv3
+        SPACKU4 bv0, av0, aw0
+        SPACKU4 bv1, av1, bw1
+        SPACKU4 bv2, av2, aw2
+        SPACKU4 bv3, av3, bw3
+        STW     aw0, *oa
+        STW     bw1, *ob
+        STW     aw2, *+oa[ja]
+        STW     bw3, *+ob[jb]
+ [n]    SUB     n, 1, n
+ [n]    B       LOOP
+        .return
+        .endproc
+
+; void c64avc_idct4_chroma(const int16_t *coeff, int16_t *res, const int16_t *dc, const double *dq, uint32_t m, int n)
+;   The same transform for the chroma blocks with AC coefficients (Cb 0..3, Cr 4..7; block 0 in bit 31 of m, n blocks):
+;   coeff  mb->coeff_cb (coeff_cr follows), coefficient 0 is 0; dc: the eight scaled DC values
+;   dq     per plane, the two scaling factors (rows 0, 2 in the low word)
+;   res    the residual, 32 bytes a block: 4 rows of 4 halfwords (on an 8-byte boundary)
+        .sect   ".c64avc_hot:_c64avc_idct4_chroma"
+        .global _c64avc_idct4_chroma
+_c64avc_idct4_chroma: .cproc coeff, res, pdc, pdq, pm, pn
+        .no_mdep
+        .rega   ca, pa, dq, m, b, t, u, pl, fa1:fa0, oa, rnda, msb
+        .regb   cb, pb, fb0, fb1, ob, ra, rndb, n, blk, dcp, dv
+        .rega   ac0, ac1, ac2, ac3, ah0:al0, ah1:al1, ah2:al2, ah3:al3
+        .regb   bc0, bc1, bc2, bc3, bh0:bl0, bh1:bl1, bh2:bl2, bh3:bl3
+        .rega   dva, axx, ax0, ax1, ax2, ax3, ae0, ae1, ae2, ae3, as1, as3, ar0, ar1, ar2, ar3
+        .regb   bx0, bx1, bx2, bx3, be0, be1, be2, be3, bs1, bs3, br0, br1, br2, br3
+        .rega   aa0, aa1, ba0, ba1
+        .regb   aa2, aa3, ba2, ba3
+        .rega   ac, ag0, ag1, ag2, ag3, at1, at3, ay0, ay1, ay2, ay3
+        .regb   bc, bg0, bg1, bg2, bg3, bt1, bt3, by0, by1, by2, by3
+        .rega   q0h:q0l, q2h:q2l
+        .regb   q1h:q1l, q3h:q3l
+
+        MV      coeff, ca
+        ADD     coeff, 16, cb
+        MV      res, ra
+        MV      pdc, dcp
+        MV      pdq, dq
+        MV      pm, m
+        MV      pn, n
+        MVKL    0x00200020, rnda
+        MVKH    0x00200020, rnda
+        MV      rnda, rndb
+        MVK     1, msb
+        SHL     msb, 31, msb
+
+CLOOP:  .trip   1, 8
+        LMBD    1, m, b
+        SHRU    msb, b, t
+        ANDN    m, t, m
+        ROTL    b, 5, u
+        ADD     ca, u, pa
+        ADD     cb, u, pb
+        ADD     ra, u, ob
+        MV      ob, oa
+        SHRU    b, 2, pl
+        LDDW    *dq[pl], fa1:fa0
+        MV      fa0, fb0
+        MV      fa1, fb1
+        MV      b, blk
+        LDHU    *dcp[blk], dv
+        MV      dv, dva
+        LDW     *pa[0], ac0
+        LDW     *pa[1], ac1
+        LDW     *pa[2], ac2
+        LDW     *pa[3], ac3
+        LDW     *pb[0], bc0
+        LDW     *pb[1], bc1
+        LDW     *pb[2], bc2
+        LDW     *pb[3], bc3
+        MPY2    ac0, fa0, ah0:al0
+        MPY2    ac1, fa0, ah1:al1
+        MPY2    ac2, fa1, ah2:al2
+        MPY2    ac3, fa1, ah3:al3
+        PACK2   al2, al0, axx
+        PACK2   ah2, ah0, ax1
+        PACK2   al3, al1, ax2
+        PACK2   ah3, ah1, ax3
+        ADD     axx, dva, ax0           ; the DC (low halfword, 0 there so far)
+        SHR2    ax1, 1, as1
+        SHR2    ax3, 1, as3
+        ADD2    ax0, ax2, ae0
+        SUB2    ax0, ax2, ae1
+        SUB2    as1, ax3, ae2
+        ADD2    ax1, as3, ae3
+        ADD2    ae0, ae3, ar0
+        ADD2    ae1, ae2, ar1
+        SUB2    ae1, ae2, ar2
+        SUB2    ae0, ae3, ar3
+        MPY2    bc0, fb0, bh0:bl0
+        MPY2    bc1, fb0, bh1:bl1
+        MPY2    bc2, fb1, bh2:bl2
+        MPY2    bc3, fb1, bh3:bl3
+        PACK2   bl2, bl0, bx0
+        PACK2   bh2, bh0, bx1
+        PACK2   bl3, bl1, bx2
+        PACK2   bh3, bh1, bx3
+        SHR2    bx1, 1, bs1
+        SHR2    bx3, 1, bs3
+        ADD2    bx0, bx2, be0
+        SUB2    bx0, bx2, be1
+        SUB2    bs1, bx3, be2
+        ADD2    bx1, bs3, be3
+        ADD2    be0, be3, br0
+        ADD2    be1, be2, br1
+        SUB2    be1, be2, br2
+        SUB2    be0, be3, br3
+        PACK2   ar1, ar0, aa0           ; columns 0 and 1 of rows 0..3
+        PACKH2  ar1, ar0, aa1
+        PACK2   br1, br0, aa2
+        PACKH2  br1, br0, aa3
+        PACK2   ar3, ar2, ba0           ; columns 2 and 3
+        PACKH2  ar3, ar2, ba1
+        PACK2   br3, br2, ba2
+        PACKH2  br3, br2, ba3
+        ADD2    aa0, rnda, ac
+        ADD2    ac, aa2, ag0
+        SUB2    ac, aa2, ag1
+        SHR2    aa1, 1, at1
+        SHR2    aa3, 1, at3
+        SUB2    at1, aa3, ag2
+        ADD2    aa1, at3, ag3
+        ADD2    ag0, ag3, ay0
+        ADD2    ag1, ag2, ay1
+        SUB2    ag1, ag2, ay2
+        SUB2    ag0, ag3, ay3
+        ADD2    ba0, rndb, bc
+        ADD2    bc, ba2, bg0
+        SUB2    bc, ba2, bg1
+        SHR2    ba1, 1, bt1
+        SHR2    ba3, 1, bt3
+        SUB2    bt1, ba3, bg2
+        ADD2    ba1, bt3, bg3
+        ADD2    bg0, bg3, by0
+        ADD2    bg1, bg2, by1
+        SUB2    bg1, bg2, by2
+        SUB2    bg0, bg3, by3
+        SHR2    ay0, 6, q0l
+        SHR2    by0, 6, q0h
+        SHR2    ay1, 6, q1l
+        SHR2    by1, 6, q1h
+        SHR2    ay2, 6, q2l
+        SHR2    by2, 6, q2h
+        SHR2    ay3, 6, q3l
+        SHR2    by3, 6, q3h
+        STDW    q0h:q0l, *oa[0]
+        STDW    q1h:q1l, *ob[1]
+        STDW    q2h:q2l, *oa[2]
+        STDW    q3h:q3l, *ob[3]
+ [n]    SUB     n, 1, n
+ [n]    B       CLOOP
+        .return
+        .endproc

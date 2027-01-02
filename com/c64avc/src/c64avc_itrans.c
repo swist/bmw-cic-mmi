@@ -217,7 +217,8 @@ typedef char itrans_mb_off_check[(
     offsetof(c64avc_mb_t, dc_cr) == 212u &&
     offsetof(c64avc_mb_t, coeff_y) == 220u &&
     offsetof(c64avc_mb_t, coeff_cb) == 732u &&
-    offsetof(c64avc_mb_t, coeff_cr) == 860u
+    offsetof(c64avc_mb_t, coeff_cb) == offsetof(c64avc_mb_t, coeff_y) + 512u &&
+                         offsetof(c64avc_mb_t, coeff_cr) == 860u
 ) ? 1 : -1];
 #endif
 
@@ -872,6 +873,9 @@ C64_HOT void c64avc_iq_idct_8x8_add(uint8_t *dst, uint32_t stride,
  * On C64x, the flat-scaling fast path is in c64x/c64avc_itrans_c64x.asm; this cold SDRAM
  * fallback handles rare custom (non-flat) scaling matrices. */
 #ifdef _TMS320C6X
+/* (an intra MB comes here for its chroma only, with its own scaling lists) */
+static const int16_t zero_coeff[16] = { 0 };
+#pragma FUNC_CANNOT_INLINE(c64avc_itrans_add_inter_mb_nonflat)
 void c64avc_itrans_add_inter_mb_nonflat(c64avc_dec_t *dec, c64avc_mb_t *mb, uint32_t mb_x)
 #else
 C64_HOT void c64avc_itrans_add_inter_mb(c64avc_dec_t *dec, c64avc_mb_t *mb, uint32_t mb_x)
@@ -882,7 +886,7 @@ C64_HOT void c64avc_itrans_add_inter_mb(c64avc_dec_t *dec, c64avc_mb_t *mb, uint
     int b;
 
     /* ---- Luma residual ---- */
-    if (mb->cbp_luma != 0u) {
+    if (mb->cbp_luma != 0u && mb->mb_type >= MB_P_SKIP) {
         if (mb->transform_8x8) {
             int blk8;
             for (blk8 = 0; blk8 < 4; blk8++) {
@@ -933,7 +937,7 @@ C64_HOT void c64avc_itrans_add_inter_mb(c64avc_dec_t *dec, c64avc_mb_t *mb, uint
             uint8_t cbf_ac = (plane == 0) ? mb->cbf_cb : mb->cbf_cr;
             int16_t *dc_p = (plane == 0) ? mb->dc_cb : mb->dc_cr;
             int qp_c = (plane == 0) ? (int)mb->qp_cb : (int)mb->qp_cr;
-            const uint8_t *sc_c = dec->scale4x4[4 + plane];
+            const uint8_t *sc_c = dec->scale4x4[(mb->mb_type >= MB_P_SKIP ? 4 : 1) + plane];
             int16_t (*coeff_c)[16] = (plane == 0) ? mb->coeff_cb : mb->coeff_cr;
 
             if (!has_dc && (mb->cbp_chroma < 2u || cbf_ac == 0u)) {
@@ -948,12 +952,153 @@ C64_HOT void c64avc_itrans_add_inter_mb(c64avc_dec_t *dec, c64avc_mb_t *mb, uint
                 if (has_ac || dc_val != 0) {
                     uint32_t bx = (uint32_t)(b & 1) * 4u;
                     uint32_t by = (uint32_t)(b >> 1) * 4u;
+#ifdef _TMS320C6X
+                    c64avc_itrans_nonflat_4x4_chroma_add(mb_uv_dst + by * C64AVC_MAX_WIDTH + bx * 2u,
+                                                         C64AVC_MAX_WIDTH, plane,
+                                                         has_ac ? coeff_c[b] : zero_coeff,
+                                                         qp_c, sc_c, dc_val);
+#else
                     c64avc_iq_idct_4x4_chroma_add(mb_uv_dst + by * C64AVC_MAX_WIDTH + bx * 2u,
                                                   C64AVC_MAX_WIDTH, plane,
                                                   has_ac ? coeff_c[b] : NULL,
                                                   qp_c, sc_c, dc_val);
+#endif
                 }
             }
         }
     }
 }
+
+#ifdef _TMS320C6X
+/* ---------------- Inter residual of one MB, flat scaling ----------------
+ * Each loop below takes one coded 4x4 block per pass and is software pipelined across the blocks. Scaling and
+ * the row transform's transpose share their packs: _mpy2 leaves two 32-bit products per coefficient pair, and
+ * one _pack2 of the same product of two rows gives one column of both. */
+
+/* Scaling factors of a flat list at qp % 6 (c64avc_dequant_4x4), two halfwords each: rows 0 and 2 in the low word,
+ * rows 1 and 3 in the high one. Shifted by qp / 6 they stay within their halfwords. */
+#pragma DATA_ALIGN(flat_dq4, 8)
+static const uint32_t flat_dq4[6][2] = {
+    { 0x000D000Au, 0x0010000Du }, { 0x000E000Bu, 0x0012000Eu }, { 0x0010000Du, 0x00140010u },
+    { 0x0012000Eu, 0x00170012u }, { 0x00140010u, 0x00190014u }, { 0x00170012u, 0x001D0017u }
+};
+C64_INLINE double flat_dq(uint32_t qp)
+{
+    uint32_t qpr = qp_per_rem[qp];
+    double f = _amemd8_const(flat_dq4[qpr & 7u]);
+    return _itod(_hi(f) << (qpr >> 3), _lo(f) << (qpr >> 3));
+}
+
+/* Scaled DC values of one chroma plane (8.5.11.2 with a flat list: (f * 16 * dq << qp / 6) >> 5) from its coefficients
+ * d10 and d32 (two halfwords each); f0: flat_dq's low word. Two values per word, v0 v1 in the low one */
+C64_INLINE double chroma_dc(int d10, int d32, uint32_t f0)
+{
+    int s = _add2(d10, d32), d = _sub2(d10, d32);
+    int l = _pack2(d, s), h = _packh2(d, s);
+    int ff = _pack2((int)f0, (int)f0);
+    double p = _mpy2(_add2(l, h), ff), q = _mpy2(_sub2(l, h), ff);
+    return _itod((uint32_t)_pack2((int)_hi(q) >> 1, (int)_hi(p) >> 1),
+                 (uint32_t)_pack2((int)_lo(q) >> 1, (int)_lo(p) >> 1));
+}
+
+/* c64x/c64avc_idct4.sa */
+void c64avc_idct4_luma(const int16_t *coeff, uint8_t *dst, uint32_t f0, uint32_t f1, uint32_t m, int n);
+void c64avc_idct4_chroma(const int16_t *coeff, int16_t *res, const int16_t *dc, const double *dq, uint32_t m, int n);
+
+/* a 4x4 block's residual: v in all its halfwords */
+#define RES_FILL(o, v) do {                                                 \
+        double d_ = _itod((uint32_t)(v), (uint32_t)(v));                    \
+        _amemd8(o) = d_; _amemd8((o) + 4) = d_;                             \
+        _amemd8((o) + 8) = d_; _amemd8((o) + 12) = d_;                      \
+    } while (0)
+#define RES_FILL4(o, v) do {                                                \
+        int lo_ = _shr2(_sadd2((int)_lo(v), 0x00200020), 6);                \
+        int hi_ = _shr2(_sadd2((int)_hi(v), 0x00200020), 6);                \
+        RES_FILL(o, _pack2(lo_, lo_)); RES_FILL((o) + 16, _packh2(lo_, lo_)); \
+        RES_FILL((o) + 32, _pack2(hi_, hi_)); RES_FILL((o) + 48, _packh2(hi_, hi_)); \
+    } while (0)
+
+/* one NV12 row of a pair of 4x4 chroma blocks */
+#define CHROMA_ROW(y) do {                                                  \
+        double u_ = _amemd8_const(u + 4 * (y)), v_ = _amemd8_const(u + 64 + 4 * (y)); \
+        double p_ = _amemd8_const(s + (y) * C64AVC_MAX_WIDTH);              \
+        _amemd8(o + (y) * C64AVC_MAX_WIDTH) = _itod(                        \
+            _spacku4(_add2((int)_unpkhu4(_hi(p_)), _packh2((int)_hi(v_), (int)_hi(u_))),  \
+                     _add2((int)_unpklu4(_hi(p_)), _pack2((int)_hi(v_), (int)_hi(u_)))),  \
+            _spacku4(_add2((int)_unpkhu4(_lo(p_)), _packh2((int)_lo(v_), (int)_lo(u_))),  \
+                     _add2((int)_unpklu4(_lo(p_)), _pack2((int)_lo(v_), (int)_lo(u_))))); \
+    } while (0)
+
+C64_INLINE void chroma_add(const int16_t *C64_RESTRICT u, const uint8_t *C64_RESTRICT s, uint8_t *C64_RESTRICT o)
+{
+    int k;
+#pragma MUST_ITERATE(4, 4, 4)
+    for (k = 0; k < 4; k++) {
+        int step = (k & 1) ? 4 * (int)C64AVC_MAX_WIDTH - 8 : 8;
+        CHROMA_ROW(0); CHROMA_ROW(1); CHROMA_ROW(2); CHROMA_ROW(3);
+        u += 16;
+        s += step;
+        o += step;
+    }
+}
+
+/* -ms0, and -mh64 for this file (scripts/dsp_build.sh): smaller pipelined loops, the L2 code section is full.
+ * With -mh64 a loop may read up to 64 bytes past its arrays. */
+#pragma FUNCTION_OPTIONS(c64avc_itrans_add_inter_mb, "-ms0")
+/* Adds the residual of an inter MB; of an intra MB only the chroma (c64avc_reconstruct_intra_mb, after the chroma
+ * prediction) */
+C64_HOT void c64avc_itrans_add_inter_mb(c64avc_dec_t *dec, c64avc_mb_t *mb, uint32_t mb_x)
+{
+    c64avc_l2scr_t *scr = dec->scr;
+    uint8_t *dst = &scr->row_y[0][mb_x * 16u];
+    uint32_t ac = 0u, dcs;
+    int k;
+
+    if (!dec->flat_scaling) {
+        c64avc_itrans_add_inter_mb_nonflat(dec, mb, mb_x);
+        return;
+    }
+    if (mb->cbp_luma != 0u && mb->mb_type >= MB_P_SKIP) {
+        if (mb->transform_8x8) {
+            for (k = 0; k < 4; k++) {
+                if ((mb->cbp_luma >> k) & 1) {
+                    c64avc_iq_idct_8x8_add(dst + (k & 1) * 8 + (k >> 1) * 8 * C64AVC_MAX_WIDTH, C64AVC_MAX_WIDTH,
+                                           (const int16_t *)mb->coeff_y + k * 64, mb->qp_y, dec->scale8x8[1]);
+                }
+            }
+        } else if (mb->cbf_y != 0u) {
+            uint32_t cbf = mb->cbf_y, n = _bitc4(cbf);
+            double f = flat_dq(mb->qp_y);
+            c64avc_idct4_luma(mb->coeff_y[0], dst, _lo(f), _hi(f), _bitr(cbf), (int)((n & 31u) + (n >> 8)));
+        }
+    }
+    if (mb->cbp_chroma == 0u) {
+        return;
+    }
+    dcs = mb->cbf_dc & 6u;
+    if (mb->cbp_chroma >= 2u) {
+        ac = mb->cbf_cb | ((uint32_t)mb->cbf_cr << 4);
+    }
+    if ((ac | dcs) != 0u) {
+        int16_t *C64_RESTRICT res = scr->mc_tmp;    /* 8 chroma blocks' residual, 4 rows of 4 halfwords each */
+        uint8_t *uv = &scr->row_uv[0][mb_x * 16u];
+        double f[2], vb, vr;
+        f[0] = flat_dq(mb->qp_cb);
+        f[1] = flat_dq(mb->qp_cr);
+        vb = chroma_dc((dcs & 2u) ? (int)_amem4(mb->dc_cb) : 0, (dcs & 2u) ? (int)_amem4(mb->dc_cb + 2) : 0, _lo(f[0]));
+        vr = chroma_dc((dcs & 4u) ? (int)_amem4(mb->dc_cr) : 0, (dcs & 4u) ? (int)_amem4(mb->dc_cr + 2) : 0, _lo(f[1]));
+        /* the DC alone everywhere; the blocks with AC coefficients are written again after it */
+        RES_FILL4(res, vb);
+        RES_FILL4(res + 64, vr);
+        if (ac != 0u) {
+            double v[2];
+            v[0] = vb;
+            v[1] = vr;
+            c64avc_idct4_chroma(mb->coeff_cb[0], res, (const int16_t *)v, f, _bitr(ac), (int)_bitc4(ac));
+        }
+        chroma_add(res, uv, uv);
+    }
+}
+typedef char itr_chk_mb[(offsetof(c64avc_mb_t, coeff_cr) == offsetof(c64avc_mb_t, coeff_cb) + 128u &&
+                         sizeof(((c64avc_l2scr_t *)0)->mc_tmp) >= 8u * 32u) ? 1 : -1];
+#endif

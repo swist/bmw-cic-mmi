@@ -19,8 +19,7 @@
         .global _c64avc_iq_idct_4x4_add
         .global _c64avc_iq_idct_8x8_add
         .global _c64avc_idct_dc_4x4
-        .global _c64avc_idct_dc_2x2
-        .global _c64avc_iq_idct_4x4_chroma_add
+        .global _c64avc_itrans_add_inter_mb
 
 ; -----------------------------------------------------------------------------
 ; Bit-exact 4-lane AVG3(a,b,c) = (a + 2*b + c + 2) >> 2 on packed uint8x4:
@@ -1962,93 +1961,19 @@ _rec_ch_pred_ret:
           LDBU    .D2T2  *+B11(15), B0         ; mb->cbp_chroma (lands +5)
           NOP     4
    [!B0]  BNOP    .S1    _rec_epilogue, 5      ; cbp_chroma == 0 -> DONE!
-          ; Pack cbp_chroma into B13[23:16] and p (0,1) in B13[0]! (Zero stack reloads in b loop!)
-          SHL     .S2    B0, 16, B13           ; B13 = (cbp_chroma << 16) | (p = 0)
-
-_rec_ch_p_lp:
-          ; p = B13 & 1; cbp_chroma = B13 >> 16
-          AND     .L2    B13, 1, B7            ; B7 = p (0 or 1)
-||        MVK     .S2    170, B4               ; offsetof(mb, cbf_dc)
-||        MVK     .S1    15596, A3             ; offsetof(dec, scale4x4[1])
-          ADD     .L2    B11, B4, B4
-||        ADD     .L1    A14, A3, A3
-||        SHL     .S2    B7, 2, B6             ; p * 4
-          LDBU    .D2T2  *B4, B5               ; mb->cbf_dc (lands +5)
-||        ADD     .L1X   A3, B6, A3            ; &dec->scale4x4[1 + p]
-||        MVK     .S2    168, B8               ; offsetof(mb, cbf_cb)
-          LDW     .D1T1  *A3, A13              ; A13 = sl (lands +5)
-||        ADD     .L2    B11, B8, B8
-||        SHL     .S2    B7, 3, B9             ; p * 8 -> wait two .L2? .S2 is free!
-          ADD     .L2    B8, B7, B8            ; &mb->cbf_cb + p
-||        ADD     .S2    B11, B7, B6           ; mb + p
-          LDBU    .D2T1  *B8, A12              ; A12 = cbf_p (lands +5)
-||        MVK     .S2    204, B4               ; offsetof(mb, dc_cb)
-          LDBU    .D2T2  *+B6(17), B10         ; B10 = qp_c (lands +6)
-||        ADD     .L2    B11, B4, B4
-          ADD     .L2    B4, B9, B9            ; dc_p = mb + 204 + p*8 (B5 landed!)
-||        MVK     .S2    2, B6
-          SHL     .S2    B6, B7, B6            ; 2 << p
-||        MV      .L1X   B9, A15               ; A15 = dc_p
-          AND     .L2    B5, B6, B0            ; has_dc != 0?
-||        ZERO    .S2    B12                   ; b = 0
-          ; Pack has_dc into bit 8 of A12 (A12 = cbf_p | (has_dc ? 256 : 0))!
-   [ B0]  SET     .S1    A12, 8, 8, A12
-   [!B0]  BNOP    .S1    _rec_ch_b_lp, 5
-          CALL    .S1    _c64avc_idct_dc_2x2
-          ADDKPC  .S2    _rec_ch_b_lp, B3, 3
-          MV      .L1    A15, A4               ; dc_p
-||        MV      .L2    B10, B4               ; qp_c
-||        MV      .S1    A13, A6               ; sl
-
-_rec_ch_b_lp:
-          ; ZERO stack loads! A12 = cbf_p | (has_dc<<8), B13 = (cbp_chroma<<16) | p
-          EXTU    .S1    A12, 23, 31, A0       ; A0 = has_dc (bit 8)
-||        ADD     .L2    B12, B12, B5          ; b * 2
-||        SHRU    .S2    B13, 16, B4           ; cbp_chroma
-          ADD     .L1X   A15, B5, A3           ; &dc_p[b]
-||        CMPLT   .L2    B4, 2, B1             ; cbp_chroma < 2?
-||        MV      .S2X   A12, B6               ; cbf_p
-   [ A0]  LDH     .D1T1  *A3, A10              ; dc_val (lands +5)
-|| [!A0]  ZERO    .L1    A10
-||        SHRU    .S2    B6, B12, B6           ; cbf_p >> b
-          AND     .L2    B6, 1, B0             ; (cbf_p >> b) & 1
-||        AND     .S2    B12, 1, B4            ; b & 1
-||        MVK     .S1    32, A5
-   [ B1]  ZERO    .L2    B0                    ; B0 = has_ac
-||        SHL     .S2    B4, 3, B4             ; (b & 1) * 8
-          SHRU    .S2    B12, 1, B5            ; b >> 1
-||        AND     .L2    B13, 1, B7            ; p
-||        MVK     .S1    5120, A6
-||        ADD     .L1X   A11, B4, A4           ; mb_uv_dst + (b&1)*8 (B4 already ready!)
-          SHL     .S2    B7, 7, B8             ; p * 128
-||        MV      .S1X   B5, A2                ; by > 0?
-          ; A10 (dc_val) landed!
-          ADD     .L1    A10, A5, A3           ; dc_val + 32
-|| [ A2]  ADD     .S1    A4, A6, A4            ; dst = mb_uv_dst + by*1280 + bx*2
-||        SHL     .S2    B12, 5, B9            ; b * 32
-          SHR     .S1    A3, 6, A1             ; ((int32_t)dc_val + 32) >> 6
-||        MVK     .S2    732, B6               ; offsetof(mb, coeff_cb)
-          OR      .L1X   A1, B0, A1            ; has_ac || dc_nz?
-||        ADD     .L2    B11, B6, B6
-          ADD     .L2    B6, B8, B6            ; coeff_cb + p*128
-||        ADD     .S2    B12, 1, B12           ; b++
-   [!A1]  B       .S1    _rec_ch_b_chk         ; skip IDCT if empty!
-||        ADD     .L2    B6, B9, B6            ; ac_p
-   [ A1]  CALL    .S1    _c64avc_iq_idct_4x4_chroma_add ; non-empty!
-|| [!B0]  ZERO    .L2    B6                    ; if !has_ac: NULL
-          ADDKPC  .S2    _rec_ch_b_chk, B3, 1  ; slots 1..2 (2 cyc)
-   [ A1]  MVK     .S2    1280, B4              ; slot 3: stride
-|| [ A1]  MV      .L1X   B7, A6                ; plane = p
-|| [ A1]  MV      .L2X   A13, B8               ; sl
-   [ A1]  MV      .L1X   B10, A8               ; slot 4: qp_c (slot 5 of B -> !A1 jumps to _rec_ch_b_chk!)
-          NOP                                  ; slot 5 of CALL (only reached if A1!)
-_rec_ch_b_chk:
-          CMPLTU  .L2    B12, 4, B0
-   [ B0]  B       .S1    _rec_ch_b_lp
-          NOP     5
-          ADD     .L2    B13, 1, B13           ; p++ (bit 0 becomes 1, then 2!)
-          AND     .L2    B13, 2, B0            ; p == 2?
-   [!B0]  BNOP    .S1    _rec_ch_p_lp, 5
+          ; residual: c64avc_itrans_add_inter_mb(dec, mb, mb_x) adds only the chroma of an intra macroblock
+          MVK     .S1    15552, A3             ; offsetof(dec, scr)
+          ADD     .L1    A14, A3, A3
+          LDW     .D1T1  *A3, A5               ; scr (lands +5)
+||        MVK     .S1    20480, A6             ; offsetof(scr, row_uv)
+          SUB     .L1    A11, A6, A6           ; mb_uv_dst - offset
+          NOP     3
+          CALL    .S1    _c64avc_itrans_add_inter_mb
+||        SUB     .L1    A6, A5, A6            ; mb_x * 16
+          SHRU    .S1    A6, 4, A6             ; mb_x
+||        MV      .L1    A14, A4               ; dec
+||        MV      .L2    B11, B4               ; mb
+          ADDKPC  .S2    _rec_epilogue, B3, 3
 
 _rec_epilogue:
           LDW     .D2T2  *+B15[10], B3         ; SP+40 = B3
