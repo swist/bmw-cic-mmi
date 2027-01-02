@@ -1,0 +1,338 @@
+; c64avc_tap.sa: the 6-tap luma filter of inter prediction (H.264 8.4.2.2.1), eight pixels a pass. Linear assembly:
+; cl6x schedules it; the register sides are chosen here: pixels 0-3 on side A, 4-7 on side B.
+; c64avc_mc_subpel() in c64avc_mc.c puts the sixteen sub-pixel positions together from these three.
+
+; void c64avc_mc_tap8(const uint8_t *src, int t, int ss, uint8_t *dst, int ds, const uint8_t *sel, int sels, int w, int h)
+;   clip((p[-2t] - 5 p[-t] + 20 p[0] + 20 p[t] - 5 p[2t] + p[3t] + 16) >> 5), averaged with sel when sel != 0.
+;   t: 1 = across, ss = down. dst 4-byte aligned, ds a multiple of 4; src and sel anywhere. w 4, 8 or 16, h 4, 8 or 16. ii 8.
+        .sect   ".c64avc_hot:_c64avc_mc_tap8"
+        .global _c64avc_mc_tap8
+_c64avc_mc_tap8: .cproc  src, t, ss, dst, ds, sel, sels, w, h
+        .no_mdep
+        .rega   pa, pcc, pe, k1a, k5a, k20a, rnda, oa, avg, ps, ssl
+        .regb   pb, pd, pf, k1b, k5b, k20b, rndb, ob, w8, sb, n, avgb
+        .rega   ah:al, ch:cl, eh:el, aah:aal, abh:abl, ach:acl, adh:adl, aeh:ael, afh:afl, sh:sl
+        .regb   bh:bl, dh:dl, fh:fl, bah:bal, bbh:bbl, bch:bcl, bdh:bdl, beh:bel, bfh:bfl
+        .rega   x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, xa, xb, xr, sa, dsa
+        .regb   y0, y1, y2, y3, y4, y5, y6, y7, y8, y9, ya, yb, yr, dsb
+        .rega   ba, bda, left
+        .regb   bb, bdb
+        .reg    w1, r, bs
+        MV      sel, avg
+        MV      sel, avgb
+        MV      sel, ps
+        MV      sels, ssl
+  [!avg] MV     src, ps
+        MV      ss, sa
+        MV      ss, sb
+        SHRU    ds, 2, dsa
+        SHRU    ds, 2, dsb
+        SUB     src, t, r
+        SUB     r, t, pa
+        MV      r, pb
+        ADD     r, t, r
+        MV      r, pcc
+        ADD     r, t, pd
+        ADD     pd, t, pe
+        ADD     pe, t, pf
+        MV      dst, oa
+        ADD     dst, 4, ob
+        AND     w, 4, w1
+        XOR     w1, 4, w8               ; 0: four wide
+        MVKL    0x01010101, k1a
+        MVKH    0x01010101, k1a
+        MV      k1a, k1b
+        MVKL    0x05050505, k5a
+        MVKH    0x05050505, k5a
+        MV      k5a, k5b
+        MVKL    0x14141414, k20a
+        MVKH    0x14141414, k20a
+        MV      k20a, k20b
+        MVKL    0x00100010, rnda
+        MVKH    0x00100010, rnda
+        MV      rnda, rndb
+        MPY     h, ss, r                ; from the end of one strip to the top of the next
+        SUB     8, r, ba
+        MV      ba, bb
+        MPY     h, sels, r
+        SUB     8, r, bs
+        MPY     h, ds, r
+        SUB     8, r, bda
+        MV      bda, bdb
+        MV      w, left
+STRIP:  .trip   1, 2
+        MV      h, n
+LOOP:   .trip   4, 16, 4
+        LDNDW   *pa++(sa), ah:al
+        LDNDW   *pb++(sb), bh:bl
+        LDNDW   *pcc++(sa), ch:cl
+        LDNDW   *pd++(sb), dh:dl
+        LDNDW   *pe++(sa), eh:el
+        LDNDW   *pf++(sb), fh:fl
+        LDNDW   *ps++(ssl), sh:sl
+        MPYU4   al, k1a, aah:aal
+        MPYU4   bl, k5a, abh:abl
+        MPYU4   cl, k20a, ach:acl
+        MPYU4   dl, k20a, adh:adl
+        MPYU4   el, k5a, aeh:ael
+        MPYU4   fl, k1a, afh:afl
+        MPYU4   ah, k1b, bah:bal
+        MPYU4   bh, k5b, bbh:bbl
+        MPYU4   ch, k20b, bch:bcl
+        MPYU4   dh, k20b, bdh:bdl
+        MPYU4   eh, k5b, beh:bel
+        MPYU4   fh, k1b, bfh:bfl
+        ADD2    aal, afl, x0
+        ADD2    acl, adl, x1
+        ADD2    abl, ael, x2
+        ADD2    x0, rnda, x3
+        ADD2    x3, x1, x4
+        SUB2    x4, x2, x5
+        ADD2    aah, afh, x6
+        ADD2    ach, adh, x7
+        ADD2    abh, aeh, x8
+        ADD2    x6, rnda, x9
+        ADD2    x9, x7, xa
+        SUB2    xa, x8, xb
+        SHR2    x5, 5, x5
+        SHR2    xb, 5, xb
+        SPACKU4 xb, x5, xr
+   [avg] AVGU4  xr, sl, xr
+        STW     xr, *oa++[dsa]
+        ADD2    bal, bfl, y0
+        ADD2    bcl, bdl, y1
+        ADD2    bbl, bel, y2
+        ADD2    y0, rndb, y3
+        ADD2    y3, y1, y4
+        SUB2    y4, y2, y5
+        ADD2    bah, bfh, y6
+        ADD2    bch, bdh, y7
+        ADD2    bbh, beh, y8
+        ADD2    y6, rndb, y9
+        ADD2    y9, y7, ya
+        SUB2    ya, y8, yb
+        SHR2    y5, 5, y5
+        SHR2    yb, 5, yb
+        SPACKU4 yb, y5, yr
+  [avgb] AVGU4  yr, sh, yr
+  [w8]  STW     yr, *ob++[dsb]
+        SUB     n, 1, n
+   [n]  B       LOOP
+        ADD     pa, ba, pa
+        ADD     pb, bb, pb
+        ADD     pcc, ba, pcc
+        ADD     pd, bb, pd
+        ADD     pe, ba, pe
+        ADD     pf, bb, pf
+        ADD     ps, bs, ps
+        ADD     oa, bda, oa
+        ADD     ob, bdb, ob
+        SUB     left, 8, left
+        CMPGT   left, 0, r
+   [r]  B       STRIP
+        .endproc
+
+; void c64avc_mc_j1(const uint8_t *src, int ss, int16_t *dst, int n, int w)
+;   n rows of eight unrounded sums of the filter across; dst: 16 bytes a row, 8-byte aligned;
+;   w 16: the right eight columns follow after the n rows of the left eight. ii 7.
+        .sect   ".c64avc_hot:_c64avc_mc_j1"
+        .global _c64avc_mc_j1
+_c64avc_mc_j1: .cproc  src, ss, dst, h, w
+        .no_mdep
+        .rega   pa, pcc, pe, k1a, k5a, k20a, oa
+        .regb   pb, pd, pf, k1b, k5b, k20b, ob, sb, n
+        .rega   ah:al, ch:cl, eh:el, aah:aal, abh:abl, ach:acl, adh:adl, aeh:ael, afh:afl
+        .regb   bh:bl, dh:dl, fh:fl, bah:bal, bbh:bbl, bch:bcl, bdh:bdl, beh:bel, bfh:bfl
+        .rega   x0, x1, x2, x4, x6, x7, x8, xa, sa, xb:x5
+        .regb   y0, y1, y2, y4, y6, y7, y8, ya, yb:y5
+        .rega   ba, left
+        .regb   bb
+        .reg    r
+        MV      ss, sa
+        MV      ss, sb
+        SUB     src, 1, r
+        SUB     r, 1, pa
+        MV      r, pb
+        ADD     r, 1, r
+        MV      r, pcc
+        ADD     r, 1, pd
+        ADD     pd, 1, pe
+        ADD     pe, 1, pf
+        MV      dst, oa
+        ADD     dst, 8, ob
+        MVKL    0x01010101, k1a
+        MVKH    0x01010101, k1a
+        MV      k1a, k1b
+        MVKL    0x05050505, k5a
+        MVKH    0x05050505, k5a
+        MV      k5a, k5b
+        MVKL    0x14141414, k20a
+        MVKH    0x14141414, k20a
+        MV      k20a, k20b
+        MPY     h, ss, r
+        SUB     8, r, ba
+        MV      ba, bb
+        MV      w, left
+STRIP:  .trip   1, 2
+        MV      h, n
+LOOP:   .trip   9, 21
+        LDNDW   *pa++(sa), ah:al
+        LDNDW   *pb++(sb), bh:bl
+        LDNDW   *pcc++(sa), ch:cl
+        LDNDW   *pd++(sb), dh:dl
+        LDNDW   *pe++(sa), eh:el
+        LDNDW   *pf++(sb), fh:fl
+        MPYU4   al, k1a, aah:aal
+        MPYU4   bl, k5a, abh:abl
+        MPYU4   cl, k20a, ach:acl
+        MPYU4   dl, k20a, adh:adl
+        MPYU4   el, k5a, aeh:ael
+        MPYU4   fl, k1a, afh:afl
+        MPYU4   ah, k1b, bah:bal
+        MPYU4   bh, k5b, bbh:bbl
+        MPYU4   ch, k20b, bch:bcl
+        MPYU4   dh, k20b, bdh:bdl
+        MPYU4   eh, k5b, beh:bel
+        MPYU4   fh, k1b, bfh:bfl
+        ADD2    aal, afl, x0
+        ADD2    acl, adl, x1
+        ADD2    abl, ael, x2
+        ADD2    x0, x1, x4
+        SUB2    x4, x2, x5
+        ADD2    aah, afh, x6
+        ADD2    ach, adh, x7
+        ADD2    abh, aeh, x8
+        ADD2    x6, x7, xa
+        SUB2    xa, x8, xb
+        STDW    xb:x5, *oa++[2]
+        ADD2    bal, bfl, y0
+        ADD2    bcl, bdl, y1
+        ADD2    bbl, bel, y2
+        ADD2    y0, y1, y4
+        SUB2    y4, y2, y5
+        ADD2    bah, bfh, y6
+        ADD2    bch, bdh, y7
+        ADD2    bbh, beh, y8
+        ADD2    y6, y7, ya
+        SUB2    ya, y8, yb
+        STDW    yb:y5, *ob++[2]
+        SUB     n, 1, n
+   [n]  B       LOOP
+        ADD     pa, ba, pa
+        ADD     pb, bb, pb
+        ADD     pcc, ba, pcc
+        ADD     pd, bb, pd
+        ADD     pe, ba, pe
+        ADD     pf, bb, pf
+        SUB     left, 8, left
+        CMPGT   left, 0, r
+   [r]  B       STRIP
+        .endproc
+
+; void c64avc_mc_j2(const int16_t *p, uint8_t *dst, int ds, int w, int h)
+;   the filter down over c64avc_mc_j1's rows (p = two rows above), (a - 5b + 20c + 512) >> 10, clipped, with
+;   a, b, c the outer, middle and inner pairs: ((((a - b) >> 2) - b + c) >> 2) + c + 32) >> 6 is the same number and
+;   stays in 16 bits (SADD2 only saturates where the result clips anyway). d = p with ds 16 works too (each
+;   row is stored after it was last read). ii 10.
+        .sect   ".c64avc_hot:_c64avc_mc_j2"
+        .global _c64avc_mc_j2
+_c64avc_mc_j2: .cproc  p, d, ds, w, h
+        .no_mdep
+        .rega   pa, pcc, pe, zx, oa, dsa
+        .regb   pb, pd, pf, zy, ob, w8, dsb, n
+        .rega   pa1:pa0, pc1:pc0, pe1:pe0, pb1:pb0, pd1:pd0, pf1:pf0
+        .regb   pa3:pa2, pc3:pc2, pe3:pe2, pb3:pb2, pd3:pd2, pf3:pf2
+        .rega   xa0, xb0, xc0, xs0, xt0, xu0, xv0, xw0, xy0, xr0
+        .rega   xa1, xb1, xc1, xs1, xt1, xu1, xv1, xw1, xy1, xo
+        .regb   ya0, yb0, yc0, ys0, yt0, yu0, yv0, yw0, yy0
+        .regb   ya1, yb1, yc1, ys1, yt1, yu1, yv1, yw1, yy1, yo
+        .rega   bda, left
+        .regb   bdb
+        .reg    w1, r
+        MV      p, pa
+        ADD     p, 8, pb
+        MV      d, oa
+        ADD     d, 4, ob
+        SHRU    ds, 2, dsa
+        SHRU    ds, 2, dsb
+        AND     w, 4, w1
+        XOR     w1, 4, w8
+        ZERO    zx
+        MV      zx, zy
+        MPY     h, ds, r
+        SUB     8, r, bda
+        MV      bda, bdb
+        MV      w, left
+STRIP:  .trip   1, 2
+        MV      h, n
+LOOP:   .trip   4, 16, 4
+        LDDW    *pa++[2], pa1:pa0
+        LDDW    *pb++[2], pa3:pa2
+        LDDW    *+pa[0], pb1:pb0
+        LDDW    *+pb[0], pb3:pb2
+        LDDW    *+pa[2], pc1:pc0
+        LDDW    *+pb[2], pc3:pc2
+        LDDW    *+pa[4], pd1:pd0
+        LDDW    *+pb[4], pd3:pd2
+        LDDW    *+pa[6], pe1:pe0
+        LDDW    *+pb[6], pe3:pe2
+        LDDW    *+pa[8], pf1:pf0
+        LDDW    *+pb[8], pf3:pf2
+        ADD2    pa0, pf0, xa0
+        ADD2    pb0, pe0, xb0
+        ADD2    pc0, pd0, xc0
+        SUB2    xa0, xb0, xs0
+        SHR2    xs0, 2, xt0
+        SUB2    xc0, xb0, xu0
+        SADD2   xt0, xu0, xv0
+        SHR2    xv0, 2, xw0
+        ADD2    xw0, xc0, xy0
+        SHR2    xy0, 5, xy0
+        AVG2    xy0, zx, xy0
+        ADD2    pa1, pf1, xa1
+        ADD2    pb1, pe1, xb1
+        ADD2    pc1, pd1, xc1
+        SUB2    xa1, xb1, xs1
+        SHR2    xs1, 2, xt1
+        SUB2    xc1, xb1, xu1
+        SADD2   xt1, xu1, xv1
+        SHR2    xv1, 2, xw1
+        ADD2    xw1, xc1, xy1
+        SHR2    xy1, 5, xy1
+        AVG2    xy1, zx, xy1
+        SPACKU4 xy1, xy0, xo
+        STW     xo, *oa++[dsa]
+        ADD2    pa2, pf2, ya0
+        ADD2    pb2, pe2, yb0
+        ADD2    pc2, pd2, yc0
+        SUB2    ya0, yb0, ys0
+        SHR2    ys0, 2, yt0
+        SUB2    yc0, yb0, yu0
+        SADD2   yt0, yu0, yv0
+        SHR2    yv0, 2, yw0
+        ADD2    yw0, yc0, yy0
+        SHR2    yy0, 5, yy0
+        AVG2    yy0, zy, yy0
+        ADD2    pa3, pf3, ya1
+        ADD2    pb3, pe3, yb1
+        ADD2    pc3, pd3, yc1
+        SUB2    ya1, yb1, ys1
+        SHR2    ys1, 2, yt1
+        SUB2    yc1, yb1, yu1
+        SADD2   yt1, yu1, yv1
+        SHR2    yv1, 2, yw1
+        ADD2    yw1, yc1, yy1
+        SHR2    yy1, 5, yy1
+        AVG2    yy1, zy, yy1
+        SPACKU4 yy1, yy0, yo
+  [w8]  STW     yo, *ob++[dsb]
+        SUB     n, 1, n
+   [n]  B       LOOP
+        ADDK    80, pa                  ; over the five extra rows
+        ADDK    80, pb
+        ADD     oa, bda, oa
+        ADD     ob, bdb, ob
+        SUB     left, 8, left
+        CMPGT   left, 0, r
+   [r]  B       STRIP
+        .endproc

@@ -852,6 +852,45 @@ C64_INLINE void mc_box_rows(uint8_t *dst, const uint8_t *src, uint32_t stride, u
 /* x | y << 8 | w << 16 | h << 24 */
 #define MC_PART(x, y, w, h) ((uint32_t)(x) | (uint32_t)(y) << 8 | (uint32_t)(w) << 16 | (uint32_t)(h) << 24)
 
+#ifdef _TMS320C6X
+/* c64avc_tap.sa */
+C64_HOT extern void c64avc_mc_tap8(const uint8_t *src, int t, int ss, uint8_t *dst, int ds, const uint8_t *sel, int sels,
+                                   int w, int h);
+C64_HOT extern void c64avc_mc_j1(const uint8_t *src, int ss, int16_t *dst, int n, int w);
+C64_HOT extern void c64avc_mc_j2(const int16_t *p, uint8_t *dst, int ds, int w, int h);
+
+/* c64avc_mc_luma for dx | dy != 0 (it jumps here). src and src_stride can have any alignment. */
+C64_HOT C64_NOINLINE void c64avc_mc_subpel(const uint8_t *src, uint32_t src_stride, uint8_t *dst, uint32_t dst_stride,
+                                           int w, int h, int dx, int dy, int16_t *tmp)
+{
+    int s = (int)src_stride, d = (int)dst_stride;
+    uint8_t *half = (uint8_t *)tmp;                 /* the first half-pel block of two, 16 bytes a row */
+    const uint8_t *sh = dy == 3 ? src + s : src;    /* the nearest row for a half-pel across .. */
+    const uint8_t *sv = dx == 3 ? src + 1 : src;    /* .. and column for one down */
+    const uint8_t *sel = half;
+    int sels = 16, down = dx & 1;
+
+    if ((dx & dy) & 1) {
+        c64avc_mc_tap8(sh, 1, s, half, 16, 0, 0, w, h);
+    } else if (dx && dy) {
+        int both = !((dx | dy) & 1);
+        c64avc_mc_j1(src - 2 * s, s, tmp, h + 5, w);
+        c64avc_mc_j2(tmp, both ? dst : half, both ? d : 16, w, h);
+        if (both)
+            return;
+    } else {
+        down = dx == 0;
+        sel = ((dx | dy) & 1) ? src + (sh - src) + (sv - src) : 0;
+        sels = s;
+        sh = sv = src;
+    }
+    c64avc_mc_tap8(down ? sv : sh, down ? s : 1, s, dst, d, sel, sels, w, h);
+}
+#define MC_SUBPEL c64avc_mc_subpel
+#else
+#define MC_SUBPEL c64avc_mc_luma
+#endif
+
 /* Predict one partition from the fetched box */
 C64_HOT static C64_NOINLINE void mc_box_part(c64avc_l2scr_t *scr, const mc_job_t *job, const c64avc_mb_t *mb,
                                              uint32_t mb_x, uint32_t part)
@@ -863,13 +902,15 @@ C64_HOT static C64_NOINLINE void mc_box_part(c64avc_l2scr_t *scr, const mc_job_t
     int32_t st = (int32_t)job->buf_stride, cst = (int32_t)job->cbuf_stride;
     uint8_t *tmp = job->dst_y;
     uint32_t wide = pw >> 4, ts = wide ? 24u : 16u;
-    uint32_t pl = dx ? 2u : 0u, pt = dy ? 2u : 0u;
     uint32_t at = mb_x * 16u + px;
+    const uint8_t *ys = job->ref_y_buf + ((int32_t)py + (mvy >> 2)) * st + (int32_t)px + (mvx >> 2);
 
-    mc_box_rows(tmp, job->ref_y_buf + ((int32_t)(py - pt) + (mvy >> 2)) * st + (int32_t)(px - pl) + (mvx >> 2),
-                (uint32_t)st, wide, ph + (dy ? 5u : 0u));
-    c64avc_mc_luma(tmp + pt * ts + pl, ts, &scr->row_y[py][at], C64AVC_MAX_WIDTH, (int)pw, (int)ph, dx, dy,
-                   scr->mc_tmp);
+    if (dx | dy) {
+        MC_SUBPEL(ys, (uint32_t)st, &scr->row_y[py][at], C64AVC_MAX_WIDTH, (int)pw, (int)ph, dx, dy, scr->mc_tmp);
+    } else {
+        mc_box_rows(tmp, ys, (uint32_t)st, wide, ph);
+        c64avc_mc_luma(tmp, ts, &scr->row_y[py][at], C64AVC_MAX_WIDTH, (int)pw, (int)ph, 0, 0, scr->mc_tmp);
+    }
     mc_box_rows(tmp, job->ref_uv_buf + ((int32_t)(py >> 1) + (mvy >> 3)) * cst + (int32_t)px + (mvx >> 3) * 2,
                 (uint32_t)cst, wide, (ph >> 1) + (cdy ? 1u : 0u));
     c64avc_mc_chroma_nv12(tmp, ts, &scr->row_uv[py >> 1][at], C64AVC_MAX_WIDTH, (int)(pw >> 1), (int)(ph >> 1),
