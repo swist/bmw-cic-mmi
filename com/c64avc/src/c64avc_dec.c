@@ -1191,7 +1191,7 @@ static C64_HOT int dec_decode_slice_data(c64avc_dec_t *dec,
 
             /* Pre-submit MB 0's QDMA right away so it overlaps MBs 1..3 CABAC parsing! */
             if (n == 1u && eos == 0 && cx + 1u < mb_w &&
-                (mb->mb_type == MB_P_SKIP || mb->mb_type == MB_P_16x16)) {
+                mb->mb_type >= MB_P_SKIP) {
                 c64avc_mc_prefetch_mb(dec, mb, cx, mb_y, &pref0_job);
                 has_pref0 = 1;
             }

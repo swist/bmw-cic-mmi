@@ -6,6 +6,7 @@
  */
 #include "c64avc_internal.h"
 #include <stddef.h>
+#include <string.h>
 
 #ifdef _TMS320C6X
 #include <c6x.h>
@@ -708,28 +709,208 @@ void c64avc_prof_intra(c64avc_dec_t *dec, c64avc_mb_t *mb, uint32_t mb_x, uint32
 
 /* Inter residual add moved to c64avc_itrans_add_inter_mb() in c64avc_itrans.c */
 
+/* ---------------- Split MBs: one fetch for the whole macroblock ---------------- */
+
+/* job->valid for a split MB: BOX = all its partitions' reference pixels are in one fetched box; PARTS = nothing
+ * fetched, c64avc_reconstruct_inter_mb does it partition by partition (several references, motion vectors too far
+ * apart, a clamped vector at the picture edge, weighted prediction) */
+#define MC_JOB_BOX          2
+#define MC_JOB_PARTS        3
+#define MC_BOX_BYTES        2240u   /* of the slot: luma box, then the chroma box */
+#define MC_BOX_TMP          2240u   /* the other 576 B: the current partition's rows, aligned for the kernels */
+typedef char mc_chk_box[(C64AVC_REF_SLOT_BYTES >= MC_BOX_TMP + 24u * 21u) ? 1 : -1];
+
+#ifdef _TMS320C6X
+#define MC_LD4(p)           _amem4_const(p)
+#define MC_ADD2(a, b)       _add2((a), (b))
+#define MC_MIN2(a, b)       _min2((a), (b))
+#define MC_MAX2(a, b)       _max2((a), (b))
+#else
+C64_INLINE int32_t MC_LD4(const void *p)
+{
+    const int16_t *v = (const int16_t *)p;
+    return (int32_t)(((uint32_t)(uint16_t)v[1] << 16) | (uint16_t)v[0]);
+}
+#define MC_LO(a)            ((int32_t)(int16_t)(a))
+#define MC_HI(a)            ((int32_t)(int16_t)((uint32_t)(a) >> 16))
+#define MC_PK(h, l)         ((int32_t)(((uint32_t)(uint16_t)(h) << 16) | (uint16_t)(l)))
+C64_INLINE int32_t MC_ADD2(int32_t a, int32_t b) { return MC_PK(MC_HI(a) + MC_HI(b), MC_LO(a) + MC_LO(b)); }
+C64_INLINE int32_t MC_MIN2(int32_t a, int32_t b)
+{
+    return MC_PK(MC_HI(a) < MC_HI(b) ? MC_HI(a) : MC_HI(b), MC_LO(a) < MC_LO(b) ? MC_LO(a) : MC_LO(b));
+}
+C64_INLINE int32_t MC_MAX2(int32_t a, int32_t b)
+{
+    return MC_PK(MC_HI(a) > MC_HI(b) ? MC_HI(a) : MC_HI(b), MC_LO(a) > MC_LO(b) ? MC_LO(a) : MC_LO(b));
+}
+#endif
+
+/* Fetch the box that holds every partition of a split MB (two QDMAs) into ref_buf[buf_idx] */
+C64_HOT static C64_NOINLINE void mc_split_submit(c64avc_dec_t *dec, const c64avc_mb_t *mb, uint32_t mb_x, uint32_t mb_y,
+                                                 uint32_t buf_idx, mc_job_t *job)
+{
+    const int16_t (*mv)[2] = mb->mv_l0;
+    int32_t lo = 0x7fff7fff, hi = (int32_t)0x80008000u, off = 0;
+    int32_t x0, y0, x1, y1, xa, cxa, cy0, bx = (int32_t)(mb_x << 4), by = (int32_t)(mb_y << 4);
+    uint32_t w, h, cw, ch, lb, i;
+    int ref = mb->ref_l0[0], slot;
+    const c64avc_dpb_pic_t *pic;
+    uint8_t *buf;
+
+    job->valid = MC_JOB_PARTS;
+    if (mb->ref_l0[2] != ref || mb->ref_l0[8] != ref || mb->ref_l0[10] != ref ||
+        ref < 0 || ref >= (int)dec->dpb.ref_list_l0_len || dec->sh.wp_active)
+        return;
+    slot = (int)dec->dpb.ref_list_l0[ref];
+    if (slot >= (int)C64AVC_MAX_DPB)
+        return;
+    pic = &dec->dpb.pics[slot];
+    if (!pic->y || !pic->uv)
+        return;
+
+    /* Quarter-pel positions of the sixteen 4x4 blocks in the reference, relative to the MB. A sum that wraps
+     * 16 bits ends up far outside the picture, so the edge test below sends it to the partition path. */
+#ifdef _TMS320C6X
+#pragma MUST_ITERATE(4, 4, 4)
+#endif
+    for (i = 0u; i < 4u; i++) {
+        int32_t a = MC_ADD2(MC_LD4(&mv[0]), off);
+        int32_t b = MC_ADD2(MC_LD4(&mv[1]), off + 0x10);
+        int32_t c = MC_ADD2(MC_LD4(&mv[2]), off + 0x20);
+        int32_t d = MC_ADD2(MC_LD4(&mv[3]), off + 0x30);
+        lo = MC_MIN2(lo, MC_MIN2(MC_MIN2(a, b), MC_MIN2(c, d)));
+        hi = MC_MAX2(hi, MC_MAX2(MC_MAX2(a, b), MC_MAX2(c, d)));
+        mv += 4;
+        off += 0x00100000;
+    }
+    x0 = bx + ((int32_t)((uint32_t)lo << 16) >> 18);
+    x1 = bx + ((int32_t)((uint32_t)hi << 16) >> 18);
+    y0 = by + (lo >> 18);
+    y1 = by + (hi >> 18);
+    if (x0 < -20 || y0 < -20 || x1 > ((int32_t)dec->cur_mb_w << 4) + 1 || y1 > ((int32_t)dec->cur_mb_h << 4) + 1)
+        return;
+
+    /* Chroma: full samples x0 >> 1 .. (x1 >> 1) + 2; then luma: x0 - 2 .. x1 + 6. Word-aligned row starts. */
+    cxa = (x0 >> 1) * 2 & ~3;
+    cy0 = y0 >> 1;
+    cw = (uint32_t)((x1 >> 1) * 2 + 6 - cxa + 3) & ~3u;
+    ch = (uint32_t)((y1 >> 1) + 3 - cy0);
+    xa = (x0 - 2) & ~3;
+    w = (uint32_t)(x1 + 7 - xa + 3) & ~3u;
+    h = (uint32_t)(y1 + 7 - (y0 - 2));
+    if ((w | h) > 255u)
+        return;
+    lb = w * h;
+    if (lb + cw * ch > MC_BOX_BYTES)
+        return;
+
+    buf = dec->scr->ref_buf[0] + (buf_idx ? C64AVC_REF_SLOT_BYTES : 0u);
+    job->valid = MC_JOB_BOX;
+    job->buf_stride = w;
+    job->cbuf_stride = cw;
+    /* pointers to the MB's own position in the two boxes (can lie outside them) */
+    job->ref_y_buf = buf + (by - (y0 - 2)) * (int32_t)w + (bx - xa);
+    job->ref_uv_buf = buf + lb + ((by >> 1) - cy0) * (int32_t)cw + (bx - cxa);
+    job->dst_y = buf + MC_BOX_TMP;
+    c64avc_qdma_copy_2d(buf, w, pic->y + (y0 - 2) * (ptrdiff_t)C64AVC_DPB_STRIDE_Y + xa, C64AVC_DPB_STRIDE_Y, w, h);
+    c64avc_qdma_copy_2d(buf + lb, cw, pic->uv + cy0 * (ptrdiff_t)C64AVC_DPB_STRIDE_UV + cxa, C64AVC_DPB_STRIDE_UV, cw, ch);
+}
+
+/* Partition rows from the box, 16 or 24 bytes each, to an 8-byte aligned buffer */
+C64_INLINE void mc_box_rows(uint8_t *dst, const uint8_t *src, uint32_t stride, uint32_t wide, uint32_t rows)
+{
+#ifdef _TMS320C6X
+    uint32_t r;
+    double *restrict d = (double *)dst;
+    const uint8_t *restrict s = src;
+    _nassert(((int)d & 7) == 0);
+    if (wide) {
+#pragma MUST_ITERATE(4, 21, 1)
+        for (r = 0u; r < rows; r++) {
+            d[0] = _memd8_const(s);
+            d[1] = _memd8_const(s + 8);
+            d[2] = _memd8_const(s + 16);
+            d += 3;
+            s += stride;
+        }
+    } else {
+#pragma MUST_ITERATE(2, 21, 1)
+        for (r = 0u; r < rows; r++) {
+            d[0] = _memd8_const(s);
+            d[1] = _memd8_const(s + 8);
+            d += 2;
+            s += stride;
+        }
+    }
+#else
+    uint32_t w = wide ? 24u : 16u;
+    for (; rows; rows--, dst += w, src += stride)
+        memcpy(dst, src, w);
+#endif
+}
+
+/* x | y << 8 | w << 16 | h << 24 */
+#define MC_PART(x, y, w, h) ((uint32_t)(x) | (uint32_t)(y) << 8 | (uint32_t)(w) << 16 | (uint32_t)(h) << 24)
+
+/* Predict one partition from the fetched box */
+C64_HOT static C64_NOINLINE void mc_box_part(c64avc_l2scr_t *scr, const mc_job_t *job, const c64avc_mb_t *mb,
+                                             uint32_t mb_x, uint32_t part)
+{
+    uint32_t px = part & 0xffu, py = (part >> 8) & 0xffu, pw = (part >> 16) & 0xffu, ph = part >> 24;
+    int32_t mv = MC_LD4(&mb->mv_l0[py + (px >> 2)][0]);
+    int32_t mvx = (int32_t)((uint32_t)mv << 16) >> 16, mvy = mv >> 16;
+    int dx = mvx & 3, dy = mvy & 3, cdx = mvx & 7, cdy = mvy & 7;
+    int32_t st = (int32_t)job->buf_stride, cst = (int32_t)job->cbuf_stride;
+    uint8_t *tmp = job->dst_y;
+    uint32_t wide = pw >> 4, ts = wide ? 24u : 16u;
+    uint32_t pl = dx ? 2u : 0u, pt = dy ? 2u : 0u;
+    uint32_t at = mb_x * 16u + px;
+
+    mc_box_rows(tmp, job->ref_y_buf + ((int32_t)(py - pt) + (mvy >> 2)) * st + (int32_t)(px - pl) + (mvx >> 2),
+                (uint32_t)st, wide, ph + (dy ? 5u : 0u));
+    c64avc_mc_luma(tmp + pt * ts + pl, ts, &scr->row_y[py][at], C64AVC_MAX_WIDTH, (int)pw, (int)ph, dx, dy,
+                   scr->mc_tmp);
+    mc_box_rows(tmp, job->ref_uv_buf + ((int32_t)(py >> 1) + (mvy >> 3)) * cst + (int32_t)px + (mvx >> 3) * 2,
+                (uint32_t)cst, wide, (ph >> 1) + (cdy ? 1u : 0u));
+    c64avc_mc_chroma_nv12(tmp, ts, &scr->row_uv[py >> 1][at], C64AVC_MAX_WIDTH, (int)(pw >> 1), (int)(ph >> 1),
+                          cdx, cdy);
+}
+
+C64_HOT static C64_NOINLINE void mc_split_run(c64avc_dec_t *dec, const c64avc_mb_t *mb, uint32_t mb_x, const mc_job_t *job)
+{
+    c64avc_l2scr_t *scr = dec->scr;
+    uint32_t mbt = (uint32_t)mb->mb_type;
+
+    if (mbt == (uint32_t)MB_P_16x8) {
+        mc_box_part(scr, job, mb, mb_x, MC_PART(0, 0, 16, 8));
+        mc_box_part(scr, job, mb, mb_x, MC_PART(0, 8, 16, 8));
+    } else if (mbt == (uint32_t)MB_P_8x16) {
+        mc_box_part(scr, job, mb, mb_x, MC_PART(0, 0, 8, 16));
+        mc_box_part(scr, job, mb, mb_x, MC_PART(8, 0, 8, 16));
+    } else {
+        uint32_t sub;
+        for (sub = 0u; sub < 4u; sub++) {
+            uint32_t at = ((sub & 1u) << 3) | ((sub >> 1) << 11);
+            uint32_t st = (uint32_t)mb->sub_mb_type[sub] & 3u;
+            uint32_t pw = (st & 2u) ? 4u : 8u, ph = (st & 1u) ? 4u : 8u, x, y;
+            for (y = 0u; y < 8u; y += ph)
+                for (x = 0u; x < 8u; x += pw)
+                    mc_box_part(scr, job, mb, mb_x, at + MC_PART(x, y, pw, ph));
+        }
+    }
+}
+
 /*
- * Reconstruct an Inter macroblock (P_Skip, P_16x16, P_16x8, P_8x16, P_8x8, P_8x8ref0)
- * into L2SCR row_y / row_uv using ping-pong QDMA prefetch, then add decoded residuals.
+ * Reconstruct a split MB (P_16x8, P_8x16, P_8x8, P_8x8ref0) partition by partition, each with its own fetch, then
+ * add decoded residuals. Uses both ref_buf slots. Only for MBs mc_split_submit turned down, so it stays in .text.
  */
-C64_HOT C64_NOINLINE void c64avc_reconstruct_inter_mb(c64avc_dec_t *dec, c64avc_mb_t *mb, uint32_t mb_x, uint32_t mb_y)
+C64_NOINLINE void c64avc_reconstruct_inter_mb(c64avc_dec_t *dec, c64avc_mb_t *mb, uint32_t mb_x, uint32_t mb_y)
 {
     c64avc_l2scr_t *scr = dec->scr;
     uint32_t mbt = (uint32_t)mb->mb_type;
     int sub;
 
-    /* ---- Fast path: P_Skip & P_16x16 (1 partition) ---- */
-    if ((mbt & ~1u) == (uint32_t)MB_P_SKIP) {
-        mc_job_t j0;
-        mc_job_submit(dec, mb, mb_x, mb_y, MC_POS(0, 0, 0), MC_DIM(0, 16, 16), &j0);
-        if (j0.valid) {
-            mc_qdma_wait(scr);
-        }
-        mc_job_run(dec, &j0);
-        if (mbt == (uint32_t)MB_P_SKIP || (mb->cbp_luma | mb->cbp_chroma) == 0u) {
-            return;
-        }
-    } else if (mbt == (uint32_t)MB_P_16x8 || mbt == (uint32_t)MB_P_8x16) {
+    if (mbt == (uint32_t)MB_P_16x8 || mbt == (uint32_t)MB_P_8x16) {
         /* 2 partitions: ping-pong slot 0 and slot 1 so partition 1 QDMA overlaps partition 0 MC */
         mc_job_t j0, j1;
         if (mbt == (uint32_t)MB_P_16x8) {
@@ -797,11 +978,14 @@ C64_HOT C64_NOINLINE void c64avc_reconstruct_inter_mb(c64avc_dec_t *dec, c64avc_
     c64avc_itrans_add_inter_mb(dec, mb, mb_x);
 }
 
-/* Pre-submit a single 16x16 inter MB's QDMA into ref_buf[0] (overlaps CABAC of MBs 1..3 in batch) */
+/* Pre-submit an inter MB's QDMA into ref_buf[0] (overlaps CABAC of MBs 1..3 in batch) */
 C64_HOT void c64avc_mc_prefetch_mb(c64avc_dec_t *dec, const c64avc_mb_t *mb, uint32_t mb_x, uint32_t mb_y,
                                    c64avc_mc_job_t *job_out)
 {
-    mc_job_submit(dec, mb, mb_x, mb_y, MC_POS(0, 0, 0), MC_DIM(0, 16, 16), job_out);
+    if (((uint32_t)mb->mb_type & ~1u) == (uint32_t)MB_P_SKIP)
+        mc_job_submit(dec, mb, mb_x, mb_y, MC_POS(0, 0, 0), MC_DIM(0, 16, 16), job_out);
+    else
+        mc_split_submit(dec, mb, mb_x, mb_y, 0u, job_out);
 }
 
 /* Count consecutive P_Skip/P_16x16 MBs starting at mb0 (up to max_run) sharing identical ref_idx and unclamped MV */
@@ -849,6 +1033,20 @@ C64_HOT static C64_NOINLINE uint32_t mc_count_run(const c64avc_dec_t *dec, const
 }
 #endif
 
+/* Start the fetch for the inter MB at mb; returns how many MBs it covers */
+C64_INLINE uint32_t mc_submit(c64avc_dec_t *dec, const c64avc_mb_t *mb, uint32_t cx, uint32_t mb_y, uint32_t slot,
+                              uint32_t rem, mc_job_t *job)
+{
+    uint32_t run = 1u;
+    if (((uint32_t)mb->mb_type & ~1u) == (uint32_t)MB_P_SKIP) {
+        run = mc_count_run(dec, mb, rem, cx, mb_y);
+        mc_job_submit(dec, mb, cx, mb_y, MC_POS(0, 0, 0), MC_DIM(slot, run << 4, 16u), job);
+    } else {
+        mc_split_submit(dec, mb, cx, mb_y, slot, job);
+    }
+    return run;
+}
+
 /*
  * Reconstruct a batch of n (1..C64AVC_MB_BATCH) parsed MBs at (mb_x0..mb_x0+n-1, mb_y) with:
  *   - inter-MB ping-pong QDMA prefetch overlapping previous MB's MC+IDCT / Intra recon,
@@ -894,86 +1092,61 @@ C64_HOT void c64avc_reconstruct_mb_batch(c64avc_dec_t *dec, uint32_t mb_x0, uint
     c64avc_l2scr_t *scr = dec->scr;
     c64avc_mb_t *mb = scr->mb;
     mc_job_t jobs[2];
-    const mc_job_t *pref_job = has_pref0 ? job0 : NULL;
-    uint32_t cur_slot = 0u;
-    uint32_t pref_run = 1u;
+    const mc_job_t *job = has_pref0 ? job0 : NULL;   /* the fetch of the MB at mb, once submitted */
+    uint32_t cur_slot = 0u;                          /* its slot */
+    uint32_t run = 1u;                               /* and how many MBs it is for */
     uint32_t cx = mb_x0;
     uint32_t rem = n;
 
     while (rem > 0u) {
         uint32_t mbt = (uint32_t)mb->mb_type;
+        uint32_t cur_run = 1u, next_slot = cur_slot;
+        const mc_job_t *cur_job = NULL;
 
-        if (mbt <= (uint32_t)MB_I_PCM) {
-            /* Pre-submit next MB's QDMA before Intra recon (Intra never touches ref_buf) */
-            if (rem > 1u) {
-                const c64avc_mb_t *nmb = mb + 1;
-                if (((uint32_t)nmb->mb_type & ~1u) == (uint32_t)MB_P_SKIP) {
-                    pref_run = mc_count_run(dec, nmb, rem - 1u, cx + 1u, mb_y);
-                    mc_job_submit(dec, nmb, cx + 1u, mb_y, MC_POS(0, 0, 0),
-                                  MC_DIM(cur_slot, pref_run << 4, 16u), &jobs[cur_slot]);
-                    pref_job = &jobs[cur_slot];
-                }
+        if (mbt > (uint32_t)MB_I_PCM) {
+            if (!job) {
+                run = mc_submit(dec, mb, cx, mb_y, cur_slot, rem, &jobs[cur_slot]);
+                job = &jobs[cur_slot];
             }
+            cur_job = job;
+            cur_run = run;
+            if (cur_job->valid == MC_JOB_PARTS) {
+                c64avc_reconstruct_inter_mb(dec, mb, cx, mb_y);   /* uses both slots: fetch nothing ahead */
+                job = NULL;
+                mb++;
+                cx++;
+                rem--;
+                continue;
+            }
+            if (cur_job->valid)
+                mc_qdma_wait(scr);
+            next_slot = cur_slot ^ 1u;
+        }
+
+        /* Fetch for the next MB (or run) while this one is predicted */
+        job = NULL;
+        rem -= cur_run;
+        if (rem > 0u && mb[cur_run].mb_type > MB_I_PCM) {
+            run = mc_submit(dec, mb + cur_run, cx + cur_run, mb_y, next_slot, rem, &jobs[next_slot]);
+            job = &jobs[next_slot];
+        }
+        cur_slot = next_slot;
+
+        if (!cur_job) {
             c64avc_reconstruct_intra_mb(dec, mb, cx, mb_y);
             mb++;
             cx++;
-            rem--;
-        } else if ((mbt & ~1u) == (uint32_t)MB_P_SKIP) {
-            uint32_t run, j;
-            uint32_t next_slot = cur_slot ^ 1u;
-            const mc_job_t *cur_job;
-            c64avc_mb_t *rmb;
-
-            if (pref_job) {
-                cur_job = pref_job;
-                run = pref_run;
-                pref_job = NULL;
-            } else {
-                run = mc_count_run(dec, mb, rem, cx, mb_y);
-                mc_job_submit(dec, mb, cx, mb_y, MC_POS(0, 0, 0),
-                              MC_DIM(cur_slot, run << 4, 16u), &jobs[cur_slot]);
-                cur_job = &jobs[cur_slot];
-            }
-
-            if (cur_job->valid) {
-                mc_qdma_wait(scr);
-            }
-
-            /* Overlap next MB/run QDMA fetch into next_slot with this run's MC + IDCT! */
-            if (run < rem) {
-                const c64avc_mb_t *nmb = mb + run;
-                if (((uint32_t)nmb->mb_type & ~1u) == (uint32_t)MB_P_SKIP) {
-                    pref_run = mc_count_run(dec, nmb, rem - run, cx + run, mb_y);
-                    mc_job_submit(dec, nmb, cx + run, mb_y, MC_POS(0, 0, 0),
-                                  MC_DIM(next_slot, pref_run << 4, 16u), &jobs[next_slot]);
-                    pref_job = &jobs[next_slot];
-                }
-            }
-
+            continue;
+        }
+        if (cur_job->valid == MC_JOB_BOX)
+            mc_split_run(dec, mb, cx, cur_job);
+        else
             mc_job_run(dec, cur_job);
-            rmb = mb;
-            for (j = 0u; j < run; j++, rmb++) {
-#ifdef _TMS320C6X
-                if (rmb->mb_type != MB_P_SKIP && _amem2_const(&rmb->cbp_luma) != 0u) {
-                    c64avc_itrans_add_inter_mb(dec, rmb, cx + j);
-                }
-#else
-                if (rmb->mb_type != MB_P_SKIP && (rmb->cbp_luma | rmb->cbp_chroma) != 0u) {
-                    c64avc_itrans_add_inter_mb(dec, rmb, cx + j);
-                }
-#endif
-            }
-
-            cur_slot = next_slot;
-            mb += run;
-            cx += run;
-            rem -= run;
-        } else {
-            /* Multi-partition inter MB (P_16x8, P_8x16, P_8x8): uses both ref_buf slots internally */
-            c64avc_reconstruct_inter_mb(dec, mb, cx, mb_y);
+        do {
+            if (mb->mb_type != MB_P_SKIP && (mb->cbp_luma | mb->cbp_chroma) != 0u)
+                c64avc_itrans_add_inter_mb(dec, mb, cx);
             mb++;
             cx++;
-            rem--;
-        }
+        } while (--cur_run);
     }
 }

@@ -39,6 +39,7 @@ SECTIONS
         {
             c64avc_deblk*.obj(.c64avc_hot:_dbk_luma_v_bs4)
             c64avc_deblk*.obj(.c64avc_hot:_dbk_luma_h_bs4)
+            c64avc_cabac.obj(.c64avc_hot:_c64avc_parse_mb_cabac_c)
         }
         .const
         .switch
@@ -105,8 +106,9 @@ SECTIONS
         c64avc_itrans.obj(.c64avc_hot:_c64avc_idct_dc_4x4)
         c64avc_mc_c64x.obj(.c64avc_hot:_c64avc_mc_chroma_nv12)
         c64avc_itrans_c64x.obj(.c64avc_hot:_c64avc_itrans_add_inter_mb)
-        c64avc_cabac.obj(.c64avc_hot:_c64avc_parse_mb_cabac_c)
-        c64avc_mc.obj(.c64avc_hot:_c64avc_reconstruct_inter_mb)
+        c64avc_mc.obj(.c64avc_hot:_mc_split_submit)
+        c64avc_mc.obj(.c64avc_hot:_mc_split_run)
+        c64avc_mc.obj(.c64avc_hot:_mc_box_part)
         c64avc_mc_c64x.obj(.c64avc_hot:_c64avc_mc_job_run_c64x)
         c64avc_cabac_mv.obj(.c64avc_hot:_c64avc_mb_reset_c64x)
         c64avc_mc_c64x.obj(.c64avc_hot:_c64avc_mc_count_run_c64x)

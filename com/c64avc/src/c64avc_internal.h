@@ -487,7 +487,7 @@ typedef struct c64avc_mc_job {
     int valid;
 } c64avc_mc_job_t;
 
-C64_HOT void c64avc_reconstruct_inter_mb(c64avc_dec_t *dec, c64avc_mb_t *mb, uint32_t mb_x, uint32_t mb_y);
+void c64avc_reconstruct_inter_mb(c64avc_dec_t *dec, c64avc_mb_t *mb, uint32_t mb_x, uint32_t mb_y);
 C64_HOT void c64avc_mc_prefetch_mb(c64avc_dec_t *dec, const c64avc_mb_t *mb, uint32_t mb_x, uint32_t mb_y,
                                    c64avc_mc_job_t *job_out);
 #ifndef C64AVC_PROF       /* timed: a wrapper in .text (c64avc_mc.c) */

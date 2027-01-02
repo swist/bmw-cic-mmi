@@ -1218,11 +1218,11 @@ _sl_zero_left:
 || [ A0]  AND     .L1    A15, -3, A15          ; else: row_dirty = 0
           NOP     2                            ; slots 4..5 -> _sl_mb_loop!
 
-; ---- Cold helper: maybe prefetch n==1 MB (P_Skip or P_16x16) ----
+; ---- Cold helper: maybe prefetch n==1 MB (if inter) ----
 _sl_maybe_pref:
           SUB     .L2    B5, 4, B5
-          CMPLTU  .L2    B5, 2, B0
-   [!B0]  B       .S1    _sl_mb_loop           ; not P_Skip/P_16x16: advance & loop!
+          CMPLTU  .L2    B5, 6, B0
+   [!B0]  B       .S1    _sl_mb_loop           ; intra (0..3): advance & loop!
    [!B0]  ADD     .L1    A11, 1, A11           ; slot 1
 || [!B0]  ADDK    .S2    988, B10              ; slot 1
    [ B0]  CALL    .S1    _c64avc_mc_prefetch_mb ; slot 2 (if B0: enters at slot 8!)
