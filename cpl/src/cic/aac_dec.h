@@ -24,9 +24,9 @@ struct aac_dec *aac_dec_open(enum aac_dec_type type, int sample_rate, int channe
 int aac_dec_frames(const struct aac_dec *d);
 
 /* Decodes one access unit. Returns the PCM frames in *pcm (interleaved, the open's channel count,
- * valid until the next call): aac_dec_frames, or, AAC-LC only, 0 for the first unit after the open or
- * a reset (its first half has no predecessor to overlap with). < 0: the unit is damaged, nothing decoded;
- * the next good one decodes again. */
+ * valid until the next call): aac_dec_frames, or, AAC-LC only, 0 for the first unit after the open, after
+ * a reset or after a damaged unit that FAAD2 was set up again for (its first half has no predecessor to
+ * overlap with). < 0: the unit is damaged, nothing decoded; the next good one decodes again. */
 int aac_dec_run(struct aac_dec *d, const uint8_t *au, size_t len, const int16_t **pcm);
 
 /* Stands in for one lost access unit: an empty one is decoded, so the sound fades out over the last

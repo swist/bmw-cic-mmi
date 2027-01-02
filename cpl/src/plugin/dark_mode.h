@@ -27,13 +27,13 @@ static inline int dark_mode_of(const char* text, int n) {
 static inline int dark_by_beam(int beam) { return beam == 0 ? 0 : beam == 1 || beam == 2 ? 1 : -1; }
 static inline int dark_by_day(int day) { return day == 1 ? 0 : day == 2 ? 1 : -1; }
 /* 1 dark, 0 light, -1 not known (the phone keeps what it has). day_gone: the car had its time to say day or night and
- * did not: the beam has to do. */
-static inline int dark_want(int mode, int beam, int day, int day_gone) {
+ * did not: the sun has to do (1 down, 0 up, -1 not known: no GPS position and time yet), and without it the beam. */
+static inline int dark_want(int mode, int beam, int day, int day_gone, int sun) {
     if (mode == DARK_NEVER) return 0;
     if (mode == DARK_ALWAYS) return 1;
     if (mode == DARK_WITH_LIGHTS) return dark_by_beam(beam);
     int v = dark_by_day(day);
-    return v < 0 && day_gone ? dark_by_beam(beam) : v;
+    return v >= 0 || !day_gone ? v : sun >= 0 ? sun : dark_by_beam(beam);
 }
 
 /* The HmiMain code the signals were read from, with its FNV-1a (its literals not included). */

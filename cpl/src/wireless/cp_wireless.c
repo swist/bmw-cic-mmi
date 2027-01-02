@@ -336,7 +336,8 @@ static void snd_check_stuck(struct cp_wireless *w, uint64_t now)
     char why[128];
     int dump = 0;
     pthread_mutex_lock(&w->snd_lock);
-    if (w->snd_busy_since && !w->snd_busy_logged && now - w->snd_busy_since >= SND_STUCK_MS) {
+    /* now is from before the lock: a send that began since is newer than it */
+    if (w->snd_busy_since && !w->snd_busy_logged && now >= w->snd_busy_since + SND_STUCK_MS) {
         w->snd_busy_logged = 1;
         dump = 1;
         snprintf(why, sizeof(why), "a send has waited %u ms: endpoint %d, queue %u, %u bytes, %u frames behind it",
@@ -472,6 +473,13 @@ static int cb_came(void *user)
 {
     struct cp_wireless *w = user;
     return w->cfg.airplay_came ? w->cfg.airplay_came(w->cfg.user) : 0;
+}
+
+static void cb_ctrl_unpublished(void *user, int last)
+{
+    struct cp_wireless *w = user;
+    if (w->cfg.on_ctrl_unpublished)
+        w->cfg.on_ctrl_unpublished(w->cfg.user, last);
 }
 
 static void cb_progress(void *user, const char *text)
@@ -997,6 +1005,7 @@ struct cp_wireless *cp_wireless_start(struct rtl_usb *wlan_usb, struct bt_hci_us
     ccfg.has_address = cb_has_address;
     ccfg.came = cb_came;
     ccfg.on_progress = cb_progress;
+    ccfg.unpublished = cb_ctrl_unpublished;
     ccfg.user = w;
     w->ctrl = cp_ctrl_start(&ccfg);
     if (!w->dhcpd || !w->mdns || !w->ctrl) /* the phone could join and nothing more */
@@ -1128,6 +1137,51 @@ int cp_wireless_dongle_gone(const struct cp_wireless *w) { return w ? w->rx_ende
 int cp_wireless_page_phone(struct cp_wireless *w, int force)
 {
     return (w && w->bt) ? bt_stack_page_bonded(w->bt, force) : -1;
+}
+
+int cp_wireless_recall(struct cp_wireless *w, const char *peer_mac, int force)
+{
+    return (w && w->bt) ? bt_stack_recall(w->bt, peer_mac, force) : -1;
+}
+
+void cp_wireless_recall_hold(struct cp_wireless *w, int off)
+{
+    if (w && w->bt)
+        bt_stack_recall_hold(w->bt, off);
+}
+
+int cp_wireless_bt_linked(struct cp_wireless *w)
+{
+    return (w && w->bt) ? bt_stack_linked(w->bt) : 0;
+}
+
+int cp_wireless_relink(struct cp_wireless *w, const char *peer_mac, int force)
+{
+    uint8_t sta[6];
+    char on_wifi[18];
+    int here, rc;
+    if (!w || !w->bt)
+        return -2;
+    pthread_mutex_lock(&w->rtl_lock);
+    here = w->mlme.sta_assoc;
+    memcpy(sta, w->mlme.sta_mac, 6);
+    pthread_mutex_unlock(&w->rtl_lock);
+    if (!here || !bt_stack_peer_by_wifi(w->bt, sta, on_wifi))
+        on_wifi[0] = '\0';
+    if (on_wifi[0] && peer_mac && peer_mac[0] && strcmp(on_wifi, peer_mac) != 0) {
+        LOGI(TAG, "calling the phone again: not now (another phone is on our Wi-Fi)");
+        return -1;
+    }
+    rc = bt_stack_relink(w->bt, peer_mac && peer_mac[0] ? peer_mac : on_wifi, force);
+    if (rc == 0 && here) {
+        pthread_mutex_lock(&w->rtl_lock);
+        if (w->mlme.sta_assoc && memcmp(w->mlme.sta_mac, sta, 6) == 0) {
+            LOGI(TAG, "the phone's Wi-Fi association is ended too: the call brings it back for CarPlay");
+            ap_mlme_deauth_sta(&w->mlme, 3u /* leaving */);
+        }
+        pthread_mutex_unlock(&w->rtl_lock);
+    }
+    return rc;
 }
 
 void cp_wireless_drop_bt(struct cp_wireless *w)

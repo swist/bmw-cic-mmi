@@ -322,10 +322,11 @@ static void put_voids(struct iap2_buf *b, const uint16_t *ids, size_t count)
         iap2_put_void(b, ids[i]);
 }
 
-uint16_t iap2_build_subscription(struct iap2_buf *b, int index)
+uint16_t iap2_build_subscription(struct iap2_buf *b, int index, int artwork)
 {
-    /* Each void parameter asks for one attribute; the numbers are DiPlay's. */
-    static const uint16_t media_item[] = {1, 4, 6, 12, 26};
+    /* Each void parameter asks for one attribute; the numbers are DiPlay's. 26, the artwork, only for who shows it:
+     * the phone sends about 100 KB for it at every track. */
+    static const uint16_t media_item[] = {1, 4, 6, 12};
     static const uint16_t playback[] = {0, 1, 7};
     static const uint16_t power[] = {4, 5, 6};
     static const uint16_t communications[] = {0, 4, 5};
@@ -336,6 +337,8 @@ uint16_t iap2_build_subscription(struct iap2_buf *b, int index)
     case 0:
         group = iap2_group_begin(b, 0); /* MediaItemAttributes */
         put_voids(b, media_item, sizeof(media_item) / sizeof(media_item[0]));
+        if (artwork)
+            iap2_put_void(b, 26);
         iap2_group_end(b, group);
         group = iap2_group_begin(b, 1); /* PlaybackAttributes */
         put_voids(b, playback, sizeof(playback) / sizeof(playback[0]));

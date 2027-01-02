@@ -1,6 +1,8 @@
 ; c64avc_qdma_c64x.asm: Hand-scheduled DM642 C64x assembly for hot QDMA routines.
 ;   - _c64avc_qdma_copy_2d: 16-cycle zero-frame fast path for 2DS / 2DD (all 32/16/8-bit alignments)
-;   - _c64avc_qdma_wait:    23-cycle zero-frame marker submission + completion poll
+;   - _c64avc_qdma_wait:    23-cycle zero-frame marker submission + completion poll (bounded: a QDMA that never
+;                           completes is given up after ~16.7 M polls, ~0.4 s, then after 32,767 polls; counted in
+;                           c64avc_qdma_timeouts. The 23-cycle path when the marker is back at once is unchanged)
 ;
 ; Target: plain DM642 C64x (-mv6400), COFF ABI, far data/const. 0 B14, 0 SPLOOP.
 ; Struct offsets verified by compile-time assertions in c64avc_qdma.c:
@@ -12,6 +14,10 @@
         .global _c64avc_qdma_copy_2d
         .global _c64avc_qdma_wait
         .global _c64avc_qdma_copy_1d
+        .global _c64avc_qdma_timeouts
+
+QDMA_WAIT_POLLS         .set    0x01000000      ; polls (13 cycles each) before a wait is given up
+QDMA_WAIT_POLLS_AFTER   .set    0x7fff          ; the same once a wait was given up (c64avc_qdma_timeouts != 0)
 
 ; =============================================================================
 ; void c64avc_qdma_copy_2d(void *dst [A4], uint32_t dst_stride [B4],
@@ -261,11 +267,30 @@ _c64avc_qdma_wait:
           CMPEQ   .L1    A4, A0, A1            ; c17: *mdst == seq?
    [ A1]  BNOP    .S2    B3, 5                 ; c18..c23: if done, return!
 
+          ; not back yet: poll, at most B9 times (A3 = &c64avc_qdma_timeouts; A3, B5, B9 are free from here)
+          MVKL    .S1    _c64avc_qdma_timeouts, A3
+          MVKH    .S1    _c64avc_qdma_timeouts, A3
+          LDW     .D1T1  *A3, A1               ; earlier time-outs (lands 4 cycles later)
+          MVKL    .S2    QDMA_WAIT_POLLS, B9
+          MVKH    .S2    QDMA_WAIT_POLLS, B9
+          NOP     2
+   [ A1]  MVK     .S2    QDMA_WAIT_POLLS_AFTER, B9
+
 _qdma_wait_poll:
-          LDW     .D1T1  *A6, A4
-          NOP     4
-          CMPEQ   .L1    A4, A0, A1
-   [!A1]  BNOP    .S1    _qdma_wait_poll, 5
+          LDW     .D1T1  *A6, A4               ; c1: marker (lands c6)
+||        SUB     .L2    B9, 1, B9             ; c1: polls left
+          NOP     4                            ; c2..c5
+          CMPEQ   .L1    A4, A0, A1            ; c6: back?
+||        CMPEQ   .L2    B9, 0, B5             ; c6: out of polls?
+          OR      .L1X   A1, B5, A1            ; c7
+   [!A1]  BNOP    .S1    _qdma_wait_poll, 5    ; c8
+
+          CMPEQ   .L1    A4, A0, A1            ; back, or given up?
+   [ A1]  BNOP    .S2    B3, 5                 ; back: return
+          LDW     .D1T1  *A3, A4               ; given up: c64avc_qdma_timeouts++ (the caller goes on; what the
+          NOP     4                            ; QDMA should have moved is not there)
+          ADD     .L1    A4, 1, A4
+          STW     .D1T1  A4, *A3
           BNOP    .S2    B3, 5
 
         .endif

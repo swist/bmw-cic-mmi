@@ -104,6 +104,9 @@ enum { L1ST_OFF = 0, L1ST_READY = 1, L1ST_TAKEN = 2, L1ST_BLOCKED = 3, L1ST_PAUS
 int l1_setup(struct l1_surface s[L1_NSURF], const char **code);
 /* HMI thread, once the DSP is idle after a stop (hands back first if needed). */
 void l1_surfaces_free(void);
+/* The route starts with the surfaces of the last display: what of l1_setup() depends on the session's picture mode, and a
+ * stretch that was given up is tried again. */
+void l1_restart(void);
 /* The host block's fmt word for this route (0x10 | order << 8 | swapc << 10 | lim << 12): order L1_ORDER, no
  * swap, lim always set (BT.601 limited output), so fmt 0x1010. Order 0 (bytes Cb Y0 Cr Y1, Carmine manual §7.3.4)
  * gives true colours on both CarPlay and the reversing camera because gf_layer_set_surfaces is never called and
@@ -126,19 +129,25 @@ void l1_handback(const char *why);
  *    HmiMain's either is seen first (blocked) or comes after ours (and replaces it).
  *  - fn(CPL_L1AUTO_SHOWN), once it is shown.
  *  - Until the plugin's job takes over, fn(CPL_L1AUTO_MAY) is asked every auto_ms: 0 gives the screen back (capture
- *    bound, then the list {256, 28} unless HmiMain has shown one of its own since).
+ *    bound, then the list {256, 28} unless HmiMain has shown one of its own since; {256} alone if
+ *    fn(CPL_L1AUTO_NO_VIEW) says 1: without a video signal cid 28 is whatever the capture buffer holds, and it shows
+ *    through the menu until HmiMain's own list comes).
  *  - Until then, a list of HmiMain's on display 0 without cid 28 is answered at once, in the hook on HmiMain's thread:
  *    fn(CPL_L1AUTO_MAY) 1 shows ours over it again, 0 gives the screen back (no list: HmiMain's is up).
+ *    From l1_take on too (1 only; 0 is left to the question every auto_ms): the plugin's job after it can wait as long.
  *  - Until then too, once the flip thread has given the screen back (fn said 0, or a cid 28 list came), fn(CPL_L1AUTO_MAY)
  *    is asked on every auto_ms while L1 is not blocked; when it has said 1 for again_ms without a 0 in between, our list
  *    and L1 come back as at the first picture. A show given back again within 2 s doubles that wait (up to 3 s).
  *  - From l1_take on (the plugin's own show: HmiMain's menu surface has alpha 0 then) the question goes on every auto_ms,
  *    so that a camera or parking view never waits for the plugin's next job. 0 binds the capture back, shows {256, 28}
- *    and gives the menu surface its opacity back (HmiMain's SetAlpha had sent alpha 0 on to layermanager). The state is
+ *    (or {256}, as above) and gives the menu surface its opacity back (HmiMain's SetAlpha had sent alpha 0 on to
+ *    layermanager). The state is
  *    L1ST_GIVEN until the plugin has put HmiMain's own alpha and list back (l1_handback, then l1_auto_end). Until then,
  *    and at a camera's list, HmiMain's lists get the menu (256) that its alpha 0 keeps out of them. Until then too, ours
  *    comes back as above once fn(CPL_L1AUTO_MAY) has said 1 for again_ms (the user back while the job still waits).
- *  - l1_handback or a stop disarm it.
+ *  - A picture fn did not allow when it came is shown as soon as fn says 1 (asked every auto_ms), without another one.
+ *  - l1_handback or a stop disarm it. The plugin arms it again once it has hidden the picture and the route goes on: the
+ *    user back on CarPlay's page then has the picture without a job, too.
  * fn runs with the mutex held: it must not call into this file. If the list or the connection fails, the plugin's job
  * shows the picture as without l1_arm. 0 armed. */
 typedef int (*l1_auto_fn)(int ev);
@@ -154,26 +163,47 @@ void l1_auto_back(const char *why);
 void l1_thread_connect(void);
 /* Plugin, right after a show list of its own on display 0. */
 void l1_assert(const char *why);
-/* Screen thread, when the phone's SPS gives a new picture width. The DSP writes a picture narrower than L1_W at
+/* Screen thread, when the phone's SPS gives a new picture size. The DSP writes a picture narrower than L1_W at
  * column 0 of the 1280x480 surfaces and never clears the columns to its right, so L1's window (L1WP / L1WS) is cut to
  * the picture's width and centred; the screen beside it stays black. 0 or L1_W (CarPlay) is the full screen, exactly
  * as before. The window is not written here: l1_flip writes it with each picture's surface, in the same register
  * update, from the width the DSP reports with that picture (CPR_YCC_W). This width stands in only when the DSP does
- * not report one. Takes no lock and never waits. */
-void l1_set_width(unsigned w);
-/* HmiMain's show lists on display 0 so far (through the hook; the plugin's own, by dlsym, are not counted). The
+ * not report one. Takes no lock and never waits.
+ * The height h counts only in a stretched picture mode: for the stretch (l1_quad.h), and, for a picture shown
+ * unstretched all the same, to cut the window to its rows. 0, 0: not known. */
+void l1_set_size(unsigned w, unsigned h);
+/* Before the stream is opened: 1 for screen mirroring's, whose picture has the phone's shape and is never stretched. No
+ * lock either. */
+void l1_set_mirror(int on);
+/* Where the DSP is to write the pictures. commit (rgb_route.c configure(), the DSP idle and the flip thread paused): this
+ * is what it does from the next flip on. */
+struct l1_layout {
+    unsigned quad;                  /* > 0: 1280 x this into l1_quad.h's source surfaces, 0: as they are into L1's */
+};
+void l1_layout(struct l1_layout *l, int commit);
+/* cicplay's worker, at each Connect, before the phone or the plugin hears of the display: its size and maxFPS as offered,
+ * and whether its picture is to be stretched. Then that gets ready now and not when the picture comes (l1_quad_early). */
+void l1_quad_offer(unsigned w, unsigned h, unsigned fps, int stretch);
+/* 1: at most 30 pictures/s are offered: each stretched one stays for two vsyncs (rgb_route.c quad_pace). */
+int l1_quad_paced(void);
+/* 1: the picture to come is to be stretched, and that is not ready yet. */
+int l1_quad_pending(void);
+/* HmiMain's show lists on display 0 so far (through the hook; not the plugin's own, by dlsym, nor those
+ * answered with ours after l1_take). The
  * plugin re-shows its list only when this count changes, since blindly re-showing blanks L1 each time. */
 unsigned long l1_hmi_shows(void);
-/* Plugin, before l1_take: its list over L1 is kept (cid of its menu layer; 0 off, as after l1_handback). While L1 is
+/* Plugin, before l1_arm or l1_take: its list over L1 is kept (cid of its menu layer; 0 off, as after l1_handback). While L1 is
  * ours, HmiMain's lists on display 0 without cid 28 are then not shown at all: each one garbled the picture for a frame
  * or two until the re-assert (seen in the car with the menu layer over L1), and the plugin's own list is the one HmiMain's
- * would be replaced with anyway. Not counted by l1_hmi_shows. */
+ * would be replaced with anyway. Not counted by l1_hmi_shows. The flip thread's own show (l1_arm) uses this cid's list
+ * instead of {CPL_L1_CID_NONE}. */
 void l1_keep_list(int cid);
 /* Flip thread: picture in surface idx (0..L1_NSURF-1) is the new front (re-assert with it while taken), its ycc
  * word (with CPR_YCC_W, the picture's width: L1's window, written in the same update as the surface). 0: done, and
  * the surface that was on screen before is off it (applied at a vsync, or L1 is not on screen): the DSP may be told
  * so (ack). L1_FLIP_LATE: written, but the hardware did not apply it (no vsync in the RUF wait):
- * the old front may still be scanned out, so no ack; called again at the next poll. L1_FLIP_TAKE_FAILED: the take
+ * the old front may still be scanned out, so no ack; called again at the next poll. idx L1_NSURF + i: l1_quad.h's
+ * destination i. L1_FLIP_TAKE_FAILED: the take
  * after a stall failed. Else gf_layer_update's rc (positive; 22 for an idx that is no surface). */
 #define L1_FLIP_TAKE_FAILED (-2)
 #define L1_FLIP_LATE (-3)

@@ -528,7 +528,7 @@ static int im_unmute(const im_io *io, im_ctrl *c) {
 
 /* ---- the menu ---- */
 
-#define IM_MAX_ITEMS 8
+#define IM_MAX_ITEMS 9 /* as many rows as fit above the bottom line */
 #define IM_RESYNC_STEPS 50 /* a bigger jump is the controller restarting its count, not a turn */
 
 typedef struct {
@@ -642,6 +642,35 @@ static int im_write_line(const char *path, const char *line) {
     ok = fprintf(f, "%s\n", line) > 0;
     if (fclose(f) != 0) ok = 0;
     return ok ? 0 : -1;
+}
+
+/* ---- the CarPlay builds on the stick ----
+ * The launcher's /tmp/inst_builds, a line each: "<folder>|<1: it is the one on the CIC, else 0>|<name>". The choice names a
+ * build by its line, from 1 ("cpl <n>"). */
+#define IM_MAX_BUILDS (IM_MAX_ITEMS - 1) /* and Back */
+
+typedef struct {
+    int n, more, on_cic[IM_MAX_BUILDS], line[IM_MAX_BUILDS]; /* more: lines there was no row for */
+    char name[IM_MAX_BUILDS][36];
+} im_builds;
+
+static void im_copy(char *d, const char *s, unsigned n);
+
+static void im_builds_read(const char *path, im_builds *b) {
+    FILE *f = fopen(path, "r");
+    char line[300], *on, *name;
+    int no = 0;
+    memset(b, 0, sizeof *b);
+    if (!f) return;
+    while (fgets(line, sizeof line, f)) {
+        no++;
+        if (!(on = strchr(line, '|')) || !(name = strchr(on + 1, '|'))) continue;
+        if (b->n == IM_MAX_BUILDS) { b->more++; continue; }
+        b->on_cic[b->n] = on[1] == '1';
+        b->line[b->n] = no;
+        im_copy(b->name[b->n++], name + 1, sizeof b->name[0]);
+    }
+    fclose(f);
 }
 
 /* ---- progress lines ----

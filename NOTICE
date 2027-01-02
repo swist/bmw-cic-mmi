@@ -1,7 +1,7 @@
 CPL-CIC_Plugin
 Copyright (C) 2026 CPL-CIC_Plugin contributors
 
-CPL-CIC_Plugin (CPPlugin.so, libcicplay.so, auxsrc, installer scripts: cpl/)
+CPL-CIC_Plugin (CPPlugin.so, libcicplay.so, auxsrc, volbar, installer scripts: cpl/)
 and the DM642 DSP c64avc H.264 decoder/shim blobs (com/c64avc/) are licensed
 under the GNU General Public License, version 3 (cpl/LICENSE and
 com/c64avc/LICENSE; LICENSE in the release zip), except for the separately
@@ -235,6 +235,13 @@ from UxPlay's lib/fairplay_playfair.c:
   Copyright (C) 2026  Omar Roth
 licensed under the GNU Lesser General Public License v2.1 or later, used here
 under the GNU General Public License v3.0 (LGPL-2.1 section 3).
+
+10. stb_image 2.34
+------------------
+Statically linked into CPL/libcicplay.so (cpl/third_party/stb), unchanged.
+https://github.com/nothings/stb
+Public domain (or the MIT License, Copyright (c) 2017 Sean Barrett), as the end
+of stb_image.h says; used here as public domain.
 
 Not included and not covered
 ----------------------------

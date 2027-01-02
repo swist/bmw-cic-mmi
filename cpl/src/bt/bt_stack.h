@@ -60,6 +60,26 @@ int bt_stack_page_bonded(struct bt_stack *bt, int force);
 /* Drops the active RFCOMM/ACL connection (e.g. after AirPlay iAP2 tunnel is up). */
 void bt_stack_drop_link(struct bt_stack *bt);
 
+/* The phone that ran CarPlay left it (its Wi-Fi dropped, it walked away): call it back over Bluetooth, which is what
+ * makes an iPhone that is still or again on our Wi-Fi start CarPlay. peer_mac: that phone ("AA:BB:..."); only it is
+ * called, with the usual back-off when it does not answer, unless a phone was picked on the Phones page (that one
+ * then goes first, the order as usual). Unknown or NULL: the calling order. force 0 leaves a phone marked manually
+ * disconnected alone; force 1 (Connect pressed) clears those marks and the hold-off below. Nothing while a link is up,
+ * a call is out, "add a phone" runs, CarPlay holds a phone, a pairing code is on the screen, or calls are held off.
+ * 0 if a call is due now, -1 if not. */
+int bt_stack_recall(struct bt_stack *bt, const char *peer_mac, int force);
+/* The phone still holds its Bluetooth link, iAP2 went through on it, and CarPlay did not start (after a CIC restart in
+ * the middle of a session the iPhone keeps both of its links and does not act on the CarPlay start): the link is
+ * dropped and, once it is down, that phone is called again as bt_stack_recall calls it. peer_mac: the phone wanted
+ * (NULL or "": the one on the link). force as in bt_stack_recall. Not while iAP2 has not come up on the link yet (a
+ * start still going on), the phone on it is another one, it was disconnected by hand, "add a phone" runs, CarPlay
+ * holds a phone, a pairing code is on the screen, or calls are held off. 0 if the link is being dropped, -1 if not,
+ * -2 if no link is up (nothing logged: bt_stack_recall is the call then). */
+int bt_stack_relink(struct bt_stack *bt, const char *peer_mac, int force);
+int bt_stack_linked(struct bt_stack *bt);   /* 1 while a phone holds its Bluetooth link */
+/* off 1: no call goes out by itself (the car is being switched off) until off 0; one that falls due meanwhile waits. */
+void bt_stack_recall_hold(struct bt_stack *bt, int off);
+
 /* Reconnect policy: suppress auto-paging for peer_mac until cleared or reboot. */
 void bt_stack_mark_manual_disconnect(struct bt_stack *bt, const char *peer_mac);
 void bt_stack_clear_manual_disconnect(struct bt_stack *bt);

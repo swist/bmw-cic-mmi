@@ -368,7 +368,7 @@ static int scan_rfcomm_ch(const uint8_t *p, size_t len)
                    p[i + 3];
             i += 4;
         }
-        if (i + elen > len)
+        if (elen > len - i)   /* not i + elen: it wraps with a 32-bit size_t */
             return -1;
 
         /* DES (type 6): check if it is { UUID16(0x0003), uint8(ch) } or recurse. */

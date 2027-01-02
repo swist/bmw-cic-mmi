@@ -172,6 +172,7 @@ struct airplay_server *airplay_start(const struct airplay_config *config,
         server->cb = *callbacks;
     server->user = user;
     atomic_store(&server->night_mode, -1);
+    pthread_mutex_init(&server->state_lock, NULL);
     pthread_mutex_init(&server->lock, NULL);
     pthread_mutex_init(&server->pair_lock, NULL);
     pthread_mutex_init(&server->back_lock, NULL);
@@ -197,6 +198,7 @@ struct airplay_server *airplay_start(const struct airplay_config *config,
     return server;
 fail:
     ap_srp_ahead_free(server);
+    pthread_mutex_destroy(&server->state_lock);
     pthread_mutex_destroy(&server->lock);
     pthread_mutex_destroy(&server->pair_lock);
     pthread_mutex_destroy(&server->back_lock);
@@ -226,6 +228,7 @@ void airplay_stop(struct airplay_server *server)
     }
     ap_srp_ahead_free(server);
     LOGI(TAG, "AirPlay receiver stopped");
+    pthread_mutex_destroy(&server->state_lock);
     pthread_mutex_destroy(&server->lock);
     pthread_mutex_destroy(&server->pair_lock);
     pthread_mutex_destroy(&server->back_lock);
@@ -499,7 +502,8 @@ int airplay_set_night_mode(struct airplay_server *server, bool night)
 #define CONSTRAINT_USER_INITIATED 500
 
 /* changeModes for Main Screen. A take marks the screen taken (the session's idle checks then expect no screen
- * traffic); an untake clears it. constraint: the take and borrow constraints of a Take. */
+ * traffic) and asked, with its holder unknown until the phone's modesChanged; an untake clears both.
+ * constraint: the take and borrow constraints of a Take. */
 static int change_screen(struct airplay_server *server, bool take, int constraint, const char *reason)
 {
     struct ap_pl *command = ap_pl_dict(), *params = ap_pl_dict();
@@ -523,10 +527,20 @@ static int change_screen(struct airplay_server *server, bool take, int constrain
     int rc = -1;
     if (s) {
         bool was = atomic_load(&s->screen_taken) != 0;
+        if (!take && was && atomic_load(&s->screen_open))   /* before screen_taken goes: ap_screen.c reads both */
+            atomic_store(&s->screen_return_ms, ap_screen_ms());
+        bool asked = atomic_load(&s->screen_asked) != 0;
+        int owner = atomic_load(&s->screen_owner);
         atomic_store(&s->screen_taken, take);
+        atomic_store(&s->screen_asked, take);
+        if (take)
+            atomic_store(&s->screen_owner, AP_SCREEN_OWNER_UNKNOWN);   /* until the phone answers this Take */
         rc = ap_session_command(s, command) == 0 ? 0 : -1;
-        if (rc != 0)
+        if (rc != 0) {
             atomic_store(&s->screen_taken, was);
+            atomic_store(&s->screen_asked, asked);
+            atomic_store(&s->screen_owner, owner);
+        }
     } else {
         ap_pl_free(command);
     }
@@ -537,6 +551,8 @@ static int change_screen(struct airplay_server *server, bool take, int constrain
 
 int airplay_take_screen(struct airplay_server *server, bool take, const char *reason)
 {
+    if (take)
+        airplay_screen_back_cancel(server);   /* one still watching for a late close would give the screen back */
     return change_screen(server, take, CONSTRAINT_USER_INITIATED, reason);
 }
 
@@ -566,12 +582,11 @@ static bool back_stopped(struct airplay_server *server)
     return atomic_load(&server->back_cancel) || atomic_load(&server->stopping);
 }
 
-/* Waits up to ms. 1: a main screen stream was set up since base; 0: not; -1: stopped or no CarPlay session. */
+/* Waits up to ms. 1: a main screen stream was set up since base; 0: not; -1: stopped or no CarPlay session (a
+ * stream set up in a session that has since ended brought nothing back). */
 static int back_wait(struct airplay_server *server, int base, int ms)
 {
     for (int waited = 0;; waited += BACK_POLL_MS) {
-        if (atomic_load(&server->screen_setups) != base)
-            return 1;
         if (back_stopped(server))
             return -1;
         pthread_mutex_lock(&server->lock);
@@ -579,6 +594,8 @@ static int back_wait(struct airplay_server *server, int base, int ms)
         pthread_mutex_unlock(&server->lock);
         if (!live)
             return -1;
+        if (atomic_load(&server->screen_setups) != base)
+            return 1;
         if (waited >= ms)
             return 0;
         struct timespec ts = {0, BACK_POLL_MS * 1000000L};
@@ -609,20 +626,26 @@ static int back_wait_close(struct airplay_server *server, int ms)
     }
 }
 
+/* Each attempt counts only a SETUP 110 after its own Untake (*base, read just before it): one that comes before is
+ * the late answer to an earlier ask, which the phone closes again once it sees the Take in between. */
+
 /* Direct Untake + requestUI (when Main Screen was taken for a hidden display, without mirroring). */
-static int back_direct_attempt(struct airplay_server *server, const char *reason)
+static int back_direct_attempt(struct airplay_server *server, const char *reason, int *base)
 {
+    *base = atomic_load(&server->screen_setups);
     int rc = change_screen(server, false, 0, reason);
     return rc | airplay_request_ui(server, NULL);
 }
 
 /* Take, Untake, requestUI. */
-static int back_attempt(struct airplay_server *server, const char *reason)
+static int back_attempt(struct airplay_server *server, const char *reason, int *base)
 {
+    *base = atomic_load(&server->screen_setups);
     if (change_screen(server, true, CONSTRAINT_ANYTIME, reason) != 0)
         return -1;
     struct timespec ts = {0, BACK_HOLD_MS * 1000000L};
     nanosleep(&ts, NULL);
+    *base = atomic_load(&server->screen_setups);
     int rc = change_screen(server, false, 0, reason);
     return rc | airplay_request_ui(server, NULL);
 }
@@ -646,11 +669,16 @@ static void back_run(struct airplay_server *server)
             return;
         }
         if (closed == 0) {
-            int rc = back_direct_attempt(server, reason);
+            /* The stream is open, so key frames may be asked for and a hide need not stop this thread. */
+            atomic_store(&server->back_running, false);
+            int rc = back_direct_attempt(server, reason, &base);
             (void)airplay_force_key_frame(server);
             LOGI(TAG, "screen back: stream 110 stayed open after %llu ms while taken; sent untake, requestUI and "
                       "forceKeyFrame (rc %d)", (unsigned long long)back_ms_since(t0), rc);
-            return;
+            /* The phone's close for the Take may still come: then it is asked for the screen again. */
+            if (back_wait_close(server, AP_SCREEN_RETURN_MS) <= 0 || atomic_load(&server->screen_setups) != base)
+                return;
+            atomic_store(&server->back_running, true);
         }
         LOGI(TAG, "screen back: in-flight stream 110 close finished at +%llu ms; asking it back",
              (unsigned long long)back_ms_since(t0));
@@ -676,7 +704,7 @@ static void back_run(struct airplay_server *server)
     if (direct_first && !back_stopped(server)) {
         attempt++;
         uint64_t ts = back_ms_since(t0);
-        int rc = back_direct_attempt(server, reason);
+        int rc = back_direct_attempt(server, reason, &base);
         int wait_ms = server->back_wait_ms > 0 ? server->back_wait_ms : BACK_DIRECT_WAIT_MS;
         LOGI(TAG, "screen back: attempt %d/%d (untake, requestUI) sent at +%llu ms (rc %d); waiting %d ms for "
                   "SETUP 110", attempt, total, (unsigned long long)ts, rc, wait_ms);
@@ -697,7 +725,7 @@ static void back_run(struct airplay_server *server)
     for (int n = 0; n < BACK_ATTEMPTS && !back_stopped(server); n++) {
         attempt++;
         uint64_t ts = back_ms_since(t0);
-        int rc = back_attempt(server, reason);
+        int rc = back_attempt(server, reason, &base);
         int wait_ms = server->back_wait_ms > 0 ? server->back_wait_ms : k_back_wait_ms[n];
         LOGI(TAG, "screen back: attempt %d/%d (take, untake, requestUI) sent at +%llu ms (rc %d); waiting %d ms for "
                   "SETUP 110", attempt, total, (unsigned long long)ts, rc, wait_ms);
@@ -751,7 +779,6 @@ static int screen_back_start(struct airplay_server *server, int delay_ms, bool d
 {
     if (!server)
         return -1;
-    airplay_screen_back_cancel(server);
     bool open = false, taken = false;
     pthread_mutex_lock(&server->lock);
     struct ap_session *s = current_session(server);
@@ -761,9 +788,11 @@ static int screen_back_start(struct airplay_server *server, int delay_ms, bool d
     }
     pthread_mutex_unlock(&server->lock);
     if (open && !(direct_first && taken)) {
+        /* A thread still watching for a late close goes on. */
         LOGI(TAG, "screen back: CarPlay's main screen stream is open: nothing to do");
         return 1;
     }
+    airplay_screen_back_cancel(server);
     pthread_mutex_lock(&server->back_lock);
     server->back_start_delay_ms = delay_ms >= 0 ? delay_ms
                                   : (server->back_delay_ms > 0 ? server->back_delay_ms : BACK_DELAY_MS);

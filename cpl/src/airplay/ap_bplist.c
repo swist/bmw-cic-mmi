@@ -182,9 +182,11 @@ bool ap_pl_get_uint(const struct ap_pl *dict, const char *key, uint64_t *out)
         *out = v->u;
         return true;
     }
-    /* Java's Number.longValue() also accepts reals. */
+    /* Java's Number.longValue() also accepts reals, and saturates them (NaN gives 0). */
     if (v->type == AP_PL_REAL) {
-        *out = (uint64_t)(int64_t)v->real;
+        double r = v->real;
+        *out = (uint64_t)(r != r ? 0 : r >= 9223372036854775808.0 ? INT64_MAX
+                          : r <= -9223372036854775808.0 ? INT64_MIN : (int64_t)r);
         return true;
     }
     return false;

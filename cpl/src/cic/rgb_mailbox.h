@@ -43,9 +43,16 @@
 #define CPR_FMT_ORDER(o) (((uint32_t)(o) & 3u) << 8)
 #define CPR_FMT_SWAPC    0x400u
 #define CPR_FMT_LIM      0x1000u
+/* The stretch (l1_quad.h): the DSP writes a picture 640, 720, 800 or 840 wide and exactly height high 1280 wide, and says so in its ycc
+ * word (CPR_YCC_STRETCH); any other picture as without the bit. Order 0 only. */
+#define CPR_FMT_STRETCH  0x2000u
+/* Host block +0x34 (CPR_H_FLAGS): the DSP does not wait for BMW's video output (its
+ * RGBOUT_HF_TVOFREE): above CPL_PIC_TVO_FPS pictures a second, see cpl_plan.h. */
+#define CPR_HF_TVOFREE   0x1000u
 /* DSP block +0x78 (CPR_D_YCC), the YCbCr parameters of the picture of done_seq: */
 #define CPR_YCC_VALID    0x80000000u
 #define CPR_YCC_FULL     0x1u            /* output samples full range (else limited) */
+#define CPR_YCC_STRETCH  0x2u            /* widened to 1280 (CPR_FMT_STRETCH) */
 #define CPR_YCC_MC(w)    (((w) >> 8) & 0xffu)   /* the stream's matrix_coefficients (2 when absent) */
 #define CPR_YCC_SFULL    0x10000u        /* the stream's video_full_range_flag */
 #define CPR_YCC_REMAT    0x20000u        /* re-matrixed BT.709 -> BT.601 */
@@ -65,7 +72,7 @@ enum {
      * per frame record (cpr_frame_sent); the DSP reads the block twice until both reads
      * agree, and skips the output while sent - decoded >= 2. */
     CPR_H_SENT,
-    /* +0x34: DSP flags, always 0 (the DSP does not read them). */
+    /* +0x34: DSP flags (CPR_HF_*), written at each session's start; 0 up to CPL_PIC_TVO_FPS. */
     CPR_H_FLAGS,
     /* +0x38: buf_bus[2]. At a configuration it is the buffer on the layer (the front,
      * if any): the DSP reaches it third, which needs an ack beyond the configuration's. */
@@ -143,12 +150,21 @@ uint32_t cpr_mailbox_bus(void);
 /* Worker: whether this Connect offered the RGB route (video_dsp.c sends the SEI only then). */
 void cpr_set_stream_on(int on);
 int cpr_stream_on(void);
+/* Worker, at each Connect: whether the sessions from here on set CPR_HF_TVOFREE. */
+void cpr_set_tvofree(int on);
 
 /* video_open (a new /cpl_live stream): a new session id (never 0, never the last one),
  * written to the host block's session word. Returns it, or 0 when the route is off. */
 uint32_t cpr_session_begin(void);
+/* rgb_route.c, before it configures: with no stream open, the id the next one will have. That stream's
+ * cpr_session_begin takes it as it is, so the route need not be configured a second time, which only a job on the HMI
+ * thread does (up to 7 s later while the CIC starts, and no picture until then). Nothing while a stream is open. */
+void cpr_session_ahead(void);
 /* The current session id (0 = none) and a counter that changes with every new session. */
 uint32_t cpr_session(unsigned *gen);
+
+/* 1 once the DSP has written a picture of the current session into a surface. */
+int cpr_picture_done(void);
 
 /* The SEI for the current session as a 4-byte-length-prefixed NAL (the frame record's
  * form): writes 4 + CPR_SEI_LEN bytes and returns that, or 0 when nothing is to be sent
@@ -163,6 +179,14 @@ size_t cpr_sei_record(uint8_t *out, size_t cap, uint32_t *session, uint32_t *bus
  * access unit reached video_frame, kept for the last CPR_ARRIVALS records (latency). */
 #define CPR_ARRIVALS 512u
 void cpr_frame_sent(uint32_t sei_session, uint64_t arrival_us);
+/* Reserve/rollback pair for video_dsp.c so CPR_H_SENT is published before r->wpos becomes
+ * visible to a higher-priority reader, and rolled back if the ring put fails. */
+struct cpr_sent_tok {
+    uint32_t session;
+    int state;
+};
+struct cpr_sent_tok cpr_frame_reserve(uint32_t sei_session, uint64_t arrival_us, uint32_t *tag_out);
+void cpr_frame_rollback(struct cpr_sent_tok tok);
 /* The record's tag, asked before it is put: session (low 16 bits) << 16 | 1 when cpr_frame_sent will
  * count it, else 0. cicaalive drops waiting records to catch up and reports those that counted in the
  * ring header's pad[3] as session << 16 | dropped (mod 2^16). cpr_reader_dropped(that word) takes them off the sent count: they never reach the decoder, and with sent - decoded >= 2 for
@@ -185,6 +209,13 @@ struct cpr_config {
 };
 void cpr_host_configure(const struct cpr_config *c);
 void cpr_host_disable(void);
+/* Clears stale CPR_D_STATE and CPR_D_LAST_ERR in the mailbox (e.g. after a dead/rebooted DSP
+ * left CPR_D_STATE == 1 while CPR_H_ENABLE == 0). */
+void cpr_clear_dsp_state(void);
+/* Async-signal-safe emergency disable for process exit and fatal signal handlers: lockless
+ * volatile stores clearing CPR_H_ENABLE and CPC_H_ENABLE before HmiMain's anonymous mailbox
+ * page is reclaimed. */
+void cpr_emergency_disable(void);
 
 /* Carmine BAR2 as read by cpr_prepare (0 if not read). */
 struct cpr_bar {

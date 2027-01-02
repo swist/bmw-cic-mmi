@@ -38,10 +38,14 @@
 #define CPL_AUXSRC CPL_DIR "/auxsrc"
 #define CPL_AUXSRC_STATE "/dev/shmem/cpl.auxsrc"
 #define CPL_NOSVS_ON CPL_DIR "/nosvs.on"
-/* Experiments with what music is offered as over Wi-Fi (cicplay.c offer_codecs), read at each Connect:
- * no AAC-LC (LPCM is left), and ALAC as well (logged if the phone picks it, not played). */
-#define CPL_WIFI_PCM_ON CPL_DIR "/wifi_pcm.on"
-#define CPL_WIFI_ALAC_ON CPL_DIR "/wifi_alac.on"
+/* Spawns of auxsrc nosvs, one a second, before the plugin gives up: one failed
+ * while the CIC started (pid -1 at 9.8 s) and auxsrc dec2 ran 13 s later. 12
+ * fit into the shorter of the auto-open thread's waits. */
+#define CPL_NOSVS_SPAWN_TRIES 12
+/* Experimental opt-in switch (off by default): patch apnnav in RAM for the
+ * current boot so CarPlay navigation prompts on 0x58 are accepted on Asian
+ * CICs. */
+#define CPL_APNNAV_ON CPL_DIR "/apnnav.on"
 /* The echo canceller's filter length in its frames of 8 ms (libsse
  * sse_AECFiltLen, 2..64). libsse's own default is 6 (~48 ms of echo), which is
  * too short for the cabin echo tail on B1107-501-1121A; 16 covers 128 ms. If
@@ -50,10 +54,11 @@
 /* Written by libcicplay: the CIC's libsse.so with its costly functions replaced (src/cic/aec_sse_fast.h). */
 #define CPL_AEC_LIB CPL_DIR "/libsse_fast.so"
 /* Written by libcicplay, not the stick: where the echo was (ms after the
- * reference) early in the last call that found it, so the first call after a
- * restart starts there (voice_qnx.c echo_load). Kept with the AirPlay state,
+ * reference, the clocks' drift taken out) in the last call that found it, so the
+ * first call after a restart starts there (voice_qnx.c echo_load). Not the
+ * echo_ms.txt of earlier versions, which has the drift in it. Kept with the AirPlay state,
  * which the installer never touches. */
-#define CPL_ECHO_MS_TXT CPL_STATE_DIR "/echo_ms.txt"
+#define CPL_ECHO_MS_TXT CPL_STATE_DIR "/echo_path_ms.txt"
 /* Display lead passed to cicaalive ("vlead=N"): how long after its ring arrival
  * a picture is due. 150 ms covers slow P pictures (typical decode 43-49 ms,
  * peaks up to ~150 ms); later pictures are shown as soon as decoded. */
@@ -122,9 +127,15 @@
   3 /* failed USB watches while io-usb is up -> "noUSB" until the button */
 #define CPL_AUTO_USB_RETRY_MS 10000
 #define CPL_AUTO_OK_MS 10000
+/* The phone left with its picture on the screen: the display stops this long after, not with the session, which stays
+ * for screen mirroring and calls the phone back. In logs a phone back from a short drop needed up to 21 s, any other
+ * 35 s or more. */
+#define CPL_PHONE_GONE_MS 25000
 /* The automatic Connect's job has not run on the HMI thread: given up after
  * CPL_AUTO_JOB_MS, but after CPL_AUTO_JOB_MAX_MS while the session started ahead of
- * it is alive (seen: 30.3 s in the queue, with the phone connected after 12). */
+ * it is alive (seen: 30.3 s in the queue, with the phone connected after 12).
+ * CPL_AUTO_JOB_MAX_MS is also how long a display start that has not begun waits
+ * while its session is alive (seen: 71 s). */
 #define CPL_AUTO_JOB_MS 20000
 #define CPL_AUTO_JOB_MAX_MS 120000
 #define CPL_AUTO_COOLDOWN_MS                                                   \
@@ -132,7 +143,10 @@
 #define CPL_AUTO_MAX_FAILS                                                     \
   2 /* automatic starts in a row without a picture -> paused */
 #define CPL_USB_AGAIN_MAX                                                      \
-  3 /* automatic Connects after a USB hang, per CIC start */
+  3 /* automatic Connects after a USB hang, in a row */
+#define CPL_USB_AGAIN_OK_MS                                                    \
+  300000 /* a session that ended this long after its first picture: the count \
+            starts again */
 #define CPL_USB_AGAIN_GIVE_UP_MS 30000
 /* Clamp R on after the session it ended: the automatic Connect is given up this long after (the old session's close
  * and the cooldown come first). */
@@ -202,11 +216,14 @@
   3000 /* 0x31 wanted this long from a voice-key press sent as Siri, before    \
           the phone opens the mic (typically 0.3..0.8 s after the press) */
 #define CPL_VOICE_ACK_MS                                                       \
-  5000 /* no answer to a 0x31 / 0x80 request by then: taken as granted /       \
-          released */
+  5000 /* no answer to a 0x31 / 0x58 request by then: granted only if the      \
+          connection table lists it; a release: taken as released */
 #define CPL_VOICE_TRIES                                                        \
-  3 /* 0x31 refused this many times in one voice episode: given up */
+  3 /* 0x31 refused this many times in one voice episode: asked for again      \
+       only while the phone has the mic open, every CPL_VOICE_SLOW_MS; not     \
+       answered at all the last time: given up */
 #define CPL_VOICE_RETRY_MS 3000
+#define CPL_VOICE_SLOW_MS 5000
 #define CPL_MEDIA_TRIES                                                        \
   3 /* the media connection 0x80 requested again after voice, at most */
 #define CPL_MEDIA_RETRY_MS 2000
@@ -238,6 +255,9 @@
 #define CPL_LIVE CPL_DIR "/cicaalive"
 #define CPL_DSPLOAD CPL_DIR "/dspload"
 #define CPL_DSP_IMG CPL_DIR "/dvd_dm642_cpl.bin"
+/* The H.264 decoder blob dspload puts into CPL_DSP_IMG ("patch") and checks it against ("on", "force"); installed by
+ * the stick (h264blob*.bin for the car's DSP image). dspload includes this file for it. */
+#define CPL_DSP_BLOB CPL_DIR "/h264blob.bin"
 #define CPL_LIVE_STOP "/dev/shmem/cpl.live.stop"
 /* cicaalive's exit status when the DSP is stuck (a stream buffer never given back, or stream 0x20 still held by an
  * earlier session): only a DSP reboot frees it, so the next session reboots the DSP (dsp_patch_ensure). The same
@@ -263,17 +283,24 @@
 #define CPL_MODEL "CIC HIGH"
 #define CPL_MANUFACTURER "bmw-cic-carplay"
 
-/* Screen offered to the phone (read at each Connect, cicplay.c): always
- * 1280x480 with one 1280x480 view area (CPL_WIDE_WIDTH), the native L1 route.
+/* Screen offered to the phone: the panel's own, CPL_PANEL_W x CPL_PANEL_H,
+ * one view area of the same size, the native L1 route.
+ * With split.on a second one, CPL_SPLIT_WIDTH (or
+ * CPL_SPLIT_TXT) wide, for beside the CIC's split screen (cpl_split.cpp).
  * CPL_WIDTH / CPL_UI_WIDTH are only the video ring header's nominal size
  * (video_dsp.c) and the offer's starting values, which cicplay.c replaces.
  * Physical size: the 8.8" 8:3 panel, 209 x 78 mm (computed from the diagonal:
  * 209.3 x 78.5; larger values cause iOS to draw small controls beside a huge
  * map). */
+#define CPL_PANEL_W 1280
+#define CPL_PANEL_H 480
 #define CPL_WIDTH 800
 #define CPL_HEIGHT 480
 #define CPL_UI_WIDTH 720
-#define CPL_WIDE_WIDTH 1280
+#define CPL_SPLIT_WIDTH 760 /* what the CIC's split screen leaves: the arc of its pane starts at 764 at the top */
+#define CPL_SPLIT_WIDTH_NO_ARC 838 /* the pane starts at 838, with a black line, and lies over CarPlay */
+/* 760, 800 or 840 in place of these two: wider runs under the pane's arc instead of leaving black beside it */
+#define CPL_SPLIT_TXT CPL_DIR "/split_width.txt"
 #define CPL_WIDE_MM_W 209
 #define CPL_WIDE_MM_H 78
 /* maxFPS offered to the phone. 10 leaves headroom for the DM642 decoder so the
@@ -281,19 +308,55 @@
  * replaces it. */
 #define CPL_FPS 10
 #define CPL_FPS_TXT CPL_DIR "/maxfps.txt"
+/* Written only when the graphics chip was seen to hang on a drawing of a
+ * stretched picture mode: the stretch stays off in the CIC's next start, which
+ * deletes it (l1_quad.c). Also deleted, at a later start of the CIC, when
+ * CarPlay is opened in a mode without the stretch. */
+#define CPL_STRETCH_MARK CPL_DIR "/stretch.hang"
 /* outputLatencyMicros declared in /info for the media streams (100 "media",
  * 102). 0 as DiPlay and Apple's receiver SDK stub declare, although the DRA300
  * path adds its 200 ms FIFO, up to 147 ms with the DSP (pull) and the DSP's own
  * buffer (not measured). What iOS does with a non-zero value is not known. */
 #define CPL_MEDIA_LATENCY_US 0
 
-/* Switch: with popups.on (CPLSET on the stick) the HMI menu layer (cid 256) stays, while CarPlay is shown, in the
+/* Switch: with popups.on (CIC messages on the Settings page, or CPLSET on the stick) the HMI menu layer (cid 256) stays, while CarPlay is shown, in the
  * show list, above L1, instead of alpha 0 and the list {CPL_L1_CID_NONE}, so HmiMain's popups show over CarPlay; page
  * 410 is put in TUI full screen meanwhile (cpl_hmi.cpp, fs_request). Read when CarPlay is shown. */
 #define CPL_POPUPS_ON CPL_DIR "/popups.on"
+/* Switch (Settings' "Radio with CarPlay", or CPLSET on the stick): with keeppic.on, another audio source picked in the
+ * CIC (RADIO, ...) while CarPlay plays no longer ends CarPlay's display: the player goes on with its picture hidden
+ * while the CIC shows its own screens and shown again on the CarPlay page, over the other source's sound; the phone's
+ * media is paused. A display start leaves a source that plays alone too. Playback started in CarPlay takes the sound
+ * (cpl_keep.h). Read at each display start; the settings row acts at once. */
+#define CPL_KEEPPIC_ON CPL_DIR "/keeppic.on"
+/* Louder speech (Settings' "Speech volume", or CPLSET on the stick): dB added to prompts and Siri, 0, 3, 6 or 9; without
+ * the file 6. Calls get none: it would add to the echo. Read when a phrase starts (voice_gain.h). */
+#define CPL_VOICEGAIN_TXT CPL_DIR "/voicegain.txt"
+/* Switch: popups.on, and the CIC's split screen may stay open beside CarPlay (cpl_split.cpp). The installer then takes
+ * CPPlugin-split.xml. */
+#define CPL_SPLIT_ON CPL_DIR "/split.on"
+/* Switch, with split.on: no arc at the pane's left edge while CarPlay has the focus, and CPL_SPLIT_WIDTH_NO_ARC. */
+#define CPL_SPLIT_ARC_OFF CPL_DIR "/split_arc.off"
+/* Switch, with split.on: no album cover in the pane's entertainment details, and the iPhone is not asked for it
+ * (cpl_cover.h). Read at each Connect. */
+#define CPL_COVER_OFF CPL_DIR "/cover.off"
+
+/* The volume is shown for 3 s after each change (volbar_hook.c). Switch: volbar.off (Volume bar on the Settings page) = not.
+ * CPL_VOLBAR_MARK is only there while that starts: found at two starts in a row, it is switched off. */
+#define CPL_VOLBAR CPL_DIR "/volbar"
+#define CPL_VOLBAR_OFF CPL_DIR "/volbar.off"
+#define CPL_VOLBAR_MARK CPL_DIR "/volbar.run"
+/* The statistics box (statbox.c), started when OPTION is held over CarPlay. */
+#define CPL_STATBOX CPL_DIR "/statbox"
+
+/* Switch, experimental: the phone is offered a touchscreen beside the knob (which stays the primary input), and a tilt
+ * to the left or right is sent as a swipe across the picture instead of a held tilt. Read at each Connect. */
+#define CPL_TOUCH_ON CPL_DIR "/touch.on"
+/* The ends of its scales in this car, as learned: source, channel (audio connection), max and min of each. */
+#define CPL_VOLBAR_JSON CPL_DIR "/volbar.json"
 
 /* Native 1280x480 route, the only CarPlay video route: the phone is offered
- * 1280x480 (one 1280x480 view area, CPL_WIDE_MM_W x CPL_WIDE_MM_H), and the DSP writes YCbCr 4:2:2 into surfaces of our own on
+ * the picture mode's size (CPL_WIDE_MM_W x CPL_WIDE_MM_H), and the DSP writes YCbCr 4:2:2 into surfaces of our own on
  * hardware layer L1 (gf 6), which converts to RGB itself. A Connect is refused
  * when the mailbox or BAR2 is missing; when L1 or the DSP fails the display
  * stops with a status, the capture bound back. While the picture is shown the
@@ -332,13 +395,17 @@
  * (l1_layer.h l1_arm). On the flip thread. */
 #define CPL_L1AUTO_MAY 0   /* may our picture be on screen now? 1 yes */
 #define CPL_L1AUTO_SHOWN 1 /* it is (the return value is not used) */
+/* The screen goes back to the HMI: 1 only if the user has left for another page
+ * and no camera, parking or video view is up; 0 also when that is not known. */
+#define CPL_L1AUTO_NO_VIEW 2
 
 /* cicplay_input(kind, a, b) kinds (plugin -> libcicplay). Queued: the call
  * returns at once, a libcicplay thread sends it to the phone. */
 #define CICPLAY_IN_KNOB 1 /* a = wheel detents (signed), b = 0 */
 /* Held tilt: a = x (-1 west, 1 east), b = y (-1 north, 1 south), sent as full
  * deflection; 0, 0 = let go. It stays until the next IN_TILT (the wheel and
- * buttons carry it). 0, 0 is taken even when the queue is full. */
+ * buttons carry it). 0, 0 is taken even when the queue is full. With
+ * CPL_TOUCH_ON a west or east one is one swipe, sent at once, and holds nothing. */
 #define CICPLAY_IN_TILT 2
 /* Which side the driver sits on, told to the phone in /info's rightHandDrive at
  * session start (iOS puts CarPlay's dock on the driver's side). One digit: 0
@@ -359,6 +426,24 @@
 #define CICPLAY_IN_LOCATION                                                    \
   9 /* a = latitude, b = longitude, CIC units (2^32 = 360 deg) */
 #define CICPLAY_IN_REQUEST_UI 10 /* a = CPL_UI_* target, b = 0 */
+/* Wireless: calling the phone back over Bluetooth after it left CarPlay (the session waits for it). Taken at once, not
+ * queued; -1 without a session or for another a. b = 0. */
+#define CICPLAY_IN_RECALL 11
+#define CPL_RECALL_HOLD 0  /* the car is being switched off (Clamp R): no call until CPL_RECALL_ALLOW */
+#define CPL_RECALL_ALLOW 1 /* calls allowed again (the state each session starts in) */
+#define CPL_RECALL_NOW 2   /* Connect pressed while waiting: call now, also a phone disconnected by hand */
+
+/* cicplay_last_end(): how the last session ended. Bit CICPLAY_END_WIRELESS: it was a wireless session; the low byte
+ * one of CICPLAY_END_*. Set as the session ends, back to CICPLAY_END_NONE when the next one starts. */
+#define CICPLAY_END_WIRELESS 0x100
+#define CICPLAY_END_NONE 0             /* no session has ended yet */
+#define CICPLAY_END_STOPPED 1          /* asked to stop (CICPLAY_IN_BYEBYE) */
+#define CICPLAY_END_DONGLE_UNPLUGGED 2 /* the Wi-Fi dongle was unplugged */
+#define CICPLAY_END_DONGLE_FAILED 3    /* the Wi-Fi dongle stopped answering, still plugged in */
+#define CICPLAY_END_OPEN_FAILED 4      /* the dongle, its Bluetooth, the wireless start or AirPlay did not start */
+#define CICPLAY_END_NO_AIRPLAY 5       /* the phone did not come to AirPlay within the time */
+#define CICPLAY_END_LINK 6             /* wired: the iPhone was not opened, or its iAP2 did not start or ended */
+#define CICPLAY_END_OTHER 7            /* anything else */
 
 #define CPL_UI_MAPS 0 /* requestUI url="maps:" (CarPlay Maps / navigation) */
 #define CPL_UI_NOW_PLAYING                                                     \
@@ -387,6 +472,11 @@
 #define CPL_LOC_HAS_HDOP (1u << 3) /* hdop_x10: HDOP * 10 (e.g. 12 -> 1.2) */
 #define CPL_LOC_HAS_UTC                                                        \
   (1u << 4) /* year/month/day/hour/minute/second (GPS UTC) */
+#define CPL_LOC_REPEAT                                                         \
+  (1u << 5) /* sent only when it changes: libcicplay repeats it while stopped */
+#define CPL_LOC_ALIGN                                                          \
+  (1u << 6) /* the Asian navigation's: libcicplay aligns it to the GPS         \
+               receiver's before use (nav_align.h) */
 
 struct cpl_location {
   int lat;

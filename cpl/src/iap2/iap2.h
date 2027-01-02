@@ -191,11 +191,12 @@ struct iap2_callbacks {
    * during the call; see iap2_wire.h for a reader. */
   void (*on_message)(void *user, enum iap2_link link, uint16_t message_id,
                      const uint8_t *body, size_t len);
-  /* Now-playing artwork from the file transfer session. len 0 means the
-   * artwork was cleared. Called on the pump thread; do not call any iap2_*
-   * function from it. */
-  void (*on_artwork)(void *user, enum iap2_link link, const uint8_t *data,
-                     size_t len);
+  /* Now-playing artwork from the file transfer session, under the id the
+   * now-playing update names it by. len 0 means the artwork was cleared.
+   * Called on the pump thread; do not call any iap2_* function from it.
+   * Only with this callback is the phone asked for artwork. */
+  void (*on_artwork)(void *user, enum iap2_link link, int transfer_id,
+                     const uint8_t *data, size_t len);
   /* The phone started (non-zero) or stopped wanting location: feed
    * iap2_send_location while it does. Tunnel and USB links only. */
   void (*on_location_wanted)(void *user, int wanted);
@@ -239,9 +240,12 @@ struct iap2_client *iap2_wired_start(struct cp_stream *carkit,
 int iap2_attach_tunnel(struct iap2_client *client, struct cp_stream *tunnel);
 
 /* Sends NMEA text (one or more "$...*hh\r\n" sentences) as 0xFFFB
- * LocationInformation on the tunnel link, or the USB link when wired. Returns
- * 0, or -1 if the phone has not asked for location or the link is down. Any
+ * LocationInformation on the tunnel link, or the USB link when wired: each
+ * sentence in a message of its own (an iPhone was reported to ignore sentences
+ * joined in one message). Returns 0, or -1 if the phone has not asked for
+ * location, a sentence is over IAP2_NMEA_MAX bytes or the link is down. Any
  * thread except an iap2 callback. */
+#define IAP2_NMEA_MAX 160
 int iap2_send_location(struct iap2_client *client, const char *nmea);
 
 /* Drops the Bluetooth link once the tunnel has taken over. Does not wait;

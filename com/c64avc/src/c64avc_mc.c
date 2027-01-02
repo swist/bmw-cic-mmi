@@ -441,7 +441,8 @@ C64_INLINE void mc_qdma_wait(c64avc_l2scr_t *scr)
     if (csr & 1u) {
         CSR = csr;
     }
-    while (*mdst != seq) {
+    if (*mdst != seq) {
+        c64avc_qdma_wait_slow(mdst, seq);
     }
 #else
     c64avc_qdma_wait(scr);
@@ -573,7 +574,7 @@ C64_HOT static C64_NOINLINE void mc_job_submit(c64avc_dec_t *dec, const c64avc_m
     cbuf_stride = (cfetch_w + 3u) & ~3u;
 
     src_uv = pic->uv + (ptrdiff_t)cref_y * (ptrdiff_t)C64AVC_DPB_STRIDE_UV
-                     + (ptrdiff_t)(cref_x << 1);
+                     + (ptrdiff_t)cref_x * 2;
 
     c64avc_qdma_copy_2d(ref_y_buf, buf_stride, src_y, C64AVC_DPB_STRIDE_Y, buf_stride, fetch_h);
     c64avc_qdma_copy_2d(ref_uv_buf, cbuf_stride, src_uv, C64AVC_DPB_STRIDE_UV, cbuf_stride, cfetch_h);

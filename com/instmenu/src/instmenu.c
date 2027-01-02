@@ -3,12 +3,14 @@
  *
  *   instmenu [cpl] [aa] [has-cpl] [has-aa]
  *                         the menu: "CIC MMI", under it the stick's version and whether the CIC
- *                         supports the plugins (codingtool reads REMOTE_HMI aktiv; read only),
+ *                         supports the plugins (codingtool reads REMOTE_HMI aktiv; read only; else
+ *                         "Coding: REMOTE_HMI not aktiv" or "... not read", the whole menu still offered),
  *                         and the running HmiMain is a build CarPlay has a profile for (instmenu_build.h;
  *                         else the menu is only Extract FS0 and Close, under "CIC Unsupported"),
  *                         then Install both (when the stick carries both plugins; Update both
  *                         when both are installed), Install CarPlay, Install Android Auto (cpl,
  *                         aa: what the stick carries; Update ... for one that is installed),
+ *                         Choose CarPlay build (more than one on the stick, /tmp/inst_builds: a list of them),
  *                         Uninstall CarPlay, Uninstall Android Auto (has-cpl, has-aa: what is
  *                         installed on the CIC; each asks once more), Config, Close. Config:
  *                         Auto-open and Drive side (LHD/RHD) toggles (CarPlay installed or on the
@@ -20,7 +22,7 @@
  *                         restarts the CIC) or Later. Every text on the screen but the bottom left line:
  *                         instmenu_text.h.
  *                         The choice goes to
- *                         /tmp/inst_choice ("both", "cpl", "aa", "uncpl", "unaa", "cancel", or
+ *                         /tmp/inst_choice ("both", "cpl", "cpl <line of /tmp/inst_builds>", "aa", "uncpl", "unaa", "cancel", or
  *                         "none <code>" when there is no menu), then the progress of /tmp/inst_progress is shown until
  *                         it says it is done. Bottom right of the menus: the launcher's copy of the
  *                         plugins' logs to the stick (/tmp/inst_logs).
@@ -45,7 +47,7 @@
  * press is not lost while the menu is held up) and the stick (stick_main: the log and the look
  * whether the stick is there, which can take seconds while the plugins' logs are copied to it).
  *
- * Log: /fs/usb0/INSTMENU.TXT (appended: a cancelled menu and the install's own run both stay). */
+ * Log: INSTMENU.TXT on the stick (appended: a cancelled menu and the install's own run both stay). */
 #include "instmenu_core.h"
 #include "instmenu_build.h"
 #include "instmenu_cic.h"
@@ -103,17 +105,13 @@ extern int lmgrGetVfb(int cid, int out[3]);
 extern int lmgrUpdateVfb(int cid);
 extern int lmgrShowDisplayables(int *cids, int n, int display);
 
-#define USB "/fs/usb0"
-#define PAYDIR USB "/INSTMENU"
-#define LOGF USB "/INSTMENU.TXT"
 #define CHOICE "/tmp/inst_choice"
 #define PROGRESS "/tmp/inst_progress"
 #define STATEF "/tmp/instmenu.state"
 #define LOGSTATUS "/tmp/inst_logs"
 #define REBOOTF "/tmp/inst_reboot"
-#define CICVER USB "/CICVER"
+#define BUILDS "/tmp/inst_builds"
 #define CPL_DIR "/mnt/hbdebug/cpl"
-#define STICK_CPLSET USB "/CPLSET"
 #define FS0_DEV "/dev/fs0"
 #ifndef IM_VERSION /* the stick's version, given by the build */
 #error "IM_VERSION not defined: build with -DIM_VERSION='\"YYYY.M.D\"'"
@@ -195,7 +193,24 @@ static unsigned long now_ms(void) {
 
 /* ---- the stick: its own thread ---- */
 
-static int stick_look(void) { return access(PAYDIR, F_OK) == 0; }
+/* The stick: INST_STICK, the folder the CIC's script launcher ran copie_scr.sh from (the launcher passes it on). No
+ * fixed path and no search: with two sticks in, either could be taken. -1 when it is not an absolute path that fits. */
+static char g_usb[96], g_paydir[128], g_logf[128], g_cicver[128], g_cplset[128];
+static char g_fs0_part[160], g_fs0_img[160];
+static int stick_paths(void) {
+    const char *u = getenv("INST_STICK");
+    if (!u || *u != '/' || strlen(u) >= sizeof g_usb) return -1;
+    strcpy(g_usb, u);
+    snprintf(g_paydir, sizeof g_paydir, "%s/INSTMENU", g_usb);
+    snprintf(g_logf, sizeof g_logf, "%s/INSTMENU.TXT", g_usb);
+    snprintf(g_cicver, sizeof g_cicver, "%s/CICVER", g_usb);
+    snprintf(g_cplset, sizeof g_cplset, "%s/CPLSET", g_usb);
+    snprintf(g_fs0_part, sizeof g_fs0_part, "%s/fs0.img.part", g_cicver);
+    snprintf(g_fs0_img, sizeof g_fs0_img, "%s/fs0.img", g_cicver);
+    return 0;
+}
+
+static int stick_look(void) { return access(g_paydir, F_OK) == 0; }
 
 /* A flag two threads use. */
 static int flag_get(pthread_mutex_t *mx, const int *f) {
@@ -451,23 +466,30 @@ static void text(int x, int y, const char *s, int sc, gf_color_t c) {
 }
 
 /* See NOTICE */
-#define BG_LEN 167
-#define BG_SUM 0x16aead9fu
+#define BG_LEN 251
+#define BG_SUM 0x724b2801u
 static const unsigned char kBg[] = {
     0xcf, 0xc1, 0xd2, 0xd6, 0xac, 0xc2, 0xff, 0xba, 0xbb, 0x91, 0xe1, 0x93,
-    0x8a, 0x34, 0x0d, 0x6d, 0x74, 0x6e, 0x50, 0x07, 0x55, 0x57, 0x51, 0x23,
-    0x47, 0x17, 0x33, 0x03, 0x0d, 0x23, 0x45, 0x4a, 0x8f, 0xe8, 0xf6, 0xe8,
-    0xd5, 0xcd, 0xcc, 0xde, 0xd3, 0xad, 0xa0, 0xb4, 0xab, 0x85, 0x86, 0xe4,
-    0xb1, 0x89, 0x77, 0x69, 0x79, 0x5d, 0x26, 0x17, 0x27, 0x52, 0x49, 0x34,
-    0x27, 0x2a, 0x2d, 0x54, 0x23, 0x19, 0x1f, 0x16, 0xc3, 0xe9, 0xfc, 0xfe,
-    0xf8, 0xd7, 0xa1, 0xfa, 0xd8, 0xb3, 0xaf, 0xa3, 0xbc, 0xe5, 0xd1, 0xe0,
-    0xbb, 0x99, 0x92, 0x63, 0x7e, 0x73, 0x7a, 0x4f, 0x4c, 0x43, 0x04, 0x0c,
-    0x76, 0x46, 0x18, 0x68, 0x19, 0x09, 0x01, 0x7c, 0x10, 0xa9, 0xf1, 0xf7,
-    0xfb, 0xaa, 0xd7, 0xcf, 0xc1, 0xce, 0xb6, 0xb9, 0xe3, 0xe0, 0xd5, 0x95,
-    0x8e, 0x86, 0x82, 0x72, 0x7d, 0x4f, 0x63, 0x71, 0x4e, 0x49, 0x5d, 0x49,
-    0x4b, 0x1b, 0x38, 0x3f, 0x2e, 0x17, 0x3f, 0x17, 0x14, 0xf0, 0x8d, 0xfd,
-    0xef, 0xe5, 0xce, 0xc5, 0xdf, 0x88, 0x8d, 0xf6, 0xc7, 0xa1, 0xb9, 0x8b,
-    0x9a, 0xfa, 0x8d, 0xca, 0x60, 0x34, 0x2a, 0x37, 0x42, 0x41, 0x4c,
+    0x97, 0x74, 0x68, 0x60, 0x7c, 0x73, 0x55, 0x4b, 0x4b, 0x49, 0x4a, 0x23,
+    0x37, 0x36, 0x37, 0x03, 0x07, 0x13, 0x18, 0x74, 0xe4, 0xff, 0xa7, 0x90,
+    0xc2, 0xc9, 0xdd, 0xc5, 0x90, 0xa0, 0xa4, 0xbc, 0xbc, 0xea, 0xa4, 0x86,
+    0x94, 0x98, 0x50, 0x38, 0x25, 0x12, 0x7b, 0x43, 0x5f, 0x40, 0x5e, 0x21,
+    0x21, 0x3e, 0x3e, 0x35, 0x03, 0x1e, 0x16, 0x1b, 0x8b, 0xcc, 0xe0, 0xe2,
+    0xcf, 0xcc, 0xea, 0xff, 0xb3, 0x84, 0xb2, 0xba, 0xb6, 0xb4, 0xa6, 0xd3,
+    0xc0, 0xf2, 0x99, 0x74, 0x7b, 0x7a, 0x61, 0x58, 0x23, 0x76, 0x42, 0x52,
+    0x29, 0x0e, 0x32, 0x29, 0x09, 0x0d, 0x1c, 0x7c, 0x1a, 0xeb, 0xf1, 0xff,
+    0xf8, 0xce, 0xde, 0xc1, 0xdb, 0xd5, 0xc9, 0x82, 0xb0, 0xab, 0xb7, 0x8b,
+    0x84, 0xcd, 0xc9, 0x08, 0x60, 0x53, 0x64, 0x6a, 0x5c, 0x40, 0x56, 0x6c,
+    0x20, 0x24, 0x2a, 0x5c, 0x17, 0x05, 0x06, 0x17, 0x0a, 0xe7, 0xe6, 0xe3,
+    0xf0, 0xef, 0x90, 0x98, 0x82, 0xb2, 0xf4, 0xf4, 0xb5, 0xb5, 0xb5, 0xe8,
+    0x82, 0x80, 0x8e, 0x8d, 0x7f, 0x67, 0x7c, 0x6d, 0x52, 0x43, 0x46, 0x3c,
+    0x50, 0x69, 0x31, 0x37, 0x3b, 0x6a, 0x17, 0x0f, 0x01, 0x0e, 0xf6, 0xf9,
+    0xa3, 0xa0, 0x95, 0xd5, 0xce, 0xc6, 0xc2, 0xb2, 0xbd, 0x8f, 0xa3, 0xb1,
+    0x8e, 0x89, 0x9d, 0x89, 0x0b, 0x5b, 0x64, 0x7a, 0x68, 0x4f, 0x58, 0x38,
+    0x6a, 0x2d, 0x26, 0x3c, 0x21, 0x71, 0x39, 0x0f, 0x01, 0x08, 0x1a, 0xea,
+    0xe4, 0xfa, 0x91, 0xd1, 0xd3, 0xc9, 0xda, 0xd1, 0xab, 0xfc, 0xe1, 0xea,
+    0xeb, 0x9d, 0x8d, 0x9f, 0x8e, 0x0e, 0x5c, 0x7d, 0x63, 0x5a, 0x4e, 0x48,
+    0x4c, 0x36, 0x39, 0x7e, 0x34, 0x60, 0x66, 0x4b, 0x0e, 0x1d, 0x18,
 };
 typedef char bg_len_check[sizeof kBg == BG_LEN ? 1 : -1];
 
@@ -866,7 +888,7 @@ static int copy_file(const char *src, const char *dst) {
 
 static int fs0_fail(screen *s, const char *code, const char *why) {
     say("ERROR %s: errno %d", code, errno);
-    unlink(CICVER "/fs0.img.part");
+    unlink(g_fs0_part);
     s->err = 1;
     strcpy(s->sub, T_EXTRACT_FAILED);
     snprintf(s->line1, sizeof s->line1, "%s (%s)", why, code);
@@ -882,7 +904,7 @@ static int extract_fs0(knob_t *k, unsigned long *check0, int hold_s, unsigned lo
                                      {"/mnt/hbdata/.version", "hbdata.version"},
                                      {"/etc/starter.cfg", "starter.cfg"}};
     screen s;
-    char dst[128];
+    char dst[256];
     int in, out, i, r;
     off_t end;
     unsigned long long total, done = 0;
@@ -894,10 +916,10 @@ static int extract_fs0(knob_t *k, unsigned long *check0, int hold_s, unsigned lo
     strcpy(s.sub, T_COPYING);
     strcpy(s.line1, T_STARTING);
     show(&s);
-    say("fs0: extract to " CICVER);
-    if (mkdir(CICVER, 0777) != 0 && errno != EEXIST) return fs0_fail(&s, "instmenu.fs0.no_dir", T_FS0_NO_DIR);
+    say("fs0: extract to %s", g_cicver);
+    if (mkdir(g_cicver, 0777) != 0 && errno != EEXIST) return fs0_fail(&s, "instmenu.fs0.no_dir", T_FS0_NO_DIR);
     for (i = 0; i < 3; i++) {
-        snprintf(dst, sizeof dst, CICVER "/%s", small[i][1]);
+        snprintf(dst, sizeof dst, "%s/%s", g_cicver, small[i][1]);
         r = copy_file(small[i][0], dst);
         say("fs0: %s -> %s", small[i][0], r == 0 ? "copied" : r > 0 ? "not on this CIC" : "FAILED");
     }
@@ -908,7 +930,7 @@ static int extract_fs0(knob_t *k, unsigned long *check0, int hold_s, unsigned lo
             char src[128];
             if (strncmp(e->d_name, "HmiMain", 7) || len < 5 || strcmp(e->d_name + len - 5, ".core")) continue;
             snprintf(src, sizeof src, "/mnt/hbdebug/core/%s", e->d_name);
-            snprintf(dst, sizeof dst, CICVER "/%s", e->d_name);
+            snprintf(dst, sizeof dst, "%s/%s", g_cicver, e->d_name);
             say("fs0: %s -> %s", src, copy_file(src, dst) == 0 ? "copied" : "FAILED");
         }
         closedir(d);
@@ -918,7 +940,7 @@ static int extract_fs0(knob_t *k, unsigned long *check0, int hold_s, unsigned lo
     total = end > 0 ? (unsigned long long)end : 0;
     if (lseek(in, 0, SEEK_SET) != 0) { close(in); return fs0_fail(&s, "instmenu.fs0.read_failed", T_FS0_READ); }
     say("fs0: %llu bytes%s", total, total ? "" : " (size not known)");
-    if ((out = open(CICVER "/fs0.img.part", O_WRONLY | O_CREAT | O_TRUNC, 0666)) < 0) {
+    if ((out = open(g_fs0_part, O_WRONLY | O_CREAT | O_TRUNC, 0666)) < 0) {
         close(in);
         return fs0_fail(&s, "instmenu.fs0.write_failed", T_FS0_WRITE);
     }
@@ -945,8 +967,8 @@ static int extract_fs0(knob_t *k, unsigned long *check0, int hold_s, unsigned lo
     }
     close(in);
     if (close(out) != 0) return fs0_fail(&s, "instmenu.fs0.write_failed", T_FS0_WRITE);
-    unlink(CICVER "/fs0.img");
-    if (rename(CICVER "/fs0.img.part", CICVER "/fs0.img") != 0) return fs0_fail(&s, "instmenu.fs0.write_failed", T_FS0_WRITE);
+    unlink(g_fs0_img);
+    if (rename(g_fs0_part, g_fs0_img) != 0) return fs0_fail(&s, "instmenu.fs0.write_failed", T_FS0_WRITE);
     sync();
     say("fs0: %llu bytes copied", done);
     if (copied) *copied = done;
@@ -1040,7 +1062,8 @@ static void cic_env_init(im_cic_env *env) {
     memset(env, 0, sizeof *env);
     env->codingtool_path = "/opt/bin/codingtool";
     env->cpl_dir = CPL_DIR;
-    env->stick_cplset = STICK_CPLSET;
+    env->stick_cplset = g_cplset;
+    env->apnnav_path = "/usr/bin/apnnav";
     env->popen_fn = popen;
     env->pclose_fn = pclose;
     env->log_fn = cic_log_cb;
@@ -1078,6 +1101,10 @@ static void config_menu_build(const im_cic_env *env, int stick_cpl, item *cfg, i
         snprintf(g_off_label, sizeof g_off_label, T_OFF_DELAY_ROW, info.off_delay);
         cfg[n].label = g_off_label;
         cfg[n++].code = "offdelay";
+        if (info.has_apnnav || info.apnnav_on) {
+            cfg[n].label = info.apnnav_on ? T_APNNAV_ON : T_APNNAV_OFF;
+            cfg[n++].code = "apnnav";
+        }
     }
     if (info.on_cic) { cfg[n].label = T_CLEAR_PAIRING; cfg[n++].code = "askpair"; }
     cfg[n].label = T_EXTRACT_FS0; cfg[n++].code = "fs0";
@@ -1176,6 +1203,21 @@ static int run_drive_toggle(knob_t *k, unsigned long *check0) {
     return on_cic ? TOGGLE_CIC : TOGGLE_STICK;
 }
 
+/* Asian CIC apnnav RAM patch switch (apnnav.on): its row in Config shows the new state. TOGGLE_*. */
+static int run_apnnav_toggle(knob_t *k, unsigned long *check0) {
+    im_cic_env env;
+    const char *code = "", *why = "";
+    int new_state = 0, on_cic;
+    cic_env_init(&env);
+    on_cic = im_cpl_on_cic(&env);
+    if (im_apnnav_toggle(&env, &new_state, &code, &why) != 0) {
+        toggle_failed(k, check0, T_APNNAV, code, why);
+        return TOGGLE_FAILED;
+    }
+    sync();
+    return on_cic ? TOGGLE_CIC : TOGGLE_STICK;
+}
+
 /* The disconnect delay set with the knob: written when it differs from what is there. Its row shows it. TOGGLE_*
  * (TOGGLE_FAILED also when nothing changed). */
 static int run_off_delay_set(knob_t *k, unsigned long *check0, int seconds) {
@@ -1210,11 +1252,30 @@ static int uninstall_menu_build(const char *code, item *it, screen *s) {
     return 2;
 }
 
+/* The CarPlay builds on the stick, Back first: a press on one installs it. Read once, when the menu starts. */
+static im_builds g_builds;
+
+static int builds_menu_build(item *it, screen *s) {
+    static char label[IM_MAX_BUILDS][64], code[IM_MAX_BUILDS][16];
+    int i, n = 0;
+    it[n].label = T_BACK; it[n++].code = "back";
+    for (i = 0; i < g_builds.n; i++) {
+        snprintf(label[i], sizeof label[i], g_builds.on_cic[i] ? T_BUILD_ON_CIC : "%s", g_builds.name[i]);
+        snprintf(code[i], sizeof code[i], "cpl %d", g_builds.line[i]);
+        it[n].label = label[i]; it[n++].code = code[i];
+    }
+    menu_screen(s, T_BUILDS, it, n);
+    if (g_builds.more) snprintf(s->sub, sizeof s->sub, T_BUILDS_MORE, g_builds.more);
+    else im_copy(s->sub, T_BUILDS_HINT, sizeof s->sub);
+    return n;
+}
+
 /* cpl, aa: on the stick; inst_cpl, inst_aa: installed on the CIC. Returns the number of items. */
 static int main_menu_build(int cpl, int aa, int inst_cpl, int inst_aa, item *it) {
     int n = 0;
     if (cpl && aa) { it[n].label = inst_cpl && inst_aa ? T_UPDATE_BOTH : T_INSTALL_BOTH; it[n++].code = "both"; }
     if (cpl) { it[n].label = inst_cpl ? T_UPDATE_CPL : T_INSTALL_CPL; it[n++].code = "cpl"; }
+    if (cpl && g_builds.n > 0) { it[n].label = T_BUILDS; it[n++].code = "builds"; }
     if (aa) { it[n].label = inst_aa ? T_UPDATE_AA : T_INSTALL_AA; it[n++].code = "aa"; }
     if (inst_cpl) { it[n].label = T_UNINSTALL_CPL; it[n++].code = "ask-uncpl"; }
     if (inst_aa) { it[n].label = T_UNINSTALL_AA; it[n++].code = "ask-unaa"; }
@@ -1239,7 +1300,7 @@ static void main_menu_screen(screen *s, const item *it, int n, int support) {
 }
 
 static int run(int has_cpl, int has_aa, int inst_cpl, int inst_aa) {
-    item mainv[IM_MAX_ITEMS], cfgv[IM_MAX_ITEMS], askv[2], rsv[2];
+    item mainv[IM_MAX_ITEMS], cfgv[IM_MAX_ITEMS], bldv[IM_MAX_ITEMS], askv[2], rsv[2];
     const item *items;
     int nmain = 0, ncfg = 0, n, pid, rc, i, done = 0, redraw, changed = 0, restart = 0, support, toggled;
     int editing = 0, edit_row = 0; /* the disconnect delay is being set: the knob turns em, not m */
@@ -1258,6 +1319,8 @@ static int run(int has_cpl, int has_aa, int inst_cpl, int inst_aa) {
 
     cic_env_init(&cenv);
 
+    im_builds_read(BUILDS, &g_builds);
+    say("builds: %d, %d more not shown", g_builds.n, g_builds.more);
     nmain = main_menu_build(has_cpl, has_aa, inst_cpl, inst_aa, mainv);
 
     memset(&k, 0, sizeof k);
@@ -1276,10 +1339,17 @@ static int run(int has_cpl, int has_aa, int inst_cpl, int inst_aa) {
         return give_up("instmenu.hmi.no_access", T_HMI_NO_ACCESS);
     }
     k.io.ctx = &k.fd; k.io.rd = as_rd; k.io.wr = as_wr;
+    bname[0] = 0;
     if ((rc = im_build_name(&k.io, base, bname, sizeof bname)) == IM_OK) say("build: HmiMain %s", bname);
     else say("build: HmiMain's build name not found (code %d)", rc);
-    if ((prof = im_build_profile(&k.io)) != 0) say("build: CarPlay's HmiMain profile %s", prof->name);
-    else if ((rc = im_build_loads_plugins(&k.io, base)) == 0) {
+    if ((prof = im_build_profile(&k.io)) != 0) {
+        say("build: CarPlay's HmiMain profile %s", prof->name);
+        /* the build's own name, else the profile's (a build whose name is not found in memory) */
+        if (im_build_update_recommended(bname[0] ? bname : prof->name)) {
+            say("build: before B1107 (older USB host driver): a software update is recommended");
+            if (support == IM_SUPPORT_YES) support = IM_SUPPORT_RECOMMEND; /* a coding text says more: it stays */
+        }
+    } else if ((rc = im_build_loads_plugins(&k.io, base)) == 0) {
         say("build: HmiMain does not load " IM_PLUGIN_FRAMEWORK ", so no plugin: the CIC needs a software update; "
             "only Extract FS0 and Close");
         support = IM_SUPPORT_UPDATE;
@@ -1287,7 +1357,7 @@ static int run(int has_cpl, int has_aa, int inst_cpl, int inst_aa) {
     } else {
         if (rc < 0) say("build: HmiMain's libraries not readable (code %d)", rc);
         say("build: CarPlay has no profile for this HmiMain: only Extract FS0 and Close");
-        support = IM_SUPPORT_NO;
+        support = IM_SUPPORT_BUILD;
         nmain = unsupported_menu_build(mainv);
     }
     if ((rc = im_layout_read(&k.io, base, &k.l, &which)) != IM_OK) {
@@ -1399,6 +1469,9 @@ static int run(int has_cpl, int has_aa, int inst_cpl, int inst_aa) {
             } else if (!strncmp(code, "ask-", 4)) {
                 n = uninstall_menu_build(code, askv, &s);
                 items = askv;
+            } else if (!strcmp(code, "builds")) {
+                n = builds_menu_build(bldv, &s);
+                items = bldv;
             } else if (!strcmp(code, "askpair")) {
                 n = pairing_menu_build(askv, &s);
                 items = askv;
@@ -1424,6 +1497,14 @@ static int run(int has_cpl, int has_aa, int inst_cpl, int inst_aa) {
             } else if (!strcmp(code, "drive")) {
                 keep_sel = m.sel;
                 toggled = run_drive_toggle(&k, &check0);
+                if (toggled > changed) changed = toggled;
+                config_menu_build(&cenv, has_cpl, cfgv, &ncfg, &s);
+                items = cfgv;
+                n = ncfg;
+                idle0 = now_ms();
+            } else if (!strcmp(code, "apnnav")) {
+                keep_sel = m.sel;
+                toggled = run_apnnav_toggle(&k, &check0);
                 if (toggled > changed) changed = toggled;
                 config_menu_build(&cenv, has_cpl, cfgv, &ncfg, &s);
                 items = cfgv;
@@ -1465,7 +1546,7 @@ static int run(int has_cpl, int has_aa, int inst_cpl, int inst_aa) {
                 }
                 done = strcmp(code, "cancel") ? 2 : 1;
                 if (!strncmp(code, "un", 2)) { doing = T_UNINSTALLING; failed = T_UNINSTALL_FAILED; }
-                else if ((!strcmp(code, "cpl") && inst_cpl) || (!strcmp(code, "aa") && inst_aa) ||
+                else if ((!strncmp(code, "cpl", 3) && inst_cpl) || (!strcmp(code, "aa") && inst_aa) ||
                          (!strcmp(code, "both") && inst_cpl && inst_aa)) {
                     doing = T_UPDATING;
                     failed = T_UPDATE_FAILED;
@@ -1555,8 +1636,18 @@ static int run(int has_cpl, int has_aa, int inst_cpl, int inst_aa) {
 int main(int argc, char **argv) {
     int i, has_cpl = 0, has_aa = 0, inst_cpl = 0, inst_aa = 0, rc, prc;
     struct sched_param sp;
-    g_log = fopen(LOGF, "a");
+    int stick = stick_paths();
+    if (stick == 0) g_log = fopen(g_logf, "a");
     say("=== instmenu %s", argc > 1 ? argv[1] : "");
+    say("stick: %s", g_usb);
+    /* restore gives the knob back with or without a stick; the menu needs one for its log and the CarPlay settings */
+    if (stick != 0 && !(argc == 2 && !strcmp(argv[1], "restore"))) {
+        const char *u = getenv("INST_STICK");
+        fprintf(stderr, "instmenu: INST_STICK \"%.100s\" is not the stick's folder (an absolute path, under %u bytes)\n",
+                u ? u : "(not set)", (unsigned)sizeof g_usb);
+        write_choice("none instmenu.stick.none");
+        return 2;
+    }
     if (argc == 2 && !strcmp(argv[1], "restore")) {
         rc = restore();
         if (g_log) fclose(g_log);

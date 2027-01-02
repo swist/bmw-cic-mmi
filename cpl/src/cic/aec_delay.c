@@ -31,12 +31,19 @@
 #define MHI (KHI / N1)              /* 486 */
 #define MBAND (MHI - MLO + 1)       /* 449: bins per row in [KLO, KHI], stored sequentially per row */
 #define REF_RMS_MIN 150.0f          /* the reference must carry sound in the window */
+#define MIC_RANGE_MIN 2.0f          /* the microphone must move by this much in the window: a dead one (zeros, or one
+                                       constant value) has only the transform's rounding, which looks like an echo at 0 ms */
 #define CONF_MIN 8.0f               /* peak over mean |correlation|: typically 11..60 on far-end speech windows */
 #define AGREE 16                    /* 4 ms: two estimates this close agree */
 #define CONF_ONE 14.0f              /* not found yet: accept a single high-confidence estimate immediately rather than
                                        waiting several seconds for two agreeing ones while echo passes through */
-#define DRIFT_MAX 160               /* 40 ms: once trusted, a move this small is taken at once (drift); larger ones need
-                                       two estimates that agree (a timeline placed again after an xrun) */
+#define NEAR 160                    /* 40 ms: a move of the echo this small is taken at once, as where the clocks'
+                                       drift cannot be taken out the echo is that far off after a short pause; a
+                                       larger one needs FAR_RUN estimates that agree or two above CONF_ONE.
+                                       Estimates share sound (2 s windows, a smoothed spectrum), so two weak ones in a
+                                       row say little: in a car's logs such pairs moved a good reference by 200..400 ms
+                                       in the middle of a call, and the echo passed until it was found again */
+#define FAR_RUN 4
 
 typedef struct {
     float re, im;
@@ -49,7 +56,10 @@ struct aec_delay {
     cpx *win;                       /* cache-line aligned ring of WIN decimated samples: (mic, reference) */
     int n_line, wpos, wq, wqc, filled, since;
     float ref_e[4];                 /* sum of ref^2 in each QWIN quarter of win */
-    int locked, delay4, prev4, have_prev, last4, have_s;
+    int locked, delay4, prev4, last4, have_s;
+    int run;                        /* estimates in a row that agree with the one before, this far (0: none yet) */
+    int strong;                     /* ... those of them above CONF_ONE */
+    int hint4, have_hint;           /* aec_delay_hint */
     float conf;
     unsigned long estimates, rejected, quiet;
     /* transform tables and work arrays */
@@ -157,6 +167,31 @@ void aec_delay_free(struct aec_delay *d)
 static int iabs(int v)
 {
     return v < 0 ? -v : v;
+}
+
+void aec_delay_hint(struct aec_delay *d, int delay)
+{
+    if (!d)
+        return;
+    d->hint4 = delay / DEC;
+    d->have_hint = 1;
+}
+
+/* An estimate that is sure enough to count: whether the echo is there. */
+static int believed(struct aec_delay *d, int at)
+{
+    const int known = d->locked || d->have_hint, off = known ? iabs(at - (d->locked ? d->delay4 : d->hint4)) : 0;
+    if (d->run && iabs(at - d->prev4) <= AGREE)
+        d->run++;
+    else
+        d->run = 1, d->strong = 0;
+    d->strong += d->conf >= CONF_ONE;
+    d->prev4 = at;
+    if (!known)
+        return d->run >= 2 || d->conf >= CONF_ONE;
+    if (off <= NEAR)
+        return 1;
+    return d->run >= FAR_RUN || d->strong >= 2;
 }
 
 /* Forward column step: win ring (oldest first, rows 8..15 zero) -> d->a (16 x RS), split at ring wrap and row 7 end. */
@@ -276,12 +311,29 @@ static void pack_half(struct aec_delay *d, int r1, int r2, float *z1, float *z2)
 }
 
 /* Correlation over the window; 1 when an estimate was made. */
+/* Whether the microphone's samples in the window are all (nearly) the same value. */
+static int mic_flat(const struct aec_delay *d)
+{
+    float lo = d->win[0].re, hi = lo;
+    int i;
+    for (i = 1; i < d->filled; i++) {
+        const float v = d->win[i].re;
+        if (v < lo)
+            lo = v;
+        else if (v > hi)
+            hi = v;
+        if (hi - lo >= MIC_RANGE_MIN)
+            return 0;
+    }
+    return 1;
+}
+
 static int estimate(struct aec_delay *d)
 {
     float e = d->ref_e[0] + d->ref_e[1] + d->ref_e[2] + d->ref_e[3];
     float peak = -1e30f, mean = 0;
     int r, p, best = 0;
-    if (sqrtf(e / WIN) < REF_RMS_MIN) {
+    if (sqrtf(e / WIN) < REF_RMS_MIN || mic_flat(d)) {
         d->quiet++;
         return 0;
     }
@@ -338,18 +390,12 @@ static int estimate(struct aec_delay *d)
     d->estimates++;
     if (d->conf < CONF_MIN) {
         d->rejected++;
+        d->run = d->strong = 0;
         return 1;
     }
-    if (d->locked && iabs(best - d->delay4) <= DRIFT_MAX) {
-        d->delay4 = best;
-        d->have_prev = 0;
-    } else if ((d->have_prev && iabs(best - d->prev4) <= AGREE) || (!d->locked && d->conf >= CONF_ONE)) {
+    if (believed(d, best)) {
         d->delay4 = best;
         d->locked = 1;
-        d->have_prev = 0;
-    } else {
-        d->prev4 = best;
-        d->have_prev = 1;
     }
     return 1;
 }

@@ -92,8 +92,9 @@ enum CplButtonAction {
     CPL_ACT_KNOB_RIGHT = 22,   /* one step of CarPlay's knob, clockwise */
     CPL_ACT_KNOB_LEFT = 23,    /* one step of CarPlay's knob, counter-clockwise */
     CPL_ACT_PAN = 24,          /* tilt only: held, pans the map its way */
-    CPL_ACT_PAIR = 25,         /* one direction not set on its own: as its pair says (not a setting) */
-    CPL_ACT_COUNT = 26
+    CPL_ACT_SPLIT = 25,        /* tilt only: beside the CIC's split screen left to the CIC (right = into it), else pan */
+    CPL_ACT_PAIR = 26,         /* one direction not set on its own: as its pair says (not a setting) */
+    CPL_ACT_COUNT = 27
 };
 
 enum CplButtonParseErr {
@@ -177,7 +178,7 @@ static const char* cpl_action_name(int act) {
         "siri",
         "play_pause", "play", "pause", "next", "prev",
         "call", "call_only", "call_accept", "call_end", "mute",
-        "skip", "select", "knob", "knob_right", "knob_left", "pan", "pair"
+        "skip", "select", "knob", "knob_right", "knob_left", "pan", "split", "pair"
     };
     return (act >= 0 && act < CPL_ACT_COUNT) ? kNames[act] : "?";
 }
@@ -215,7 +216,7 @@ static int cpl_action_is_pair(int act) {
 static int cpl_button_action_valid(int btn, int act) {
     if (btn < 0 || btn >= CPL_BTN_COUNT || act < 0 || act >= CPL_ACT_COUNT || act == CPL_ACT_PAIR) return 0;
     if (cpl_button_is_pair(btn)) return act == CPL_ACT_STOCK || cpl_action_is_pair(act);
-    if (act == CPL_ACT_PAN) return btn >= CPL_BTN_TILT_UP && btn <= CPL_BTN_TILT_RIGHT;
+    if (act == CPL_ACT_PAN || act == CPL_ACT_SPLIT) return btn >= CPL_BTN_TILT_UP && btn <= CPL_BTN_TILT_RIGHT;
     return !cpl_action_is_pair(act);
 }
 
@@ -307,6 +308,9 @@ static int cpl_button_any_tui(const struct CplButtonConfig* cfg) {
     if (!cfg) return 0;
     for (i = 0; i < CPL_BTN_TUI_COUNT; ++i) {
         if (cfg->action[i] != CPL_ACT_STOCK) return 1;
+    }
+    for (i = CPL_BTN_TILT_UP; i <= CPL_BTN_TILT_RIGHT; ++i) {
+        if (cfg->action[i] == CPL_ACT_SPLIT) return 1;
     }
     return 0;
 }

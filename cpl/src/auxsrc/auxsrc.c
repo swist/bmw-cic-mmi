@@ -11,8 +11,12 @@
  *   auxsrc probe  looks only, writes nothing; exit 0 AUX1, 10 CD1 (older
  *                 auxsrc), 11 DEC2, 12 mixed, and one line on stdout.
  *   auxsrc nosvs  points Second's isSpeechActivatedBySwt() at the file named
- *                 on nosvs.on's first line (an existing one, written by the
- *                 installer), or at ax_nosvs_fake when it names none.
+ *                 on nosvs.on's first line, or at ax_nosvs_fake
+ *                 (/mnt/hbdebug/cpl/nosvs.on itself) when it names none.
+ *   auxsrc apnnav patches /usr/bin/apnnav's 52.00 Allocate idle branch in its
+ *                 IFS2 RAM copy (Asian CICs) so foreign 0x58 navigation
+ *                 prompts allocate NAV1; flash is untouched and CIC reboot
+ *                 restores it. Exits AX_NOPROC if /usr/bin/apnnav is absent.
  * The search looks only at the AX_WIN bytes after Second's image
  * (auxsrc_core.h); nothing else, even when it finds nothing. Runs at priority
  * AUXSRC_PRIO round robin, libcicplay's own: while the CIC starts, the SH4 is
@@ -36,8 +40,11 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/procfs.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#define CPL_LOG_TURN_FD
+#include "log_turn.h"
 
 #define MAX_MAPS 2048
 #define AUXSRC_PRIO 11
@@ -193,19 +200,63 @@ static int state_read(int pid, u32 *found) {
     found[i] = (u32)v[2 + i];
   return v[1];
 }
+/* The whole record into fd at offset 0 (short writes and EINTR go on), then
+ * fd closed. 1 = written and closed. */
+static int state_fd_put(int fd, const void *v, size_t n, const char *what) {
+  size_t done = 0;
+  int ok;
+  while (done < n) {
+    ssize_t r = write(fd, (const char *)v + done, n - done);
+    if (r < 0 && errno == EINTR)
+      continue;
+    if (r <= 0)
+      break;
+    done += (size_t)r;
+  }
+  ok = done == n;
+  if (!ok)
+    say(0, what, (u32)done, (u32)errno);
+  if (close(fd) != 0 && ok) {
+    say(0, "state: close failed, errno", (u32)errno, 0);
+    ok = 0;
+  }
+  return ok;
+}
+/* Written whole under a name of its own, then renamed over the state file: a
+ * reader (another auxsrc, the plugin) sees the old record or the new one, never
+ * an empty or partial file. Should /dev/shmem refuse the rename (the CIC's
+ * shmem has refused renames with EXDEV), the record is written over the old one
+ * in place, without O_TRUNC: the file is never empty, and the record (always
+ * the same size) goes in one write. */
+#define STATE_TMP CPL_AUXSRC_STATE ".new"
 static int state_put(int pid, const u32 *found, int n) {
-  int v[2 + AX_MAX], fd, i, ok;
+  int v[2 + AX_MAX], fd, i;
   memset(v, 0, sizeof v);
   v[0] = pid;
   v[1] = n;
   for (i = 0; i < n; ++i)
     v[2 + i] = (int)found[i];
-  fd = open(CPL_AUXSRC_STATE, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-  if (fd < 0)
+  unlink(STATE_TMP);
+  fd = open(STATE_TMP, O_WRONLY | O_CREAT | O_EXCL, 0600);
+  if (fd >= 0) {
+    if (state_fd_put(fd, v, sizeof v,
+                     "state: write " STATE_TMP " failed, bytes, errno") &&
+        rename(STATE_TMP, CPL_AUXSRC_STATE) == 0)
+      return 1;
+    say(0, "state: temp file and rename not done, errno (written in place)",
+        (u32)errno, 0);
+    unlink(STATE_TMP);
+  } else {
+    say(0, "state: open " STATE_TMP " failed, errno (written in place)",
+        (u32)errno, 0);
+  }
+  fd = open(CPL_AUXSRC_STATE, O_WRONLY | O_CREAT, 0600);
+  if (fd < 0) {
+    say(0, "state: open " CPL_AUXSRC_STATE " failed, errno", (u32)errno, 0);
     return 0;
-  ok = write(fd, v, sizeof v) == sizeof v;
-  close(fd);
-  return ok;
+  }
+  return state_fd_put(fd, v, sizeof v,
+                      "state: write " CPL_AUXSRC_STATE " failed, bytes, errno");
 }
 static int state_write(int pid, const u32 *found, int n) {
   /* right before AuxIn's name is changed: what was found is on the disk */
@@ -233,8 +284,8 @@ static void probe_report(int rc, int n_scan) {
          n_scan, rc);
   say(0, "probe: code, AUX1 bodies found", (u32)rc, (u32)n_scan);
 }
-/* nosvs.on's first line into t (n bytes): the existing file the installer
- * found for isSpeechActivatedBySwt() to see; empty when the file has none */
+/* nosvs.on's first line into t (n bytes): optional override path for
+ * isSpeechActivatedBySwt(); empty when the file has none (uses ax_nosvs_fake) */
 static const char *nosvs_target(char *t, int n) {
   FILE *f = fopen(CPL_NOSVS_ON, "r");
   t[0] = 0;
@@ -249,7 +300,307 @@ static const char *nosvs_target(char *t, int n) {
             t[0] ? "" : " (none: " AX_NOSVS_DEFAULT_NAME ")");
   return t;
 }
-/* what: dec2 (the name to set), aux1 (back), probe, nosvs */
+/* Readback check against any running apnnav process's live address space.
+ * Returns AX_OK if every running apnnav sees every patched edit (or if apnnav
+ * is not running yet), AX_WRITE if a running apnnav fails readback. */
+static int apnnav_verify_live(const ax_apnnav_plan *plan) {
+  DIR *d = opendir("/proc");
+  struct dirent *e;
+  int seen = 0;
+  if (!d) {
+    say(0, "apnnav: opendir /proc failed, errno", (u32)errno, 0);
+    return AX_ACCESS;
+  }
+  while ((e = readdir(d)) != 0) {
+    int p = atoi(e->d_name), fd;
+    char path[40];
+    union {
+      procfs_debuginfo i;
+      char room[1100];
+    } u;
+    if (p <= 1)
+      continue;
+    sprintf(path, "/proc/%d/as", p);
+    fd = open(path, O_RDONLY);
+    if (fd < 0)
+      continue;
+    memset(&u, 0, sizeof u);
+    if (devctl(fd, DCMD_PROC_MAPDEBUG_BASE, &u, sizeof u, 0) == EOK) {
+      const char *s, *name;
+      u.room[sizeof u - 1] = 0;
+      s = strrchr(u.i.path, '/');
+      name = s ? s + 1 : u.i.path;
+      if (!strcmp(name, "apnnav")) {
+        int r, i;
+        ++seen;
+        for (r = 0; r < plan->n_regions; ++r) {
+          const ax_apnnav_region *reg = &plan->regions[r];
+          for (i = 0; i < reg->n_edits; ++i) {
+            const ax_apnnav_edit *ed = &reg->edits[i];
+            unsigned char rb[AX_APNNAV_EDIT_MAX];
+            if (rd(&fd, ed->va, rb, ed->len) != (int)ed->len ||
+                memcmp(rb, ed->patch, ed->len) != 0) {
+              say(0, "apnnav: live /proc readback mismatch: pid, va", (u32)p,
+                  ed->va);
+              close(fd);
+              closedir(d);
+              return AX_WRITE;
+            }
+          }
+        }
+        say(0, "apnnav: live /proc readback ok: pid, regions", (u32)p,
+            (u32)plan->n_regions);
+      }
+    }
+    close(fd);
+  }
+  closedir(d);
+  if (!seen)
+    say(0, "apnnav: process not running yet (RAM image patched)", 0, 0);
+  return AX_OK;
+}
+
+static int apnnav_patch_region(unsigned char *ro_va, size_t sz,
+                               const ax_apnnav_region *reg, int idx) {
+  unsigned char *page_va, *wr;
+  void *wr_va, *hint;
+  off64_t paddr = 0;
+  size_t contig = 0;
+  int i;
+  if (reg->state == AX_APNNAV_PATCHED) {
+    say(0, "apnnav: region already patched: idx, page_va", (u32)idx,
+        reg->page_va);
+    return AX_OK;
+  }
+  page_va = ro_va + reg->page_off;
+  if (mem_offset64(page_va, NOFD, reg->map_len, &paddr, &contig) != 0 ||
+      contig < reg->map_len) {
+    say(0, "apnnav: mem_offset64 failed: errno, contig", (u32)errno,
+        (u32)contig);
+    return AX_ACCESS;
+  }
+  say(0, "apnnav: region paddr, map_len", (u32)paddr, reg->map_len);
+  if (paddr <= 0 || ((unsigned long long)paddr & 0xfffULL) != 0 ||
+      (unsigned long long)paddr >= 0x100000000ULL) {
+    say(0, "apnnav: invalid paddr: lo, hi", (u32)paddr,
+        (u32)((unsigned long long)paddr >> 32));
+    return AX_ACCESS;
+  }
+  /* Place wr_va past ro_va+sz at apnnav's exact virtual D-cache color: an
+   * ET_EXEC .text (MAP_FIXED at 0x08040000) can sit on the opposite SH7785
+   * D-cache color from paddr/ro_va (vmm_mmap EXTRA_FLAG_MISMATCH), so matching
+   * page_va's target VA color ensures msync(wr_va) invalidates apnnav's
+   * D-cache color (and /proc/<pid>/as), while msync(page_va) invalidates
+   * ro_va's color. */
+  /* The hint is only a hint: the mapping may land elsewhere, on another color.
+   * Each try is checked; one on the wrong color is unmapped and the next hint,
+   * 16 KiB on (same color), tried; none on apnnav's color: nothing is written
+   * (a write through the wrong color could stay in a cache line apnnav never
+   * sees). The last try lets the kernel place it (NULL), checked the same. */
+  {
+    int t;
+    unsigned long want = (unsigned long)reg->page_va & 0x3000u;
+    hint = (void *)((((unsigned long)ro_va + sz + 0x10000u) & ~0x3fffu) | want);
+    wr_va = MAP_FAILED;
+    for (t = 0; t < 9; ++t) {
+      void *h = t < 8 ? (void *)((unsigned long)hint + 0x4000u * (unsigned)t)
+                      : NULL;
+      wr_va = mmap64(h, reg->map_len, PROT_READ | PROT_WRITE | PROT_EXEC,
+                     MAP_PHYS | MAP_SHARED, NOFD, paddr);
+      if (wr_va == MAP_FAILED) {
+        say(0, "apnnav: mmap64 failed: errno, hint", (u32)errno,
+            (u32)(unsigned long)h);
+        continue;
+      }
+      if (((unsigned long)wr_va & 0x3000u) == want)
+        break;
+      say(0, "apnnav: [cpl.apnnav.color_mismatch] wr_va on another D-cache "
+             "color, tried again: wr_va, page_va",
+          (u32)(unsigned long)wr_va, reg->page_va);
+      munmap(wr_va, reg->map_len);
+      wr_va = MAP_FAILED;
+    }
+  }
+  if (wr_va == MAP_FAILED) {
+    say(0, "apnnav: [cpl.apnnav.color_mismatch] no mapping on apnnav's D-cache "
+           "color: not patched: idx, page_va",
+        (u32)idx, reg->page_va);
+    return AX_ACCESS;
+  }
+  say(0, "apnnav: mapped page_va, wr_va", (u32)(unsigned long)page_va,
+      (u32)(unsigned long)wr_va);
+  wr = (unsigned char *)wr_va;
+  if (ax_apnnav_region_verify(wr, reg->page_off, reg) != AX_APNNAV_UNPATCHED) {
+    say(0, "apnnav: pre-write wr_va mismatch: idx, page_va", (u32)idx,
+        reg->page_va);
+    munmap(wr_va, reg->map_len);
+    return AX_CHANGED;
+  }
+  for (i = 0; i < reg->n_edits; ++i) {
+    const ax_apnnav_edit *ed = &reg->edits[i];
+    u32 in_p = ed->off - reg->page_off;
+    u32 cmp_lo = in_p >= 16u ? in_p - 16u : 0u;
+    u32 cmp_hi = in_p + ed->len;
+    if (memcmp(wr + cmp_lo, page_va + cmp_lo, cmp_hi - cmp_lo) != 0) {
+      say(0, "apnnav: pre-write alias mismatch: idx, va", (u32)idx, ed->va);
+      munmap(wr_va, reg->map_len);
+      return AX_CHANGED;
+    }
+  }
+  if (g_log)
+    fflush(g_log);
+
+  /* Stage A: write all unreachable NOP stubs first and flush them to RAM +
+   * invalidate I-cache before flipping any branch. */
+  for (i = 0; i < reg->n_edits; ++i) {
+    const ax_apnnav_edit *ed = &reg->edits[i];
+    volatile unsigned short *p;
+    u32 k;
+    if (ed->stage != 0)
+      continue;
+    p = (volatile unsigned short *)(wr + (ed->off - reg->page_off));
+    for (k = 0; k + 1u < ed->len; k += 2u)
+      p[k / 2u] = (unsigned short)ax_le16(ed->patch + k);
+  }
+  if (msync(wr_va, reg->map_len,
+            MS_SYNC | MS_INVALIDATE | MS_INVALIDATE_ICACHE) != 0) {
+    say(0, "apnnav: msync stage A failed: idx, errno", (u32)idx, (u32)errno);
+    munmap(wr_va, reg->map_len);
+    return AX_WRITE;
+  }
+
+  /* Stage B: single atomic aligned 16-bit writes flipping each branch in
+   * dependency order (e.g. case 5/6 before Allocate; write/atexit before
+   * open/flush), flushing after each flip so writeback order matches store
+   * order across cache lines. */
+  for (i = 0; i < reg->n_edits; ++i) {
+    const ax_apnnav_edit *ed = &reg->edits[i];
+    volatile unsigned short *p;
+    if (ed->stage != 1)
+      continue;
+    p = (volatile unsigned short *)(wr + (ed->off - reg->page_off));
+    *p = (unsigned short)ax_le16(ed->patch);
+    if (msync(wr_va, reg->map_len,
+              MS_SYNC | MS_INVALIDATE | MS_INVALIDATE_ICACHE) != 0) {
+      say(0, "apnnav: msync stage B failed: idx, errno", (u32)idx, (u32)errno);
+      munmap(wr_va, reg->map_len);
+      return AX_WRITE;
+    }
+  }
+
+  /* Stage C: invalidate page_va's cache color (ocbi only, no ocbwb) + global
+   * I-cache invalidate. */
+  if (msync(page_va, reg->map_len, MS_INVALIDATE | MS_INVALIDATE_ICACHE) != 0) {
+    say(0, "apnnav: msync stage C page_va failed: idx, errno", (u32)idx,
+        (u32)errno);
+    munmap(wr_va, reg->map_len);
+    return AX_WRITE;
+  }
+
+  /* Readback verification through ro_va/page_va. One can still read the old
+   * bytes although the write is in RAM (seen on 1123L: the next run found it
+   * patched). Giving up on region 0 leaves region 1 for the next session, so
+   * page_va is invalidated and read again a few times first. */
+  for (i = 0; i < reg->n_edits; ++i) {
+    const ax_apnnav_edit *ed = &reg->edits[i];
+    volatile const unsigned char *ro_p = page_va + (ed->off - reg->page_off);
+    unsigned char rb[AX_APNNAV_EDIT_MAX];
+    int again = 0;
+    u32 k;
+    for (;;) {
+      for (k = 0; k < ed->len; ++k)
+        rb[k] = ro_p[k];
+      if (memcmp(rb, ed->patch, ed->len) == 0 || again == 5)
+        break;
+      ++again;
+      pause_ms(NULL, 20);
+      msync(page_va, reg->map_len, MS_INVALIDATE | MS_INVALIDATE_ICACHE);
+    }
+    if (again)
+      say(0, "apnnav: page_va read again: idx, times", (u32)idx, (u32)again);
+    if (memcmp(rb, ed->patch, ed->len) != 0) {
+      say(0, "apnnav: page_va readback mismatch: idx, va", (u32)idx, ed->va);
+      munmap(wr_va, reg->map_len);
+      return AX_WRITE;
+    }
+  }
+  say(0, "apnnav: region page_va readback ok: idx, page_va", (u32)idx,
+      reg->page_va);
+  munmap(wr_va, reg->map_len);
+  return AX_OK;
+}
+
+/* Hot-patch /usr/bin/apnnav's 52.00 Allocate (+ old case 5/6) and FABNavi
+ * audio wrapper in its IFS2 RAM copy via cache-colored MAP_PHYS|MAP_SHARED
+ * aliases and two-stage atomic writes. */
+static int run_apnnav(void) {
+  int fd, rc, r;
+  struct stat st;
+  size_t sz;
+  void *ro_va;
+  ax_io io;
+  ax_apnnav_plan plan;
+
+  fd = open("/usr/bin/apnnav", O_RDONLY);
+  if (fd < 0) {
+    if (errno == ENOENT) {
+      say(0, "apnnav: /usr/bin/apnnav absent", 0, 0);
+      return AX_NOPROC;
+    }
+    say(0, "apnnav: open failed, errno", (u32)errno, 0);
+    return AX_ACCESS;
+  }
+  if (fstat(fd, &st) != 0) {
+    say(0, "apnnav: fstat failed, errno", (u32)errno, 0);
+    close(fd);
+    return AX_ACCESS;
+  }
+  if (!S_ISREG(st.st_mode) || st.st_size < 0x1000 ||
+      st.st_size > 32 * 1024 * 1024) {
+    say(0, "apnnav: unexpected file mode, size", (u32)st.st_mode,
+        (u32)st.st_size);
+    close(fd);
+    return AX_IMAGE;
+  }
+  sz = (size_t)st.st_size;
+  ro_va = mmap(NULL, sz, PROT_READ, MAP_SHARED, fd, 0);
+  if (ro_va == MAP_FAILED) {
+    say(0, "apnnav: mmap ro failed, errno", (u32)errno, 0);
+    close(fd);
+    return AX_ACCESS;
+  }
+  memset(&io, 0, sizeof io);
+  io.pause = pause_ms;
+  io.say = say;
+  rc = ax_apnnav_find((const unsigned char *)ro_va, (u32)sz, &io, &plan);
+  if (rc != AX_OK) {
+    say(0, "apnnav: find failed, rc", (u32)rc, (u32)sz);
+    munmap(ro_va, sz);
+    close(fd);
+    return rc;
+  }
+  say(0, "apnnav: handler va, case56 off", plan.handler_va, plan.case56_off);
+  say(0, "apnnav: audio va, state", plan.audio_va, (u32)plan.state);
+  if (plan.state == AX_APNNAV_PATCHED) {
+    say(0, "apnnav: already patched", plan.handler_va, plan.audio_va);
+    munmap(ro_va, sz);
+    close(fd);
+    return apnnav_verify_live(&plan);
+  }
+  for (r = 0; r < plan.n_regions; ++r) {
+    rc = apnnav_patch_region((unsigned char *)ro_va, sz, &plan.regions[r], r);
+    if (rc != AX_OK) {
+      munmap(ro_va, sz);
+      close(fd);
+      return rc;
+    }
+  }
+  munmap(ro_va, sz);
+  close(fd);
+  return apnnav_verify_live(&plan);
+}
+
+/* what: dec2 (the name to set), aux1 (back), probe, nosvs, apnnav */
 static int run(const char *what) {
   char path[40];
   int pid, fd, n, n_state, rc, probe = !strcmp(what, "probe"),
@@ -258,6 +609,8 @@ static int run(const char *what) {
   const char *to = back ? AX_AUX1 : !strcmp(what, "dec2") ? "DEC2" : 0;
   u32 found[AX_MAX], state[AX_MAX], base = 0;
   ax_io io;
+  if (!strcmp(what, "apnnav"))
+    return run_apnnav();
   if (!probe && !nosvs && !to)
     return AX_USAGE;
   pid = second_pid(&base);
@@ -333,6 +686,7 @@ int main(int argc, char **argv) {
     g_log = fopen(CPL_LOGDIR "/auxsrc.log", "a");
   if (g_log) {
     setvbuf(g_log, g_log_buf, _IOFBF, sizeof g_log_buf);
+    cpl_log_turn(fileno(g_log), CPL_LOGDIR "/auxsrc.log");
     fprintf(g_log, "=== auxsrc %s\n", argc > 1 ? argv[1] : "?");
   }
   memset(&sp, 0, sizeof sp);

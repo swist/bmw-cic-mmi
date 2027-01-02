@@ -151,6 +151,45 @@ static int request_key_frame(enum key_frame_reason reason)
     return done;
 }
 
+/* 1 if the hook was there and a non-zero want_idr was served. Clears want_idr before
+ * invoking the hook (using CAS where available) so a concurrent upgrade (2 -> 1) or a
+ * fresh ask written during the hook is not overwritten. */
+static int serve_want_idr(volatile uint32_t *want_idr, int self, enum key_frame_reason *why_out)
+{
+    int done = 0;
+    pthread_mutex_lock(&g_hook_lock);
+    if (g_hook) {
+        uint32_t ask = *want_idr;
+        if (ask) {
+#if defined(__GNUC__) && (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 1))
+            if (!__sync_bool_compare_and_swap((uint32_t *)want_idr, ask, 0u)) {
+                uint32_t cur = *want_idr;
+                if (cur && cur != KEY_FRAME_CATCH_UP) {
+                    ask = cur;
+                    __sync_bool_compare_and_swap((uint32_t *)want_idr, ask, 0u);
+                }
+            }
+#else
+            if (*want_idr == ask) {
+                *want_idr = 0;
+            } else {
+                uint32_t cur = *want_idr;
+                if (cur && cur != KEY_FRAME_CATCH_UP) {
+                    ask = cur;
+                    if (*want_idr == ask)
+                        *want_idr = 0;
+                }
+            }
+#endif
+            *why_out = (ask == KEY_FRAME_CATCH_UP && !self) ? KEY_FRAME_CATCH_UP : KEY_FRAME_NEED;
+            g_hook(g_hook_user, *why_out);
+            done = 1;
+        }
+    }
+    pthread_mutex_unlock(&g_hook_lock);
+    return done;
+}
+
 int video_dsp_request_key_frame(enum key_frame_reason reason) { return request_key_frame(reason); }
 
 /* ---------------- poller thread ---------------- */
@@ -195,11 +234,8 @@ static void *poller_main(void *arg)
          * were dropped here too, the references are lost whatever it says. */
         ask = v->ring->want_idr;
         if (configured && ask) {
-            enum key_frame_reason why = ask == KEY_FRAME_CATCH_UP && !self ? KEY_FRAME_CATCH_UP : KEY_FRAME_NEED;
-            if (request_key_frame(why)) {
-                /* a new ask written since the read (e.g. 1 over 2) is served at the next poll */
-                if (v->ring->want_idr == ask)
-                    v->ring->want_idr = 0;
+            enum key_frame_reason why = KEY_FRAME_NEED;
+            if (serve_want_idr(&v->ring->want_idr, self, &why)) {
                 v->idr_asks++;
                 pthread_mutex_lock(&v->lock);
                 v->self_idr = 0;
@@ -242,10 +278,10 @@ struct video *video_open(struct display *display, const char *dump_path)
     struct video *v = calloc(1, sizeof(*v));
     pthread_condattr_t ca;
     (void)display;
-    /* A new stream: the last one's picture width (l1_set_width) is not this one's. L1's window is the full screen
+    /* A new stream: the last one's picture width (l1_set_size) is not this one's. L1's window is the full screen
      * until this stream's SPS gives its width, so a stream whose SPS is never parsed is not shown in a window cut
      * for an earlier, narrower picture. */
-    l1_set_width(0);
+    l1_set_size(0, 0);
     if (!v)
         return NULL;
     pthread_mutex_init(&v->lock, NULL);
@@ -296,10 +332,9 @@ static void check_limits(const struct dsp_sps *s, int cabac)
         LOGW(TAG, "%u macroblocks > %u: more than the DSP decoder's arena is sized for", mbs,
              DSP_MAX_MBS);
     if (cpr_stream_on() && (s->width != 1280 || s->height != 480))
-        LOGW(TAG, "RGB route offered 1280x480 but the phone sends %ux%u: the DSP writes it at 0,0 of "
-                  "the 1280x480 displayable; the rest of the buffer is not cleared (L1's window is cut to the "
-                  "picture's width and centred, from the flip of the first picture of that width)",
-             s->width, s->height);
+        LOGI(TAG, "RGB route: the phone sends %ux%u, not 1280x480: a stretched picture mode's (the quad lines), else the DSP "
+                  "writes it at 0,0 of the 1280x480 displayable, and L1's window is cut to it and centred, from the flip "
+                  "of the first picture of that width", s->width, s->height);
     if (s->width > DSP_SQUEEZE_WIDTH)
         LOGI(TAG, "width %u > %u: %s", s->width, DSP_SQUEEZE_WIDTH,
              cpr_stream_on() ? "RGB route: the DSP writes ARGB8888 into the displayable (squeezed into "
@@ -353,11 +388,11 @@ static int store_params(struct video *v, const uint8_t *sps, size_t nsps, const 
         check_limits(&s, dsp_pps_cabac(pps, npps));
         v->ring->width = s.width;
         v->ring->height = s.height;
-        l1_set_width(s.width);           /* narrower than 1280 (screen mirroring): L1's window cut and centred */
+        l1_set_size(s.width, s.height);  /* narrower than 1280: L1's window cut and centred, or stretched */
     } else {
         LOGW(TAG, "SPS not parsed: size left at %ux%u, L1's window the full screen", (unsigned)v->ring->width,
              (unsigned)v->ring->height);
-        l1_set_width(0);                 /* width not known: the whole surface, not a window cut for another width */
+        l1_set_size(0, 0);               /* width not known: the whole surface, not a window cut for another width */
     }
     dsp_vring_set_config(v->ring, avcc, (uint32_t)n);
     v->need_idr = 1;
@@ -584,21 +619,30 @@ static void video_frame_submit(struct video *v, const uint8_t *data, size_t len,
     }
     rec_len = sei_len + src_len;
     put_us = mark = dsp_now_us();       /* the record's PTS */
-    if (!v->reader_alive ||
-        dsp_vring_put_parts(v->ring, sei_len ? sei : NULL, (uint32_t)sei_len, src, (uint32_t)src_len,
-                            au.idr, mark, cpr_frame_tag(sei_len ? sei_session : 0))) {
-        v->ring->frames_drop++;
-        v->dropped++;
-        v->t.dropped++;
-        v->need_idr = 1;
-        if (v->reader_alive) {
-            ask_key_frame(v);
-            if (v->ring->frames_drop - v->logged_drop >= 30) {
-                v->logged_drop = v->ring->frames_drop;
-                LOGW(TAG, "ring drops=%u (reader slow)", (unsigned)v->ring->frames_drop);
+    /* Publish CPR_H_SENT before r->wpos becomes visible to higher-priority cicaalive,
+     * rolling back cleanly if dsp_vring_put_parts fails (ring full or no reader). */
+    {
+        uint32_t tag = 0;
+        struct cpr_sent_tok sent_tok = {0, 0};
+        if (v->reader_alive)
+            sent_tok = cpr_frame_reserve(sei_len ? sei_session : 0, timing ? start : put_us, &tag);
+        if (!v->reader_alive ||
+            dsp_vring_put_parts(v->ring, sei_len ? sei : NULL, (uint32_t)sei_len, src, (uint32_t)src_len,
+                                au.idr, mark, tag)) {
+            cpr_frame_rollback(sent_tok);
+            v->ring->frames_drop++;
+            v->dropped++;
+            v->t.dropped++;
+            v->need_idr = 1;
+            if (v->reader_alive) {
+                ask_key_frame(v);
+                if (v->ring->frames_drop - v->logged_drop >= 30) {
+                    v->logged_drop = v->ring->frames_drop;
+                    LOGW(TAG, "ring drops=%u (reader slow)", (unsigned)v->ring->frames_drop);
+                }
             }
+            return;
         }
-        return;
     }
     if (timing) {
         d = us_since(&mark);
@@ -606,10 +650,6 @@ static void video_frame_submit(struct video *v, const uint8_t *data, size_t len,
         if (d > v->t.put_max)
             v->t.put_max = d;
     }
-    /* RGB route: the host block's sent count (only records in the ring; the drops above do
-     * not count), with this access unit's arrival for the flip thread's latency estimate (a
-     * log line only: with logging off the put time stands in). */
-    cpr_frame_sent(sei_len ? sei_session : 0, timing ? start : put_us);
     cpr_reader_dropped(((volatile uint32_t *)v->ring->pad)[3]);
     if (v->need_idr) {
         /* Clear any stale key-frame request queued while waiting for this IDR
@@ -641,6 +681,11 @@ void video_frame_length4(struct video *v, const uint8_t *data, size_t len)
     video_frame_submit(v, data, len, 1);
 }
 
+int video_dsp_unread(const struct video *v)
+{
+    return v && v->ring && v->reader_alive && v->ring->reader_pid ? (int)ring_backlog(v->ring) : -1;
+}
+
 void video_close(struct video *v)
 {
     if (!v)
@@ -657,6 +702,8 @@ void video_close(struct video *v)
         v->ring->cfg_gen++;
         cpr_clock_disable();            /* the DSP stops publishing; the offer goes */
         clock_offer(v->ring);
+        dsp_vring_unmap(v->ring);
+        v->ring = NULL;
     }
     LOGI(TAG, "closed: %lu frames (%llu bytes) in, %lu to the ring, %lu dropped, %lu malformed, "
               "largest %u (max NAL %u; >=%u: %lu, >=%u: %lu), RGB bootstrap SEIs %lu, RGB sent (last session) %u",
@@ -664,6 +711,7 @@ void video_close(struct video *v)
          (unsigned)v->max_frame, (unsigned)v->max_nal, DSP_VDD_NAL_WARN, v->nal_warn,
          DSP_VDD_NAL_MAX, v->nal_over, v->sei_sent, (unsigned)cpr_sent(NULL));
     pthread_cond_destroy(&v->cond);
+    dsp_vring_unmap(v->ring);           /* the poller, its only other user, is gone */
     pthread_mutex_destroy(&v->lock);
     free(v->buf);
     free(v);

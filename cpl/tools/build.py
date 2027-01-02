@@ -22,10 +22,13 @@ Requirements:
   * Python 3.9+
 
 Usage:  python3 cpl/tools/build.py [--out DIR] [--no-blob]    (DIR defaults to cpl/out)
+        python3 cpl/tools/build.py --menu [--out DIR]         only the install menu (com/instmenu), needs QNX alone:
+                                    DIR/menu/ has copie_scr.sh and INSTMENU/, to copy over a stick that has CPL/
 Result: DIR/usb/                    copy its contents to the root of a FAT32 USB stick:
           copie_scr.sh              encoded CarPlay installer (cpl/installer/copie_scr.plain.sh)
           CPL/                      CPPlugin.so, libcicplay.so, auxsrc, cicaalive, dspload,
-                                    CPPlugin.xml, CPPlugin.manifest, install.sh, fw/, h264blob*.bin
+                                    CPPlugin.xml, CPPlugin-split.xml, CPPlugin-listicon.xml, CPPlugin-split-listicon.xml,
+                                    CPPlugin_images.zip, CPPlugin.manifest, install.sh, fw/, h264blob*.bin
           CPLSET/                   settings from cpl/stick/CPLSET/
           ICONS/                    OEM exit icons from ICONS_DIR
           MFI/                      MFi identity from MFI_DIR (when set; not in the zip)
@@ -38,6 +41,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -146,23 +150,46 @@ def fnv1a(data):
     return h
 
 
+def sha256(p):
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def blob_inputs(image):
+    """SHA-256 over all that decides a decoder blob: com/c64avc's sources and scripts, the TI compiler, the image, its
+    stock file and dsp_build.sh's flags. Contents only: dates and paths outside the repo do not count."""
+    if not os.environ.get('TI_CGT'):
+        raise SystemExit('set TI_CGT to the TI C6000 7.4.24 compiler (or use --no-blob)')
+    cgt = Path(os.environ['TI_CGT'])
+    lines = [f'IMAGE={image}'] + [f'{v}={os.environ.get(v, "")}' for v in ('INT_THRESHOLD', 'EXTRA_CFLAGS')]
+    for base, subs in ((DSP, ('src', 'shim', 'scripts')), (cgt, ('bin', 'include', 'lib'))):
+        for f in sorted(f for sub in subs for f in (base / sub).rglob('*')):
+            if f.is_file() and '__pycache__' not in f.parts:
+                lines.append(f'{f.relative_to(base).as_posix()} {sha256(f)}')
+    stock = os.environ.get(f'STOCK_IMAGE_{image}') or os.environ.get('STOCK_IMAGE')
+    for name, f in (('stock', stock), ('RTS_HELPERS', os.environ.get('RTS_HELPERS'))):
+        lines.append(f'{name} {sha256(Path(f)) if f and Path(f).is_file() else f}')
+    return hashlib.sha256('\n'.join(lines).encode()).hexdigest()
+
+
 def h264_blob(image='2356132'):
-    """com/c64avc's blob for a DSP image in the file format dspload reads; build it if it is stale."""
+    """com/c64avc's blob for a DSP image in the file format dspload reads. Built again unless blob.sha256, written after
+    the last build here, has the hash of today's inputs and of the blob and map that are there."""
     d = 'dsp-c64avc' if image == '2356132' else f'dsp-{image}-c64avc'
-    blob, bmap = DSP_BUILD / d / 'blob.bin', DSP_BUILD / d / 'blob.map'
-    srcs = [f for sub in ('src', 'shim', 'scripts') for f in (DSP / sub).rglob('*')
-            if f.is_file() and '__pycache__' not in f.parts]
-    newest = max(f.stat().st_mtime for f in srcs)
-    if blob.exists() and blob.stat().st_mtime > newest:
-        print(f'== dsp-c64avc ({image}): {blob} is newer than its sources, not rebuilt', flush=True)
+    blob, bmap, stamp = (DSP_BUILD / d / f for f in ('blob.bin', 'blob.map', 'blob.sha256'))
+    inputs = blob_inputs(image)
+    state = lambda: f'inputs {inputs}\nblob.bin {sha256(blob)}\nblob.map {sha256(bmap)}\n'
+    if all(f.is_file() for f in (blob, bmap, stamp)) and stamp.read_text() == state():
+        print(f'== dsp-c64avc ({image}): unchanged (inputs {inputs[:12]}), not rebuilt', flush=True)
     else:
         print(f'== dsp-c64avc ({image}, scripts/dsp_build.sh)', flush=True)
+        stamp.unlink(missing_ok=True)      # a build that fails leaves no stamp
         env = dict(os.environ, BUILD=str(DSP_BUILD), IMAGE=image)
         r = subprocess.run(['bash', str(DSP / 'scripts/dsp_build.sh')], cwd=DSP, env=env)
         if r.returncode != 0:
             raise SystemExit('dsp-c64avc build failed (or use --no-blob for a stick without the H.264 blob)')
-    if not blob.exists() or not bmap.exists():
-        raise SystemExit(f'H.264 blob missing: {blob} / {bmap} (or use --no-blob)')
+        if not blob.exists() or not bmap.exists():
+            raise SystemExit(f'H.264 blob missing: {blob} / {bmap} (or use --no-blob)')
+        stamp.write_text(state())
     data = blob.read_bytes()
     w = lambda off: struct.unpack_from('<I', data, off)[0]
     if len(data) < 0x24 or len(data) % 4 or w(0) != BLOB_HDR_MAGIC:
@@ -178,8 +205,130 @@ def h264_blob(image='2356132'):
     for off in (0x0c, 0x10, 0x14, 0x18):          # table and originals pointers lie in the blob
         if not addr <= w(off) < addr + len(data):
             raise SystemExit(f'{blob}: header +0x{off:x} = 0x{w(off):08x} outside the blob')
+    if w(4) >= 2:                                 # v2: +0x24 / +0x28 the IPC hooks (0 = none), as dspload reads them
+        if len(data) < 0x2c:
+            raise SystemExit(f'{blob}: header v{w(4)} needs 0x2c bytes, the blob has {len(data)}')
+        for off in (0x24, 0x28):
+            h = w(off)
+            if h and (h % 4 or not addr <= h < addr + len(data)):
+                raise SystemExit(f'{blob}: IPC hook +0x{off:x} = 0x{h:08x} is not a 4-aligned address in the blob '
+                                 f'(0x{addr:08x}..0x{addr + len(data):08x})')
     info = f'0x{addr:08x}..0x{addr + len(data):08x}, {len(data)} bytes, header v{w(4)}, fnv 0x{fnv1a(data):08x}'
     return struct.pack('<5I', BLOB_FILE_MAGIC, BLOB_FILE_FORMAT, addr, len(data), fnv1a(data)) + data, info
+
+
+# dspload's table of the DSP images it patches (kImg in cpl/src/dsp/dspload/dspload.c): each blob on the stick is checked
+# against its row here as dspload checks it on the car, so a blob dspload would refuse never gets onto a stick.
+DSPLOAD_C = SRC / 'dsp/dspload/dspload.c'
+KIMG_NAME = {'2356132': '2356132-20100420'}   # DSP_IMAGES name -> kImg name, where they differ
+
+
+def dspload_kimg():
+    """kImg[] of dspload.c as {name: row}: row = dict(size, slot_lo, slot_hi, table [old words], hooks [(off, addr,
+    old_w)]). Parsed from the C initialiser's braces; anything not of that shape stops the build."""
+    src = re.sub(r'/\*.*?\*/|//[^\n]*', ' ', DSPLOAD_C.read_text(), flags=re.S)
+    m = re.search(r'\bkImg\[\]\s*=\s*\{', src)
+    if not m:
+        raise SystemExit(f'{DSPLOAD_C}: kImg[] not found')
+    toks = re.findall(r'"[^"]*"|[{},]|[0-9A-Fa-fxX]+[uUlL]*', src[m.end():])
+    pos = 0
+
+    def value(t):
+        return t[1:-1] if t.startswith('"') else int(t.rstrip('uUlL'), 0)
+
+    def group():                       # the tokens up to the matching '}' (the '{' already taken)
+        nonlocal pos
+        items = []
+        while pos < len(toks):
+            t = toks[pos]
+            pos += 1
+            if t == '{':
+                items.append(group())
+            elif t == '}':
+                return items
+            elif t != ',':
+                items.append(value(t))
+        raise SystemExit(f'{DSPLOAD_C}: kImg[] has no closing brace')
+
+    rows = {}
+    for e in group():
+        try:
+            name, size, _entry, _fnv, _patch, table, slot_lo, slot_hi, hooks = e[:9]
+            rows[name] = dict(size=size, slot_lo=slot_lo, slot_hi=slot_hi, table=[t[1] for t in table],
+                              hooks=[tuple(h) for h in hooks])
+            if any(len(h) != 3 for h in rows[name]['hooks']) or any(len(t) != 2 for t in table):
+                raise ValueError('table or hook entry of another shape')
+        except (ValueError, TypeError, IndexError) as err:
+            raise SystemExit(f'{DSPLOAD_C}: kImg row {e[:2]!r} not understood ({err}): update dspload_kimg()')
+    if not rows:
+        raise SystemExit(f'{DSPLOAD_C}: kImg[] is empty')
+    return rows
+
+
+def hook_word(site, old_w, target):
+    """dspload.c hook_word(): the B at site re-pointed to target, 0 if it is no unconditional B or out of reach."""
+    disp = (target - (site & ~0x1f)) // 4
+    if (old_w & 0xf000007c) != 0x10 or target % 4 or not -0x100000 <= disp < 0x100000:
+        return 0
+    return (old_w & ~0x0fffff80 & 0xffffffff) | ((disp & 0x1fffff) << 7)
+
+
+def check_blob_for_image(img, blob_file, rows):
+    """A stick blob (AAPB file bytes) against dspload's kImg row for its image: the free slot, the 16 original table
+    words the shim forwards to, and each v2 IPC hook's call site and B reach. Stops the build on any mismatch."""
+    name = KIMG_NAME.get(img, img)
+    row = rows.get(name)
+    if not row:
+        raise SystemExit(f'h264blob for image {img}: dspload.c kImg has no row {name!r}')
+    addr, length = struct.unpack_from('<2I', blob_file, 8)
+    data = blob_file[20:]
+    end = (length + 3) & ~3
+    if not (row['slot_lo'] <= addr and length <= row['slot_hi'] - row['slot_lo'] and addr <= row['slot_hi'] - end):
+        raise SystemExit(f'h264blob for {name}: 0x{addr:08x}..0x{addr + end:08x} outside dspload\'s slot '
+                         f'0x{row["slot_lo"]:08x}..0x{row["slot_hi"]:08x}')
+
+    def bw(a):
+        if a % 4 or not addr <= a <= addr + length - 4:
+            raise SystemExit(f'h264blob for {name}: header points to 0x{a:08x}, outside the blob')
+        return struct.unpack_from('<I', data, a - addr)[0]
+
+    fx, dm, oc, od, ver = bw(addr + 0x0c), bw(addr + 0x10), bw(addr + 0x14), bw(addr + 0x18), bw(addr + 4)
+    oc = bw(oc)
+    orig = [bw(oc + 4 + 4 * i) for i in range(12)]
+    words = [bw(fx + 4 + 4 * i) for i in range(12)]
+    if dm:
+        od = bw(od)
+        orig += [bw(od + 4 + 4 * i) for i in range(4)]
+        words += [bw(dm + 4 + 4 * i) for i in range(4)]
+    if len(orig) != len(row['table']):
+        raise SystemExit(f'h264blob for {name}: {len(orig)} table words, dspload\'s row has {len(row["table"])}')
+    for i, (o, want) in enumerate(zip(orig, row['table'])):
+        if o != want:
+            raise SystemExit(f'h264blob for {name}: original word {i} 0x{o:08x}, the image has 0x{want:08x} '
+                             '(built for another image)')
+    for i, wd in enumerate(words):
+        if wd % 4 or not addr <= wd < addr + length:
+            raise SystemExit(f'h264blob for {name}: table word {i} 0x{wd:08x} is not a blob address')
+    if ver >= 2:
+        for i, h in enumerate((bw(addr + 0x24), bw(addr + 0x28))):
+            if not h:
+                continue
+            if i >= len(row['hooks']) or not row['hooks'][i][0]:
+                raise SystemExit(f'h264blob for {name}: hook {i} 0x{h:08x}, but dspload\'s row has no call site')
+            _off, site, old_w = row['hooks'][i]
+            if not hook_word(site, old_w, h):
+                raise SystemExit(f'h264blob for {name}: hook {i} 0x{h:08x} out of B reach of 0x{site:08x}')
+
+
+def git_describe():
+    """The commit the stick is built from, '+dirty' with uncommitted changes; why not, when git cannot say."""
+    try:
+        sha = subprocess.run(['git', '-C', str(REPO), 'rev-parse', 'HEAD'], capture_output=True, text=True, check=True)
+        st = subprocess.run(['git', '-C', str(REPO), 'status', '--porcelain'], capture_output=True, text=True,
+                            check=True)
+    except (OSError, subprocess.CalledProcessError) as err:
+        return f'unknown ({err})'
+    return sha.stdout.strip() + ('+dirty' if st.stdout.strip() else '')
 
 
 def check_no_host_paths(usb, out):
@@ -201,7 +350,9 @@ def exe(name):
     return name + '.exe' if os.name == 'nt' else name
 
 
-TOOL_TIMEOUT = 300   # the slowest file takes well under a minute
+# Seconds a tool gets before it is stopped and tried again: most files take a few, so a tool that hangs is found soon, and
+# a file that does need long gets it in the end.
+TOOL_TIMEOUTS = (40, 40, 80, 160, 300, 300)
 
 
 class Tool:
@@ -215,33 +366,114 @@ class Tool:
             raise SystemExit(f'QNX SH toolchain not found in {self.bin}')
         self.env = os.environ.copy()
         self.env['PATH'] = str(self.bin) + os.pathsep + self.env['PATH']
+        self.direct = None if os.name == 'nt' else False   # None: not known yet (check_direct)
+        self.obj = None   # the build's obj directory, for check_direct's files
 
     def run(self, tool, args):
         cmd = [str(self.bin / exe(tool))] + [str(a) for a in args]
         # The old cygwin toolchain fails transiently on fork, on current Windows for most of its launches.
-        # A failed fork can also leave it waiting for ever: stopped after TOOL_TIMEOUT seconds and tried again.
+        # A failed fork can also leave it waiting for ever: stopped after a while (TOOL_TIMEOUTS) and tried again.
         hung = 0
         for _ in range(60 if os.name == 'nt' else 10):
-            rc, text = self.once(cmd)
+            rc, text = self.once(cmd, TOOL_TIMEOUTS[hung])
             if rc == 0:
                 return text
             if rc is None:
+                print(f'  no answer in {TOOL_TIMEOUTS[hung]} s, stopped: {tool} {args[-1]}', flush=True)
                 hung += 1
-                print(f'  no answer in {TOOL_TIMEOUT} s, stopped: {tool} {args[-1]}', flush=True)
-                if hung == 5:
+                if hung == len(TOOL_TIMEOUTS):
                     break
             elif not any(k in text for k in ('fork', 'heap allocated', 'died')):
                 break
             time.sleep(0.3)
         raise SystemExit(f'FAILED: {" ".join(cmd)}\n{text}')
 
-    def once(self, cmd):
-        """Exit status (None: stopped after TOOL_TIMEOUT) and output. The output goes to a file: a pipe would stay open,
+    def compile(self, tool, args, o):
+        """Compiles or assembles one file to the object o. On Windows without the compiler driver's fork, which is what
+        fails there: the driver only says which commands it would run (-###), and they are run from here, once
+        check_direct has found that this makes the same object."""
+        args = args + ['-o', o]
+        if self.direct is None:
+            self.check_direct()
+        if self.direct:
+            why = self.stages(tool, args, Path(o))
+            if not why:
+                return
+            # Also the way to a real error in a source file: the driver says it as ever.
+            print(f'  {why}: the compiler driver does this one', flush=True)
+        self.run(tool, args)
+
+    def check_direct(self):
+        """Makes one small object both ways. A small file of its own, not the build's first: that one can be the largest,
+        when a build that stopped goes on, and the driver may need many tries. Found the same, it is remembered in the
+        build directory for these compilers."""
+        progs = [self.bin / exe('ntosh-gcc-3.3.5')] + sorted((self.host / 'usr/lib/gcc-lib').rglob('cc1*'))
+        key = hashlib.sha256(repr([(str(p), p.stat().st_size, p.stat().st_mtime_ns) for p in progs]
+                                  ).encode()).hexdigest()[:16]
+        self.obj.mkdir(parents=True, exist_ok=True)
+        ok, c, o = (self.obj / f'direct{x}' for x in ('.ok', '.c', '.o'))
+        if ok.is_file() and ok.read_text() == key:
+            self.direct = True
+            return
+        print('  checking the compiler with a small file (heap errors here are tried again)', flush=True)
+        c.write_text('extern int g(const char *, int);\nstatic int n;\n'
+                     'int f(int a, int b)\n{\n    n += a * b;\n    return b ? g("direct", n / b) : n;\n}\n')
+        args = ['-m4', '-ml', '-D_QNX_SOURCE', '-fPIC', '-Os', '-Wall', '-c', c, '-o', o]
+        o.unlink(missing_ok=True)
+        why = self.stages('ntosh-gcc-3.3.5', args, o)
+        if why:
+            print(f'  {why}: the compiler driver does them all', flush=True)
+            self.direct = False
+            return
+        mine = o.read_bytes()
+        self.run('ntosh-gcc-3.3.5', args)
+        self.direct = o.read_bytes() == mine
+        if self.direct:
+            ok.write_text(key)
+        print('  the compiler is run without its driver from here on (checked: same object)' if self.direct else
+              '  the compiler without its driver makes another object: the driver does them all', flush=True)
+
+    def stages(self, tool, args, o):
+        """Runs what the driver would run for args. None, or why it did not work."""
+        rc, text = self.once([str(self.bin / exe(tool)), '-###'] + [str(a) for a in args], TOOL_TIMEOUTS[0])
+        try:
+            cmds = [shlex.split(line) for line in text.splitlines() if line.startswith(' ')]
+        except ValueError:
+            cmds = []
+        if rc != 0 or len(cmds) != 2 or any('-o' not in c[:-1] for c in cmds):
+            return 'no two commands from -###'
+        # cc1 (or cc1plus, or the preprocessor for .S) writes a temporary file that as reads: here one beside the object
+        temp, s = cmds[0][cmds[0].index('-o') + 1], o.with_suffix('.s')
+        if temp not in cmds[1]:
+            return 'no temporary file in -###'
+        try:
+            for cmd in cmds:
+                prog = self.program(cmd[0])
+                if not prog:
+                    return f'{cmd[0]} not found'
+                rc, text = self.once([prog] + [str(s) if a == temp else a for a in cmd[1:]], TOOL_TIMEOUTS[-1])
+                if rc != 0:
+                    return f'{Path(prog).name} ' + ('hung' if rc is None else f'ended with {rc}')
+        finally:
+            s.unlink(missing_ok=True)
+        return None if o.is_file() else 'no object'
+
+    def program(self, name):
+        """The file of a program as the driver names it, perhaps by its cygwin path (/cygdrive/c/..., /c/...)."""
+        m = re.match(r'(?:/cygdrive|/)?/([A-Za-z])/(.*)', name)
+        for p in [name] + ([f'{m[1]}:/{m[2]}'] if m else []):
+            for q in (Path(p), Path(p + '.exe')):
+                if (q.is_absolute() or p.startswith('/')) and q.is_file():
+                    return str(q.resolve())
+        return None
+
+    def once(self, cmd, timeout):
+        """Exit status (None: stopped after timeout seconds) and output. The output goes to a file: a pipe would stay open,
         and be waited for, as long as a child of a stopped tool has it."""
         with tempfile.TemporaryFile() as f:
             p = subprocess.Popen(cmd, env=self.env, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=f, stderr=f)
             try:
-                rc = p.wait(TOOL_TIMEOUT)
+                rc = p.wait(timeout)
             except subprocess.TimeoutExpired:
                 rc = None
                 if os.name == 'nt':
@@ -274,11 +506,33 @@ def package_version(b, lib, ver):
     return ['-include', rel(h)]
 
 
-def newest_header():
-    """Time of the last change to a header under src/ or third_party/: objects older than it are built again."""
-    if not hasattr(newest_header, 'time'):
-        newest_header.time = max(h.stat().st_mtime for d in (SRC, ROOT / 'third_party') for h in d.rglob('*.h'))
-    return newest_header.time
+def newest_include(f):
+    """Time of the last change to a file under src/ or third_party/ that f includes, itself or through others: an object
+    older than it is built again. Files are told apart by name only, so there may be one too many, never one too few; an
+    #include of a macro counts as all headers."""
+    m = newest_include
+    if not hasattr(m, 'files'):
+        m.files, m.names = {}, {}
+        for d in (SRC, ROOT / 'third_party'):
+            for h in d.rglob('*'):
+                if h.suffix in ('.h', '.c', '.cpp', '.S', '.inc'):
+                    m.files.setdefault(h.name, []).append(h)
+        m.all = [h for hs in m.files.values() for h in hs if h.suffix == '.h']
+    seen, todo = set(), [f]
+    while todo:
+        g = todo.pop()
+        if g in seen:
+            continue
+        seen.add(g)
+        if g not in m.names:
+            text = g.read_text(encoding='latin-1')
+            m.names[g] = (re.findall(r'^[ \t]*#[ \t]*include[ \t]*["<](?:[^">\n]*/)?([^">/\n]+)[">]', text, re.M),
+                          re.search(r'^[ \t]*#[ \t]*include[ \t]*[A-Za-z_]', text, re.M))
+        names, macro = m.names[g]
+        if macro:
+            return max(h.stat().st_mtime for h in m.all)
+        todo += [h for n in names for h in m.files.get(n, ())]
+    return max(g.stat().st_mtime for g in seen)
 
 
 def compile_all(t, srcs, obj, flags, deps=()):
@@ -297,10 +551,10 @@ def compile_all(t, srcs, obj, flags, deps=()):
         ours = f.is_relative_to(ROOT)
         made = ok.is_file() and ok.read_text() == key or stamp.exists() and not ours
         if (not made or not o.exists()
-                or o.stat().st_mtime < max(f.stat().st_mtime, newest_dep, newest_header() if ours else 0)):
+                or o.stat().st_mtime < max(f.stat().st_mtime, newest_dep, newest_include(f) if ours else 0)):
             print(f'  {obj.name} {n}/{len(srcs)} {f.name}', flush=True)
             ok.unlink(missing_ok=True)
-            t.run('ntosh-gcc-3.3.5', flags + ['-c', rel(f), '-o', o])
+            t.compile('ntosh-gcc-3.3.5', flags + ['-c', rel(f)], o)
             ok.write_text(key)
         objs.append(o)
     stamp.touch()
@@ -449,9 +703,10 @@ def build_libcicplay(t, b, mbedtls):
                         + sorted((SRC / 'cic').glob('aec_sse_*_sh4.S')),
                         b / 'obj/cicplay', ['-m4', '-ml', '-fPIC'])
     hmi_o = b / 'obj/cicplay/plugin_cpl_hmi.o'
-    t.run('ntosh-g++-3.3.5', ['-m4', '-ml', '-D_QNX_SOURCE', '-fPIC', '-Os', '-fno-exceptions', '-fno-rtti',
+    print('  cicplay cpl_hmi.cpp (large, takes a while)', flush=True)
+    t.compile('ntosh-g++-3.3.5', ['-m4', '-ml', '-D_QNX_SOURCE', '-fPIC', '-Os', '-fno-exceptions', '-fno-rtti',
                               '-I' + rel(SRC / 'cic'), '-I' + rel(SRC / 'plugin'),
-                              '-c', rel(SRC / 'plugin/cpl_hmi.cpp'), '-o', hmi_o])
+                              '-c', rel(SRC / 'plugin/cpl_hmi.cpp')], hmi_o)
     objs.append(hmi_o)
     objs += libgcc_sfuncs(t, b)
     lib = b / 'libcicplay.so'
@@ -471,8 +726,8 @@ def build_plugin(t, b):
     stubs = b / 'stubs'
     stubs.mkdir(parents=True, exist_ok=True)
     o = b / 'CPPlugin.o'
-    t.run('ntosh-g++-3.3.5', ['-m4', '-ml', '-fPIC', '-Os', '-fno-exceptions', '-fno-rtti', '-fcheck-new',
-                              '-I' + rel(SRC / 'cic'), '-c', rel(SRC / 'plugin/CPPlugin.cpp'), '-o', o])
+    t.compile('ntosh-g++-3.3.5', ['-m4', '-ml', '-fPIC', '-Os', '-fno-exceptions', '-fno-rtti', '-fcheck-new',
+                              '-I' + rel(SRC / 'cic'), '-c', rel(SRC / 'plugin/CPPlugin.cpp')], o)
     libs = []
     for p in json.loads((ROOT / 'tools/link_providers.json').read_text()):
         if p['soname'] == 'libc.so.2':
@@ -491,9 +746,8 @@ def build_plugin(t, b):
 
 def build_auxsrc(t, b):
     o = b / 'auxsrc.o'
-    t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', '-std=gnu99', '-D_QNX_SOURCE', '-Os', '-Wall', '-fno-strict-aliasing',
-                              '-I' + rel(SRC / 'cic'), '-I' + rel(SRC / 'auxsrc'), '-c', rel(SRC / 'auxsrc/auxsrc.c'),
-                              '-o', o])
+    t.compile('ntosh-gcc-3.3.5', ['-m4', '-ml', '-std=gnu99', '-D_QNX_SOURCE', '-Os', '-Wall', '-fno-strict-aliasing',
+                              '-I' + rel(SRC / 'cic'), '-I' + rel(SRC / 'auxsrc'), '-c', rel(SRC / 'auxsrc/auxsrc.c')], o)
     out = b / 'auxsrc'
     t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', o, '-o', out])
     t.run('ntosh-strip', [out])
@@ -515,39 +769,131 @@ def build_cicaalive(t, b):
     names = json.loads((DSP_SRC / 'libdspipc_symbols.json').read_text())
     dspipc = stub_lib(t, stubs, 'libdspipc.so', names)
     o = b / 'cicaalive.o'
-    t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', '-std=gnu99', '-D_QNX_SOURCE', '-Os', '-Wall',
-                              '-I' + rel(DSP_SRC / 'include'), '-c', rel(DSP_SRC / 'cicaalive/cicaalive.c'), '-o', o])
+    t.compile('ntosh-gcc-3.3.5', ['-m4', '-ml', '-std=gnu99', '-D_QNX_SOURCE', '-Os', '-Wall',
+                              '-I' + rel(DSP_SRC / 'include'), '-c', rel(DSP_SRC / 'cicaalive/cicaalive.c')], o)
     out = b / 'cicaalive'
     t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', o, dspipc, '-o', out])
     t.run('ntosh-strip', [out])
     return out
 
 
+# What src/volbar/volbar.c and src/statbox/statbox.c call of libgf.so.1.
+GF_SYMBOLS = (
+    'gf_dev_attach gf_display_attach gf_layer_attach gf_layer_detach gf_layer_query_state gf_layer_enable gf_layer_disable '
+    'gf_layer_set_surfaces gf_layer_set_src_viewport gf_layer_set_dst_viewport gf_layer_set_blending gf_layer_set_chroma '
+    'gf_layer_update gf_display_get_layer_order gf_display_set_layer_order gf_surface_create_layer gf_surface_free '
+    'gf_context_create gf_context_free gf_context_set_surface gf_context_set_fgcolor gf_draw_begin gf_draw_end '
+    'gf_draw_rect gf_draw_flush').split()
+
+
+def build_gf_program(t, b, name):
+    """src/NAME/NAME.c, a program that draws with libgf: volbar, statbox."""
+    stubs = b / 'stubs'
+    stubs.mkdir(exist_ok=True)
+    gf = stub_lib(t, stubs, 'libgf.so.1', GF_SYMBOLS)
+    o = b / f'{name}.o'
+    t.compile('ntosh-gcc-3.3.5', ['-m4', '-ml', '-std=gnu99', '-D_QNX_SOURCE', '-O2', '-Wall', '-fno-strict-aliasing',
+                              '-I' + rel(SRC / 'cic'), '-c', rel(SRC / name / f'{name}.c')], o)
+    out = b / name
+    t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', o, gf, '-o', out])
+    t.run('ntosh-strip', [out])
+    return out
+
+
 def build_dspload(t, b):
     o = b / 'dspload.o'
-    t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', '-std=c99', '-D_QNX_SOURCE', '-Os', '-Wall',
-                              '-I' + rel(DSP_SRC / 'include'), '-c', rel(DSP_SRC / 'dspload/dspload.c'), '-o', o])
+    t.compile('ntosh-gcc-3.3.5', ['-m4', '-ml', '-std=c99', '-D_QNX_SOURCE', '-Os', '-Wall',
+                              '-I' + rel(DSP_SRC / 'include'), '-I' + rel(SRC / 'cic'),
+                              '-c', rel(DSP_SRC / 'dspload/dspload.c')], o)
     out = b / 'dspload'
     t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', o, '-o', out])
     t.run('ntosh-strip', [out])
     return out
 
 
+MENU = REPO / 'com/instmenu'
+MENU_GF = ('gf_dev_attach gf_display_attach gf_surface_attach_by_sid gf_surface_get_info gf_surface_free gf_context_create '
+           'gf_context_set_surface gf_context_set_fgcolor gf_draw_begin gf_draw_end gf_draw_rect gf_draw_flush').split()
+MENU_LMGR = ('lmgrComponentConnect lmgrComponentDisconnect lmgrRegisterDisplayable lmgrUnregisterDisplayable lmgrGetVfb '
+             'lmgrUpdateVfb lmgrShowDisplayables').split()
+
+
+def menu_script(p, ver):
+    return p.read_text().replace('\r\n', '\n').replace('@VERSION@', ver).encode()
+
+
+def build_menu(t, out, b, ver):
+    """The install menu, for CarPlay: DIR/menu/. Android Auto's installer (INSTMENU/aa.sh) is not made here; one that is on
+    the stick stays when these files are copied over it."""
+    print('== install menu', ver, flush=True)
+    stubs = b / 'stubs'
+    stubs.mkdir(parents=True, exist_ok=True)
+    libs = [stub_lib(t, stubs, 'libproject_qnxapp_collect_srvlayermanager_client.so', MENU_LMGR),
+            stub_lib(t, stubs, 'libgf.so.1', MENU_GF)]
+    h = b / 'version/instmenu.h'      # not a -D: see package_version
+    h.parent.mkdir(parents=True, exist_ok=True)
+    h.write_bytes(f'#define IM_VERSION "{ver}"\n'.encode())
+    o = b / 'instmenu.o'
+    t.compile('ntosh-gcc-3.3.5', ['-m4', '-ml', '-std=gnu99', '-D_QNX_SOURCE', '-Os', '-Wall', '-fno-strict-aliasing',
+                              '-include', rel(h), '-I' + rel(SRC / 'plugin'), '-c', rel(MENU / 'src/instmenu.c')], o)
+    exe_ = b / 'instmenu'
+    t.run('ntosh-gcc-3.3.5', ['-m4', '-ml', o] + libs + ['-o', exe_])
+    t.run('ntosh-strip', [exe_])
+    menu = out / 'menu'
+    if menu.exists():
+        shutil.rmtree(menu)
+    d = menu / 'INSTMENU'
+    d.mkdir(parents=True)
+    shutil.copyfile(exe_, d / 'instmenu')
+    (d / 'cpl.sh').write_bytes(menu_script(ROOT / 'installer/copie_scr.plain.sh', ver))
+    (d / 'uninstall.sh').write_bytes(menu_script(MENU / 'installer/uninstall.plain.sh', ver))
+    for name in ('LICENSE.md', 'NOTICE.md'):
+        shutil.copyfile(MENU / name, d / name)
+    sys.path.insert(0, str(AA / 'tools'))
+    from encdec_sh import transform  # noqa: E402
+    (menu / 'copie_scr.sh').write_bytes(transform(menu_script(MENU / 'installer/copie_scr.plain.sh', ver)))
+    check_no_host_paths(menu, out)
+    for f in sorted(menu.rglob('*')):
+        if f.is_file():
+            print(f'  {f.relative_to(menu).as_posix():28s} {f.stat().st_size:9d}')
+    print(f'== menu: {menu} (copy its contents over the stick)')
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--out', default=str(ROOT / 'out'))
     ap.add_argument('--no-blob', action='store_true', help='stick without the H.264 DSP blobs (CPL/h264blob*.bin)')
+    ap.add_argument('--menu', action='store_true', help='build only the install menu (DIR/menu/)')
+    ap.add_argument('--allow-extra-cflags', action='store_true',
+                    help='build the blobs with EXTRA_CFLAGS from the environment (measurement sticks, not a release)')
     args = ap.parse_args()
+    # EXTRA_CFLAGS goes into every blob (dsp_build.sh): one left in the shell must not end up in a release stick.
+    extra = os.environ.get('EXTRA_CFLAGS', '').strip()
+    if extra and not args.no_blob and not args.allow_extra_cflags:
+        raise SystemExit(f'EXTRA_CFLAGS={extra!r} is set: the blobs would be built with it. Unset it for a release '
+                         'stick, or pass --allow-extra-cflags for a measurement one.')
+    if extra and not args.no_blob:
+        print(f'== EXTRA_CFLAGS={extra!r} in the blobs (--allow-extra-cflags): not a release stick', flush=True)
     out = Path(args.out)
     b = out / 'build'
     b.mkdir(parents=True, exist_ok=True)
+    if args.menu:
+        t = Tool()
+        t.obj = b / 'obj'
+        return build_menu(t, out, b, version())
     mbedtls = Path(os.environ.get('MBEDTLS_DIR', AA / 'third_party/mbedtls'))
     if not (mbedtls / 'library/ecdsa.c').exists():
         raise SystemExit(f'mbed TLS 3.6 not found at {mbedtls} (set MBEDTLS_DIR)')
     cp_ver = version()
     t = Tool()
+    t.obj = b / 'obj'
 
     blobs = {} if args.no_blob else {img: h264_blob(img) for img in DSP_IMAGES}
+    if blobs:
+        rows = dspload_kimg()
+        for img, (blob_bytes, _) in blobs.items():
+            check_blob_for_image(img, blob_bytes, rows)
+        print(f'== blobs checked against dspload.c kImg ({len(blobs)} images)', flush=True)
 
     print('== cpl', cp_ver, flush=True)
     files = {
@@ -556,6 +902,8 @@ def main():
         'auxsrc': build_auxsrc(t, b),
         'cicaalive': build_cicaalive(t, b),
         'dspload': build_dspload(t, b),
+        'volbar': build_gf_program(t, b, 'volbar'),
+        'statbox': build_gf_program(t, b, 'statbox'),
     }
 
     usb = out / 'usb'
@@ -568,6 +916,28 @@ def main():
         print(f'  {name:14s} {path.stat().st_size:8d} bytes')
     for name in ('CPPlugin.xml', 'CPPlugin.manifest'):
         shutil.copyfile(SRC / 'plugin' / name, pay / name)
+    # For split.on: the page's table layout without the bit that forbids the CIC's split screen.
+    xml = (pay / 'CPPlugin.xml').read_bytes()
+    no_split, split = b'<property id="26" value="2,0,8" />', b'<property id="26" value="0,0,8" />'
+    if xml.count(no_split) != 1:
+        raise SystemExit('CPPlugin.xml: the table layout of page 410 not found')
+    (pay / 'CPPlugin-split.xml').write_bytes(xml.replace(no_split, split))
+    # For listicon.on: the same with an icon on CarPlay's entry in CD/Multimedia. The imageIdModels go last.
+    xml = (pay / 'CPPlugin.xml').read_text(encoding='utf-8')
+    for before, add in (('    </models>\n', '      <imageIdModel id="700" imageId="770002" />\n'),
+                        ('  </pluginApp>\n', '    <entryButton id="701" action="303" text="Apple CarPlay" imageModel="700">\n'
+                                             '      <properties><property id="22" value="true" /></properties>\n'
+                                             '    </entryButton>\n')):
+        if xml.count(before) != 1:
+            raise SystemExit(f'CPPlugin.xml: {before.strip()} not found once')
+        xml = xml.replace(before, add + before)
+    (pay / 'CPPlugin-listicon.xml').write_bytes(xml.encode('utf-8'))
+    # Both switches: the two changes together.
+    (pay / 'CPPlugin-split-listicon.xml').write_bytes(xml.encode('utf-8').replace(no_split, split))
+    # HmiMain does not read a stored entry, only a deflated one.
+    with zipfile.ZipFile(pay / 'CPPlugin_images.zip', 'w', zipfile.ZIP_DEFLATED) as z:
+        for png in sorted((SRC / 'plugin' / 'images').glob('*.png')):
+            z.writestr(zipfile.ZipInfo(png.name), png.read_bytes(), zipfile.ZIP_DEFLATED)
 
     fw_files = [REALTEK_FW / name for name in REALTEK_FW_FILES]
     missing = [f.name for f in fw_files if not f.is_file()]
@@ -635,10 +1005,11 @@ def main():
         z.write(REALTEK_FW / 'LICENCE.rtlwifi-firmware.txt', 'LICENCE.rtlwifi-firmware.txt')
 
     print(f'== stick: {usb}')
+    print(f'  source: {git_describe()}, EXTRA_CFLAGS={os.environ.get("EXTRA_CFLAGS", "")!r}')
     if blobs:
         for img in DSP_IMAGES:
-            label = 'H.264 blob' if img == '2356132' else f'H.264 blob, image {img}'
-            print(f'  {label}: {blobs[img][1]}')
+            fname = 'h264blob.bin' if img == '2356132' else f'h264blob_{img}.bin'
+            print(f'  {fname}: fnv 0x{struct.unpack_from("<I", blobs[img][0], 16)[0]:08x} ({blobs[img][1]})')
     else:
         print('  H.264 blob: none (--no-blob)')
     for f in sorted(usb.rglob('*')):

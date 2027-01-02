@@ -74,6 +74,7 @@ static void vf_done(unsigned r, uint64_t now, int dec)   /* pictures before r (>
 static int vf_shown(uint32_t disp, uint64_t now)   /* the newest sent picture with this PTS: it and all before it are shown */
 {
     unsigned i;
+    if (disp == 0xffffffffu) return 0;
     for (i = g_vf.w; i != g_vf.r; ) {
         int32_t df = (int32_t)(g_vf.pts[--i % VF_N] - disp);
         if (df < -1 || df > 1) continue;
@@ -132,19 +133,28 @@ static void vf_decoded(int why, uint32_t sess, uint32_t dec, uint64_t now)
 }
 static int vf_page(uint32_t *ds, uint32_t *dec)   /* g_clkmu held; returns VFD_* */
 {
-    const volatile uint32_t *p = g_cb.page; uint32_t hs;
+    const volatile uint32_t *p = g_cb.page; uint32_t hs, d_sess, d_dec;
     if (!p) return VFD_NO_PAGE;
-    /* Check magic before echo before decoded: the DSP writes +0x48..+0x7b, then +0x40 */
+    /* Check magic before echo before decoded, then re-verify after reading decoded so a
+       concurrent session reset cannot tear (session, decoded). */
     hs = p[0x2c / 4];
     if (!hs || !p[0x0c / 4]) return VFD_ROUTE_OFF;
     if (p[0x40 / 4] != RGB_D_MAGIC) return VFD_NO_BLOCK;
-    if ((*ds = p[0x68 / 4]) != hs) return VFD_SESSION;
-    *dec = p[0x70 / 4];
+    d_sess = p[0x68 / 4];
+    if (d_sess != hs) return VFD_SESSION;
+    d_dec = p[0x70 / 4];
+    __asm__ __volatile__("" ::: "memory");
+    if (p[0x40 / 4] != RGB_D_MAGIC) return VFD_NO_BLOCK;
+    if (p[0x68 / 4] != hs || p[0x2c / 4] != hs) return VFD_SESSION;
+    if (!p[0x0c / 4]) return VFD_ROUTE_OFF;
+    *ds = d_sess;
+    *dec = d_dec;
     return VFD_OK;
 }
 static uint32_t vf_inflight(uint64_t now, int *live)
 {
-    uint32_t disp, tu = g_tu_disp, ds = 0, dec = 0; int ok, why; uint64_t fl;
+    uint32_t disp, tu, ds = 0, dec = 0; uint64_t tu_at; int ok, why; uint64_t fl;
+    pthread_mutex_lock(&mqmu); tu = g_tu_disp; tu_at = g_tu_at; pthread_mutex_unlock(&mqmu);
     pthread_mutex_lock(&g_clkmu);
     /* signed: the poll thread's snapshot can be younger than this pass' now */
     ok = g_cb.drive && (int64_t)(now - g_cb.snap_us) < 100000; disp = g_cb.snap[CB_W_DISP];
@@ -153,9 +163,9 @@ static uint32_t vf_inflight(uint64_t now, int *live)
     vf_decoded(why, ds, dec, now);
     /* Completion sources: the clock block, TIME_UPDATE messages (emitted at every debug level, covering gaps
        while a new RGB stream session waits behind a DSP backlog), and the RGB block's decoded count. */
-    *live = ok || (g_tu_at && (int64_t)(now - g_tu_at) < 1000000) || g_vf.dok;
-    if (ok && disp != g_vf.disp) { g_vf.disp = disp; vf_shown(disp, now); }
-    if (tu && tu != g_vf.tu) { g_vf.tu = tu; vf_shown(tu, now); }
+    *live = ok || (tu_at && (int64_t)(now - tu_at) < 1000000) || g_vf.dok;
+    if (ok && disp != 0xffffffffu && disp != g_vf.disp) { g_vf.disp = disp; vf_shown(disp, now); }
+    if (tu && tu != 0xffffffffu && tu != g_vf.tu) { g_vf.tu = tu; vf_shown(tu, now); }
     fl = g_vf.sent - g_vf.done;
     if (fl / 1024u > g_pace.fl_max) g_pace.fl_max = (uint32_t)(fl / 1024u);
     return (uint32_t)fl;
@@ -215,15 +225,25 @@ static const char *nt_names(unsigned s)
         "rgb block, TIME_UPDATE, avc line", "clock block, TIME_UPDATE, avc line", "every source" };
     return n[s & 15u];
 }
-static void nt_first_idr(uint64_t now) { g_nt.idr_us = now; g_nt.tu = g_tu_disp; g_nt.avc_n = g_avc_n; }
+static void nt_first_idr(uint64_t now)
+{
+    g_nt.idr_us = now;
+    pthread_mutex_lock(&mqmu); g_nt.tu = g_tu_disp; g_nt.avc_n = g_avc_n; pthread_mutex_unlock(&mqmu);
+}
 static void nt_sent(uint64_t now) { g_nt.sent++; g_nt.sent_all++; if (!g_nt.pend_us) g_nt.pend_us = now; }
 static unsigned nt_signs(void)
 {
-    unsigned s = 0; int rgb = 0, cb = 0; uint32_t dec = 0, pics = 0, disp = 0, ready = 0, mode = 0, ref = 0, tu = g_tu_disp; uint64_t tu_at = g_tu_at;
+    unsigned s = 0, avc_n; int rgb = 0, cb = 0; uint32_t dec = 0, pics = 0, disp = 0, ready = 0, mode = 0, ref = 0, tu;
+    uint64_t tu_at, avc_at;
+    pthread_mutex_lock(&mqmu); tu = g_tu_disp; tu_at = g_tu_at; avc_at = g_avc_at; avc_n = g_avc_n; pthread_mutex_unlock(&mqmu);
     pthread_mutex_lock(&g_clkmu);
     if (g_cb.page) {
         const volatile uint32_t *p = g_cb.page; uint32_t hs = p[0x2c / 4];
-        if (p[0x40 / 4] == RGB_D_MAGIC && hs && p[0x68 / 4] == hs) { rgb = 1; dec = p[0x70 / 4]; pics = p[0x50 / 4]; }
+        if (p[0x40 / 4] == RGB_D_MAGIC && hs && p[0x68 / 4] == hs) {
+            dec = p[0x70 / 4]; pics = p[0x50 / 4];
+            __asm__ __volatile__("" ::: "memory");
+            if (p[0x40 / 4] == RGB_D_MAGIC && p[0x68 / 4] == hs && p[0x2c / 4] == hs) rgb = 1;
+        }
     }
     if (g_cb.n && g_cb.snap_us > g_nt.idr_us) {
         cb = 1; disp = g_cb.snap[CB_W_DISP]; ready = g_cb.snap[CB_W_READY];
@@ -239,7 +259,7 @@ static unsigned nt_signs(void)
         g_nt.have_cb = 1; g_nt.cb_disp = disp; g_nt.cb_ready = ready; g_nt.cb_mode = mode; g_nt.cb_ref = ref;
     }
     if (tu_at > g_nt.idr_us && tu != g_nt.tu) { s |= NTS_TU; g_nt.n_tu++; g_nt.tu = tu; }
-    if (g_avc_at > g_nt.idr_us && g_avc_n != g_nt.avc_n) { s |= NTS_AVC; g_nt.n_avc++; g_nt.avc_n = g_avc_n; }
+    if (avc_at > g_nt.idr_us && avc_n != g_nt.avc_n) { s |= NTS_AVC; g_nt.n_avc++; g_nt.avc_n = avc_n; }
     return s;
 }
 static void nt_check(uint64_t now)   /* main loop, every pass */
@@ -276,11 +296,15 @@ static void nt_check(uint64_t now)   /* main loop, every pass */
         return;
     }
     if (g_nt.warned || !g_nt.pend_us || now - g_nt.pend_us <= NT_DECODE_US) return;
-    g_nt.warned = 1; g_nt.warns++;
-    lg("%s: WARNING a picture sent %u ms ago and no sign of a decoded picture %s (%lu pictures sent this session; sources seen: rgb block %s, clock block %s, TIME_UPDATE %s, avc lines %u; DSP clock %s); nothing is switched",
-       g_nt.decoding ? "vonly.warn.stalled" : "vonly.warn.no_decode", (unsigned)((now - g_nt.pend_us) / 1000u),
-       g_nt.decoding ? "since the last one" : "at all", g_nt.sent_all, g_nt.have_rgb ? "yes" : "no", g_nt.have_cb ? "yes" : "no",
-       g_tu_at > g_nt.idr_us ? "yes" : "no", g_avc_n, g_clk ? "running" : "not started");
+    {
+        uint64_t tu_at; unsigned avc_n;
+        pthread_mutex_lock(&mqmu); tu_at = g_tu_at; avc_n = g_avc_n; pthread_mutex_unlock(&mqmu);
+        g_nt.warned = 1; g_nt.warns++;
+        lg("%s: WARNING a picture sent %u ms ago and no sign of a decoded picture %s (%lu pictures sent this session; sources seen: rgb block %s, clock block %s, TIME_UPDATE %s, avc lines %u; DSP clock %s); nothing is switched",
+           g_nt.decoding ? "vonly.warn.stalled" : "vonly.warn.no_decode", (unsigned)((now - g_nt.pend_us) / 1000u),
+           g_nt.decoding ? "since the last one" : "at all", g_nt.sent_all, g_nt.have_rgb ? "yes" : "no", g_nt.have_cb ? "yes" : "no",
+           tu_at > g_nt.idr_us ? "yes" : "no", avc_n, g_clk ? "running" : "not started");
+    }
 }
 static void nt_report(void)       /* every 5 s */
 {
@@ -295,7 +319,21 @@ static void nt_report(void)       /* every 5 s */
 
 /* ---------------- video-only clock wait ---------------- */
 #define VO_CLOCK_WAIT_US 2000000u        /* no DSP clock this long after the first IDR: vonly.err.no_clock -> new session */
-static unsigned g_vo_noclock;            /* DSP sessions whose clock did not start (process lifetime) */
+
+/* ---------------- a DSP session that decodes nothing ----------------
+ * Seen in a car's log (29 Dec 2026): after a DSP session that got the stream header and no picture, the next one threw
+ * its first packet away, and that packet is the header. The DSP then had no SPS/PPS: every NAL failed (avc: err
+ * libavc=0x6), its first picture lay 32 bytes earlier in the ES ring than usual (the size of the SPS and PPS), and new
+ * key frames could not help, as the header is sent once per avcC. A new DSP session cures it, as Disconnect and Connect
+ * did. In 25 good sessions the first sign of decoding came 207..337 ms after the first IDR. */
+#define ND_WAIT_US 1500000u              /* no sign of decoding this long after the first IDR: new DSP session */
+#define ND_TRIES 3u                      /* at most this often per cicaalive: then libcicplay's no-picture limit ends it */
+static unsigned g_nd_tries;
+static int no_decode(uint64_t now)       /* after nt_check. The clock not running has its own check */
+{
+    return g_clk && g_nt.idr_us && !g_nt.decoding && !(g_nt.have_rgb && g_nt.rgb_dec) &&
+           now - g_nt.idr_us > ND_WAIT_US && g_nd_tries < ND_TRIES;
+}
 
 /* ---------------- catch-up / frame dropping (option vpics=N) ----------------
  * When heavy scenes temporarily take longer to decode than the incoming frame interval, keeping only a
@@ -330,12 +368,13 @@ static int cu_dropped(ring_hdr *r, uint32_t recpad)
 }
 static int cu_next(ring_hdr *r, const unsigned char *rbuf, uint32_t *p, uint32_t wp, ring_rec *h)    /* the record at *p; 0: none */
 {
-    if (r->size - *p < sizeof *h) *p = 0;
+    if (r->size < sizeof *h) return 0;
+    if (*p >= r->size || r->size - *p < sizeof *h) *p = 0;
     if (*p == wp) return 0;
     memcpy(h, rbuf + *p, sizeof h->kind);
     if (h->kind == REC_WRAP) { *p = 0; if (*p == wp) return 0; }
     memcpy(h, rbuf + *p, sizeof *h);
-    return h->kind == REC_FRAME && h->len <= r->size / 2;
+    return h->kind == REC_FRAME && h->len <= r->size / 2 && h->len <= r->size - *p - sizeof *h;
 }
 #define CU_STEP(r, p, h) (((p) + (uint32_t)((sizeof (h) + (h).len + 3) & ~3u)) % (r)->size)
 /* h = the waiting record at rp. 1: rpos has moved to a key frame */
@@ -391,13 +430,15 @@ static void vf_base(uint64_t now)
     pthread_mutex_lock(&g_clkmu); why = vf_page(&ds, &dec); pthread_mutex_unlock(&g_clkmu);
     if (why == VFD_OK) vf_decoded(why, ds, dec, now);
 }
-static void vf_lost(ring_hdr *r, uint64_t now)
+/* none: the DSP decoded nothing in this session (no_decode), so every picture sent to it is reported although the count
+ * is not readable: libcicplay's session goes on, and pictures counted sent for good would make the DSP skip output. */
+static void vf_lost(ring_hdr *r, uint64_t now, int none)
 {
     unsigned i, n, k = 0; int live;
     (void)vf_inflight(now, &live);
     n = g_vf.w - g_vf.r;
     if (!n) return;
-    if (!g_vf.dok) {
+    if (!g_vf.dok && !none) {
         lg("VONLY session end: %u pictures sent to this DSP session not seen decoded or shown; the decoded count is not readable (%.*s): not reported as dropped",
            n, (int)strcspn(vfd_why[g_vf.dwhy], ":"), vfd_why[g_vf.dwhy]);
         return;
@@ -410,12 +451,13 @@ static void vf_lost(ring_hdr *r, uint64_t now)
 static unsigned g_cmd_rep;
 static void pace_report(uint64_t now)
 {
-    unsigned n = g_snd.n ? g_snd.n : 1; unsigned long lost; uint32_t wr, fill;
+    unsigned n = g_snd.n ? g_snd.n : 1, cmd_n_now; unsigned long lost; uint32_t wr, fill;
+    pthread_mutex_lock(&mqmu); cmd_n_now = g_cmd_n; pthread_mutex_unlock(&mqmu);
     pthread_mutex_lock(&g_lq.mu); lost = g_lq.lost - g_lq.lost_rep; g_lq.lost_rep = g_lq.lost; wr = g_lq.wr_max_us; fill = g_lq.fill_max; g_lq.wr_max_us = 0; g_lq.fill_max = 0; pthread_mutex_unlock(&g_lq.mu);
     lg("PACE video: %u waits for the DSP ring (max %u ms, limit %u KB, %u given up), in flight max %u KB; packets %u: call %u/%u, DSP %u/%u, wake %u/%u ms (avg/max), full packet ~%u ms; priority-10 probe longest gap %u ms, DSP messages %u; log write max %u ms, buffer max %u KB, %lu lines lost",
        g_pace.vh_f, (unsigned)(g_pace.vh_f_max / 1000u), g_vflow_arg, g_pace.vh_to, (unsigned)g_pace.fl_max,
        g_snd.n, (unsigned)(g_snd.call / n / 1000u), (unsigned)(g_snd.call_max / 1000u), (unsigned)(g_snd.dsp / n / 1000u), (unsigned)(g_snd.dsp_max / 1000u),
-       (unsigned)(g_snd.wake / n / 1000u), (unsigned)(g_snd.wake_max / 1000u), (unsigned)(g_pkt_us / 1000u), (unsigned)(g_probe_max / 1000u), g_cmd_n - g_cmd_rep, (unsigned)(wr / 1000u), (unsigned)(fill / 1024u), lost);
+       (unsigned)(g_snd.wake / n / 1000u), (unsigned)(g_snd.wake_max / 1000u), (unsigned)(g_pkt_us / 1000u), (unsigned)(g_probe_max / 1000u), cmd_n_now - g_cmd_rep, (unsigned)(wr / 1000u), (unsigned)(fill / 1024u), lost);
     if (g_vpics_arg || g_vflow_arg) {   /* report picture completion sources and decoded-count status */
         char dc[200];
         if (g_vf.dok) snprintf(dc, sizeof dc, "readable (RGB block session %08x, decoded %u)", (unsigned)g_vf.dsess, (unsigned)g_vf.ddec);
@@ -431,24 +473,63 @@ static void pace_report(uint64_t now)
             lg("PACE done: when decoded %u, when shown first %u; decoded count %s, %u warnings this DSP session",
                g_pace.done_dec, g_pace.done_shown, dc, g_vf.dwarns);
     }
-    memset(&g_pace, 0, sizeof g_pace); memset(&g_snd, 0, sizeof g_snd); g_probe_max = 0; g_cmd_rep = g_cmd_n;
+    memset(&g_pace, 0, sizeof g_pace); memset(&g_snd, 0, sizeof g_snd); g_probe_max = 0; g_cmd_rep = cmd_n_now;
     cpu_report(now);   /* PACE cpu */
 }
 
 /* ---------------- ring reader ---------------- */
 static ring_hdr *ring_open(void)
 {
-    int fd = shm_open(RING_NAME, O_RDWR | O_CREAT, 0666); void *m; ring_hdr *r;
+    int fd, created = 0, tries; void *m; ring_hdr *r; struct stat st;
+    fd = shm_open(RING_NAME, O_RDWR | O_CREAT | O_EXCL, 0666);
+    if (fd >= 0) created = 1;
+    else if (errno == EEXIST) fd = shm_open(RING_NAME, O_RDWR, 0666);
     if (fd < 0) return 0;
-    if (ftruncate(fd, (off_t)RING_BYTES)) { close(fd); return 0; }
+    if (created) {
+        if (ftruncate(fd, (off_t)RING_BYTES)) { close(fd); return 0; }
+    } else {
+        for (tries = 0; tries < 20; tries++) {
+            if (fstat(fd, &st) == 0 && st.st_size >= (off_t)RING_BYTES) break;
+            usleep(10000);
+        }
+        if (fstat(fd, &st) != 0 || st.st_size < (off_t)RING_BYTES) {
+            if (ftruncate(fd, (off_t)RING_BYTES)) { close(fd); return 0; }
+        }
+    }
     m = mmap(0, RING_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0); close(fd);
     if (m == MAP_FAILED) return 0;
-    r = m;
-    if (r->magic != RING_MAGIC) { memset(r, 0, sizeof *r); r->size = RING_DATA; r->magic = RING_MAGIC; }
+    r = (ring_hdr *)m;
+    if (created) {
+        memset(r, 0, sizeof *r);
+        r->size = RING_DATA;
+        __asm__ __volatile__("" ::: "memory");
+        r->magic = RING_MAGIC;
+    } else {
+        for (tries = 0; tries < 20; tries++) {
+            uint32_t mag = *(volatile uint32_t *)&r->magic, sz = *(volatile uint32_t *)&r->size;
+            if (mag == RING_MAGIC && sz > 0 && sz <= RING_DATA) break;
+            usleep(10000);
+        }
+        if (*(volatile uint32_t *)&r->magic != RING_MAGIC || *(volatile uint32_t *)&r->size == 0) {
+            memset(r, 0, sizeof *r);
+            r->size = RING_DATA;
+            __asm__ __volatile__("" ::: "memory");
+            r->magic = RING_MAGIC;
+        }
+    }
     return r;
 }
 
-/* one DSP session. 0 normal end, 1 error, 2 DSP clock did not start */
+#define LIVE_RC_OK        0
+#define LIVE_RC_ERR       1
+#define LIVE_RC_NOCLOCK   2
+#define LIVE_RC_PTS_WRAP  3
+#define LIVE_RC_NODECODE  4
+#define PTS_WRAP_US       0xf0000000u    /* restart session before 32-bit us PTS wraps at 2^32 us (~71m35s) */
+#define LIVE_MAX_BAD_SESSIONS 3u
+
+/* one DSP session. 0 normal end, 1 error, 2 DSP clock did not start, 3 PTS approaching 32-bit wrap,
+ * 4 the DSP decodes nothing (no_decode) */
 static int live_once(ring_hdr *r, uint32_t vlead)
 {
     uint32_t cfg_gen = 0; int have_hdr = 0, waiting_idr = 1, rc = 0, pic_sent = 0, dbg_low = 0;
@@ -458,11 +539,12 @@ static int live_once(ring_hdr *r, uint32_t vlead)
     unsigned long frames = 0, bytes = 0, skipped = 0;
     unsigned char *rbuf = (unsigned char *)(r + 1);
     pid_t parent = getppid();
+    g_parent_pid = parent;
     d.h = d.dbg = d.cmd = d.strm = 0; d.have_mem = 0;
-    d.buf_back = d.started = d.stopped = d.errors = d.fatal = 0; d.mra = 0;
+    d.buf_back = d.started = d.stopped = d.speed_ack = d.resumed = d.errors = d.fatal = 0; d.mra = 0;
     g_dsp_stuck = 0;   /* this session's: one after a DSP error that opens and ends cleanly is not stuck */
     pthread_mutex_lock(&g_clkmu);   /* the poll thread writes the clock too; reset clock-block session state */
-    g_clk = 0; g_clk_tu = 0; g_dsp_off = 0; cb_reset(now_us()); g_vclk_us = 0;
+    g_clk = 0; g_clk_us = 0; g_clk_tu = 0; g_dsp_off = 0; g_dsp_off_set = 0; cb_reset(now_us()); g_vclk_us = 0; g_vclk_set = 0;
     pthread_mutex_unlock(&g_clkmu);
     lat_reset(); g_arr.prev = 0;
     memset(&g_vf, 0, sizeof g_vf); memset(&g_pace, 0, sizeof g_pace); memset(&g_snd, 0, sizeof g_snd);
@@ -473,7 +555,11 @@ static int live_once(ring_hdr *r, uint32_t vlead)
     cu_skip(r, rbuf, "DSP session start");   /* report any waiting records skipped at session start */
     vbuf_reset();
     r->want_idr = 1;
-    if (dsp_open() || dsp_start()) { lg("DSP init failed"); dsp_close(); return 1; }
+    if (dsp_open() || dsp_start()) {
+        lg("DSP init failed (stuck=%d stop=%d fatal=%d)", g_dsp_stuck, stop_requested(), d.fatal);
+        dsp_close();
+        return stop_requested() ? LIVE_RC_OK : LIVE_RC_ERR;
+    }
     pkt_reset();
     vf_base(now_us());
     /* Check the stop file and parent PID every LOOP_CHECK_US rather than every iteration: an idle ring
@@ -491,15 +577,20 @@ static int live_once(ring_hdr *r, uint32_t vlead)
         }
         if (last_it && pic_sent && now - last_it > g_lat.gap_max) g_lat.gap_max = (uint32_t)(now - last_it);   /* loop stall */
         last_it = now;
-        /* DSP debug level management: each DSP session opens at level 100 (dsp_open), the only level at
-           which DSP 2356132 prints AVPipeReady/StartRefClk. Level 100 is held for 1 s after the clock is
-           known (at most 10 s after clock start), then lowered to cb_want_level(now): g_dbglvl while the
+        /* DSP debug level management: the level a DSP session opens at (dsp_open) is held for 1 s after the clock
+           is known (at most 10 s after clock start), then set to cb_want_level(now): g_dbglvl while the
            clock block drives the clock, or at least 80 while ref lines drive it (or during dbgburst).
            Every SetDbgLvl carries byte 1 = DBG_OPT because the DSP rewrites dbg_option_mask each time. */
-        if (g_clk && !dbg_low && ((g_clk_tu && now - g_clk_tu_at > 1000000u) || now - g_clk_us > 10000000u)) {
-            unsigned want = cb_want_level(now); unsigned char lvl[4] = {(unsigned char)want, DBG_OPT, 0, 0};
-            dbg_low = 1; dbg_cur = want; dbg_at = now; send_cmd("SetDbgLvl(clk seen)", 0x82, lvl, 4);
-            if (want != g_dbglvl) lg("DSP debug level %u instead of dbglvl %u: the clock block does not drive the clock, the ref lines do", want, g_dbglvl);
+        if (!dbg_low) {
+            int clk, clk_tu; int64_t clk_us; uint64_t clk_tu_at;
+            pthread_mutex_lock(&g_clkmu);
+            clk = g_clk; clk_us = g_clk_us; clk_tu = g_clk_tu; clk_tu_at = g_clk_tu_at;
+            pthread_mutex_unlock(&g_clkmu);
+            if (clk && ((clk_tu && now - clk_tu_at > 1000000u) || (int64_t)now - clk_us > 10000000)) {
+                unsigned want = cb_want_level(now); unsigned char lvl[4] = {(unsigned char)want, DBG_OPT, 0, 0};
+                dbg_low = 1; dbg_cur = want; dbg_at = now; send_cmd("SetDbgLvl(clk seen)", 0x82, lvl, 4);
+                if (want != g_dbglvl) lg("DSP debug level %u instead of dbglvl %u: the clock block does not drive the clock, the ref lines do", want, g_dbglvl);
+            }
         } else if (g_clkblk && dbg_cur && now - dbg_at > (g_burst_p ? 500000u : 2000000u)) {   /* 0.5 s cadence when bursts are enabled */
             unsigned want = cb_want_level(now); int burst = want != g_dbglvl && dbg_burst(now) && cb_level_ok(now);
             if (want != dbg_cur) {
@@ -518,14 +609,30 @@ static int live_once(ring_hdr *r, uint32_t vlead)
             lg("vonly.err.no_clock: ERROR the DSP clock did not start within %u ms after the first IDR (%lu pictures sent, decoding %s; CLKBLK %s, %u snapshots; %u times since start): no fallback to a silent track, a new DSP session starts",
                (unsigned)((now - g_nt.idr_us) / 1000u), g_nt.sent_all, g_nt.decoding ? "seen" : "not seen",
                cb_why_name(cb_why), cb_n, g_vo_noclock);
-            rc = 2; break;
+            rc = LIVE_RC_NOCLOCK; break;
+        }
+        if (no_decode(now)) {
+            g_nd_tries++;
+            lg("vonly.err.no_decode: ERROR no sign of a decoded picture %u ms after the first IDR (%lu pictures sent, stream header lost?): new DSP session, try %u of %u",
+               (unsigned)((now - g_nt.idr_us) / 1000u), g_nt.sent_all, g_nd_tries, ND_TRIES);
+            rc = LIVE_RC_NODECODE; break;
         }
         vclk_update(now);   /* update video PTS clock (slewed after a rebase) */
         if (r->cfg_len && r->cfg_gen != cfg_gen) {          /* new SPS/PPS */
-            uint8_t cfg[RING_CFGMAX]; uint32_t n = r->cfg_len, g = r->cfg_gen;
-            if (n <= RING_CFGMAX) {
-                memcpy(cfg, r->cfg, n); cfg_gen = g;
-                if (send_header(cfg, n, r->width ? r->width : 800, r->height ? r->height : 480) || pkt_flush()) { rc = 1; break; }
+            uint8_t cfg[RING_CFGMAX]; uint32_t n = 0, g1 = 0, g2 = 0, cw = 0, ch = 0; int tries, ok = 0;
+            for (tries = 0; tries < 5; tries++) {
+                g1 = r->cfg_gen;
+                __asm__ __volatile__("" ::: "memory");
+                n = r->cfg_len; cw = r->width; ch = r->height;
+                if (!n || n > RING_CFGMAX) break;
+                memcpy(cfg, r->cfg, n);
+                __asm__ __volatile__("" ::: "memory");
+                g2 = r->cfg_gen;
+                if (g1 == g2 && r->cfg_len == n) { ok = 1; break; }
+            }
+            if (ok) {
+                cfg_gen = g1;
+                if (send_header(cfg, n, cw ? cw : 800u, ch ? ch : 480u) || pkt_flush()) { rc = LIVE_RC_ERR; break; }
                 have_hdr = 1; waiting_idr = 1;
             }
         }
@@ -559,24 +666,37 @@ static int live_once(ring_hdr *r, uint32_t vlead)
             if (waiting_idr && now - last_idr_req > 3000000u) { r->want_idr = 1; last_idr_req = now; }
             g_cpu.sleeps++; usleep(2000); continue;
         }
-        if (r->size - rp < sizeof h) { r->rpos = 0; continue; }
+        if (r->size < sizeof h) { lg("ring corrupt size=%u", (unsigned)r->size); rc = LIVE_RC_ERR; break; }
+        if (rp >= r->size || r->size - rp < sizeof h) { r->rpos = 0; continue; }
         memcpy(&h, rbuf + rp, sizeof h);
         if (h.kind == REC_WRAP) { r->rpos = 0; continue; }
-        if (h.kind != REC_FRAME || h.len > r->size / 2) { lg("ring corrupt kind=%u len=%u; resync", (unsigned)h.kind, (unsigned)h.len); cu_skip(r, rbuf, "resync"); waiting_idr = 1; continue; }
+        if (h.kind != REC_FRAME || h.len > r->size / 2 || h.len > r->size - rp - sizeof h) {
+            lg("ring corrupt kind=%u len=%u rp=%u size=%u; resync", (unsigned)h.kind, (unsigned)h.len, (unsigned)rp, (unsigned)r->size);
+            cu_skip(r, rbuf, "resync"); waiting_idr = 1; continue;
+        }
         if (g_vpics_arg && have_hdr && !waiting_idr && pic_sent && cu_check(r, rbuf, rp, wp, &h, now)) continue;
         if (!have_hdr || (waiting_idr && !h.idr)) { skipped++; cu_dropped(r, h.pad); }
         else if (pic_sent && (g_vflow_arg || g_vpics_arg) && video_wait(h.len, now)) { g_cpu.sleeps++; usleep(2000); continue; }
         else {
-            uint32_t vp0 = g_vpos;
-            uint64_t vc = vclk_update(now);   /* g_clk_us, slewed after a rebase; 0 = no clock yet */
-            uint32_t pts = (vc && h.pts_us > vc) ? (uint32_t)(h.pts_us - vc) + vlead : 0;
-            if (g_vlate_arg)
-                pts = (vc && h.pts_us > vc + g_vlate_arg * 1000u) ? (uint32_t)(h.pts_us - vc - g_vlate_arg * 1000u) : 0;
-            if (video_pad(h.len)) { rc = 1; break; }   /* filler before prop(14, pts), while pending video PTS is -1 */
-            if (frames == 0) { if (prop(121, 3, 0) || prop(9, 0, 0x8fa5) || prop(14, 0, 0)) { rc = 1; break; } }
-            else if (prop(121, 3, 0) || prop(14, 0, pts)) { rc = 1; break; }
+            uint32_t vp0 = g_vpos, pts = 0;
+            int64_t vc = vclk_update(now);   /* g_clk_us, slewed after a rebase */
+            if (g_vclk_set) {
+                int64_t rel = (int64_t)h.pts_us - vc, pts64;
+                if (g_vlate_arg)
+                    pts64 = rel - (int64_t)g_vlate_arg * 1000;
+                else
+                    pts64 = rel > 0 ? rel + (int64_t)vlead : 0;
+                if (pts64 >= (int64_t)PTS_WRAP_US) {
+                    lg("CLOCK PTS approaching 32-bit us wrap (%lld us): restarting DSP session cleanly", (long long)pts64);
+                    rc = LIVE_RC_PTS_WRAP; break;
+                }
+                pts = pts64 > 0 ? (uint32_t)pts64 : 0u;
+            }
+            if (video_pad(h.len)) { rc = LIVE_RC_ERR; break; }   /* filler before prop(14, pts), while pending video PTS is -1 */
+            if (frames == 0) { if (prop(121, 3, 0) || prop(9, 0, 0x8fa5) || prop(14, 0, 0)) { rc = LIVE_RC_ERR; break; } }
+            else if (prop(121, 3, 0) || prop(14, 0, pts)) { rc = LIVE_RC_ERR; break; }
             vbuf_expect(g_vpos);   /* checked against the DSP's frm_start */
-            if (video_data(rbuf + rp + sizeof h, h.len) || pkt_flush()) { rc = 1; break; }
+            if (video_data(rbuf + rp + sizeof h, h.len) || pkt_flush()) { rc = LIVE_RC_ERR; break; }
             vf_sent(frames ? pts : 0, g_vpos - vp0, now, h.pad);   /* byte count includes filler; h.pad carries frame tag */
             arr_add(h.pts_us);
             if (pic_sent) {   /* ring arrival -> dequeue wait, and send duration (one picture per pkt_flush) */
@@ -604,19 +724,39 @@ static int live_once(ring_hdr *r, uint32_t vlead)
     lg("VBUF session end: ES ring count checked against the DSP's frm_start lines: %u pictures were counted, %u not", g_vb.ok, g_vb.bad);
     pthread_mutex_unlock(&g_vb.mu);
     dsp_close();
-    vf_lost(r, now_us());   /* after Stop, the DSP's final block is in the mailbox page */
+    vf_lost(r, now_us(), rc == LIVE_RC_NODECODE);   /* after Stop, the DSP's final block is in the mailbox page */
     return rc;
 }
 
-/* Run live_once until stopped: a fatal DSP error (see on_cmd) or a session whose DSP clock
- * fails to start within VO_CLOCK_WAIT_US (rc 2) starts a fresh DSP session automatically
- * instead of exiting cicaalive, so the video stream recovers on its own. */
+/* Run live_once until stopped: a fatal DSP error (see on_cmd), a session whose DSP clock
+ * fails to start within VO_CLOCK_WAIT_US (rc 2), or a clean PTS-wrap restart (rc 3) starts
+ * a fresh DSP session automatically instead of exiting cicaalive, so the video stream recovers
+ * on its own; so does one that decodes nothing (rc 4, at most ND_TRIES times). Stuck sessions or consecutive failures without recovery exit AAP_EXIT_DSP_STUCK. */
 static int live_session(ring_hdr *r, uint32_t vlead)
 {
+    unsigned bad_row = 0;
     for (;;) {
         int rc = live_once(r, vlead);
-        if (stop_requested() || (rc != 2 && !d.fatal)) return rc == 2 ? 1 : rc;
-        if (rc == 2) { lg("DSP clock did not start -> new DSP session"); usleep(300000); }
+        if (g_dsp_stuck) return AAP_EXIT_DSP_STUCK;
+        if (stop_requested()) return (rc == LIVE_RC_OK || rc == LIVE_RC_PTS_WRAP || rc == LIVE_RC_NODECODE) ? 0 : 1;
+        if (rc == LIVE_RC_PTS_WRAP) {
+            bad_row = 0;
+            lg("DSP PTS wrap approaching -> new DSP session");
+            continue;
+        }
+        if (rc == LIVE_RC_NODECODE && !d.fatal) { usleep(300000); continue; }   /* has its own limit, ND_TRIES */
+        if (rc != LIVE_RC_NOCLOCK && !d.fatal) return rc;
+        if (rc == LIVE_RC_NOCLOCK || !g_nt.decoding) {
+            if (++bad_row >= LIVE_MAX_BAD_SESSIONS) {
+                g_dsp_stuck = 1;
+                lg("dsp.stuck.retry_exhausted: %u consecutive DSP sessions failed (rc=%d fatal=%d decoding=%d): exiting %d for DSP reboot",
+                   bad_row, rc, d.fatal, g_nt.decoding, AAP_EXIT_DSP_STUCK);
+                return AAP_EXIT_DSP_STUCK;
+            }
+        } else {
+            bad_row = 0;
+        }
+        if (rc == LIVE_RC_NOCLOCK) { lg("DSP clock did not start -> new DSP session"); usleep(300000); }
         else lg("DSP error -> new DSP session");
     }
 }

@@ -104,6 +104,9 @@ struct airplay_config {
      * support only (no touch feature, no touchscreen HID device). Apple's spec: the display features decide the UI
      * iOS presents. Without it: touchscreen primary, knob and high-fidelity touch. */
     bool knob_primary;
+    /* With knob_primary: the touch feature and the touchscreen HID device as well, so that airplay_touch() has a
+     * device to report from. The knob stays the primary input device. */
+    bool knob_and_touch;
     /* Offer microphone input formats and accept airplay_mic_send(). */
     bool microphone;
     /* 44100 or 48000 (default): the rate offered for entertainment audio. */
@@ -112,10 +115,6 @@ struct airplay_config {
      * phone uses for media over Wi-Fi. Off by default: over the cable LPCM is
      * lossless and needs no decoder. */
     bool main_high_aac;
-    /* Experiment: offer 16-bit stereo ALAC on MainHighAudio (stream 102) too, to
-     * learn whether the phone picks it. There is no decoder: its SETUP is logged
-     * and declined. Off by default. */
-    bool main_high_alac_probe;
     /* Offer Opus in addition to LPCM for the low-latency audio: streams 100
      * (but "media") and 101, and the microphone. What the phone uses for Siri,
      * calls and prompts over Wi-Fi; over the cable LPCM is used (Apple's spec,
@@ -172,7 +171,7 @@ struct airplay_config {
 };
 
 enum airplay_video_codec { AIRPLAY_VIDEO_H264, AIRPLAY_VIDEO_H265 };
-enum airplay_audio_codec { AIRPLAY_AUDIO_AAC_LC, AIRPLAY_AUDIO_OPUS, AIRPLAY_AUDIO_LPCM, AIRPLAY_AUDIO_ALAC };
+enum airplay_audio_codec { AIRPLAY_AUDIO_AAC_LC, AIRPLAY_AUDIO_OPUS, AIRPLAY_AUDIO_LPCM };
 
 struct airplay_audio_format {
     enum airplay_audio_codec codec;

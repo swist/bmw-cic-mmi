@@ -46,10 +46,17 @@ void voice_stop(void);
  * connection 0x31 is granted, 0 when it is released. Returns at once. FABSDS
  * is written and the microphone's audio sent only while it is 1. */
 void voice_connection(int on);
+/* CPPlugin (HMI thread, through cicplay_voice_hsct): HighSyncConnectionTable snapshot while 0x31 is active
+ * (logging only). mic_listed: 1 if 0x2e (MOST mic) is listed, 0 if not, -1 if unreadable; mic_state: 0x2e's state
+ * (0 demuted, 1 still muted, -1 n/a); phone_bt: 1 if a BMW phone connection (0x40/0x45/0x90/0x93) is listed, 0 if not,
+ * -1 if unreadable. */
+void voice_hsct_mic(int mic_listed, int mic_state, int phone_bt);
 /* 1 while the phone has the microphone open or voice audio is queued, playing
  * (FABSDS open, closed 0.5 s after the last sample) or was heard in the last
  * 0.5 s on an open stream. Lock-free (the HMI thread polls it). */
 int voice_busy(void);
+/* 1 while the phone has the microphone open. Lock-free. */
+int voice_mic_is_open(void);
 /* The same pair for the prompts: connection 0x58 granted (FABNavi written only then), and 1 while a prompt is queued,
  * playing (FABNavi open, closed 0.5 s after the last sample) or was heard in the last 0.5 s on an open stream. */
 void voice_nav_connection(int on);
@@ -63,7 +70,9 @@ enum { VOICE_LPCM = 1, VOICE_OPUS = 2 };
  * whatever its rate); another codec (0) returns NULL with a log line. type is the AirPlay
  * stream type (100, 101), audio_type its lower-case audioType. Telephony keeps
  * at most the prebuffer queued when playback starts (latency over
- * completeness); other types play everything that was queued. */
+ * completeness); other types play everything that was queued, but what is left
+ * of a ringtone is dropped when the phone opens the mic, and of the others
+ * (not prompts) when a call waits for 0x31. */
 struct voice_stream *voice_stream_open(int type, const char *audio_type, int codec, int rate,
                                        int channels);
 /* One RTP payload. Resampled to 16 kHz mono and queued; never blocks. Digital

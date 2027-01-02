@@ -31,6 +31,12 @@
 #define AP_STREAM_BUFFERED_AUDIO AIRPLAY_STREAM_MAIN_BUFFERED_AUDIO
 #define AP_STREAM_DATA 130
 
+/* Main Screen's holder as the phone last said it in modesChanged (its "entity" for resourceID 1). UNKNOWN from
+ * our Take until the phone answers it: a stream it sets up in that time is not yet taken as the phone's own. */
+#define AP_SCREEN_OWNER_UNKNOWN 0
+#define AP_SCREEN_OWNER_PHONE 1     /* entity 1: the controller (the iPhone) */
+#define AP_SCREEN_OWNER_ACCESSORY 2 /* entity 2: the accessory (us) */
+
 struct ap_session;
 struct ap_ntp;
 struct ap_screen;
@@ -75,6 +81,8 @@ struct airplay_server {
     pthread_t accept_thread;
     atomic_bool stopping;
 
+    /* session_state(): whose state counts and telling it are one step. Taken before lock. */
+    pthread_mutex_t state_lock;
     /* Guards the session table, the active session and the input state below.
      * Held while an input report is written so a session cannot vanish under
      * the caller. */
@@ -159,6 +167,10 @@ struct ap_session {
     struct ap_screen *alt_screen; /* instrument cluster */
     atomic_bool screen_open;      /* main screen stream currently open */
     atomic_bool screen_taken;     /* accessory took Main Screen via changeModes */
+    atomic_bool screen_asked;     /* our last changeModes for Main Screen was a Take */
+    atomic_int screen_owner;      /* AP_SCREEN_OWNER_*: Main Screen's holder in the phone's last modesChanged */
+    atomic_int screen_return_ms;  /* ms clock (never 0) of an Untake with the stream still open, 0: none */
+    atomic_int screen_eof_ms;     /* ms clock (never 0) of the phone's close of the main screen, its TEARDOWN awaited */
     struct ap_audio *audio[AP_MAX_AUDIO];
     struct ap_buffered *buffered; /* stream 103; control thread only */
     bool main_buffered;           /* "mainBuffered" enabled in the session SETUP */
@@ -250,6 +262,15 @@ static inline void ap_stat_add(struct ap_stat *s, unsigned long long v)
 #define AP_TIMING_WINDOW_NS 5000000000ull  /* one timing line per stream every 5 s */
 
 /* ---- ap_screen.c ---- */
+/* An Untake can cross the phone's close of the stream for the Take before it. For this long after it that close is
+ * the Take's, not the end of the session. */
+#define AP_SCREEN_RETURN_MS 3000
+/* The phone closes the main screen's TCP connection just before it says on the control connection what ends: only
+ * the stream (1 ms later in a car log) or the session. That TEARDOWN gets this long, enough for a lost packet or two
+ * on Wi-Fi to be sent again; without one the session is over. */
+#define AP_SCREEN_EOF_MS 1000
+int ap_screen_ms(void); /* for screen_return_ms and screen_eof_ms: ms clock, never 0 */
+int ap_screen_returning(struct ap_session *s);
 struct ap_screen *ap_screen_open(struct ap_session *s, int type, const uint8_t key[32], int *port);
 void ap_screen_close(struct ap_screen *screen);
 /* Exposed for tests: rewrites 4-byte NAL lengths as Annex B start codes if the

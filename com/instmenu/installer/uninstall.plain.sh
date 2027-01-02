@@ -9,9 +9,10 @@
 #
 # UN_PROGRESS  a file: each step writes "<pct> <text>" (or "ERR <text>") to it for the menu's progress bar.
 # UN_REBOOT    a file: created as soon as something was removed; the launcher then restarts the CIC.
-# Exit 0: removed, or nothing there. 2: usage. 85: the flash could not be made writable. 86: files left.
-# Output: the launcher's INSTALL.TXT. The CIC has no rmdir: directories go with rm -R.
-USB=/fs/usb0
+# INST_STICK   the stick's folder, as the launcher got it from the CIC.
+# Exit 0: removed, or nothing there. 2: usage (or no INST_STICK). 85: the flash could not be made writable. 86: files
+# left. Output: the launcher's INSTALL.TXT. The CIC has no rmdir: directories go with rm -R.
+USB=$INST_STICK
 FLASH=/mnt/EFS_RO
 case "$1" in
 cpl) NAME=CARPLAY SUB=CPL HDD=/mnt/hbdebug/cpl ;;
@@ -21,6 +22,11 @@ aa) NAME="ANDROID AUTO" SUB=AAP HDD=/mnt/hbdebug/aap ;;
     exit 2
     ;;
 esac
+if [ -z "$USB" ] || [ ! -d "$USB" ]; then
+    echo "UNINSTALL_USAGE INST_STICK \"$USB\" is not the stick's folder: nothing removed"
+    [ -n "$UN_PROGRESS" ] && echo "ERR $NAME: NO STICK - SEE INSTALL.TXT" >"$UN_PROGRESS"
+    exit 2
+fi
 flush() {
     /bin/sync 2>/dev/null
     sync 2>/dev/null
@@ -83,6 +89,31 @@ for ALT in /mnt/hbuser/*/ro/Plugins/$SUB; do
 done
 
 prog "60 REMOVING FILES"
+# CarPlay: a running session is told to stop feeding the DSP, and its DSP link (in RAM, to the patched image in $HDD)
+# is removed before $HDD goes: left behind, it would point at nothing, and the DSP's next reboot (a disc, Android
+# Auto) would not find its image until the CIC restarts. Only CarPlay's own link is removed (dspload checks); its
+# dspload runs from /tmp, as $HDD is about to go. Android Auto's files and link are not touched.
+if [ "$1" = cpl ] && [ -d "$HDD" ]; then
+    : >/dev/shmem/cpl.live.stop && echo "CPL_LIVE_STOP_ASKED" || echo "CPL_LIVE_STOP_FAILED"
+    REBOOT_BIN=
+    for H in "$HDD/dspload" "$USB/CPL/dspload"; do
+        [ -f "$H" ] || continue
+        if cp "$H" /tmp/un_dspload && chmod 755 /tmp/un_dspload && /tmp/un_dspload verify /tmp/un_dspload "$H"; then
+            REBOOT_BIN=/tmp/un_dspload
+            echo "DSP_HELPER $H"
+            break
+        fi
+        rm -f /tmp/un_dspload
+    done
+    if [ -n "$REBOOT_BIN" ]; then
+        "$REBOOT_BIN" release "$HDD/dvd_dm642_cpl.bin"
+        RC=$?
+        [ "$RC" = 0 ] && echo "DSP_LINK_RELEASED" || echo "DSP_LINK_RELEASE_FAILED rc=$RC (gone at the CIC's restart)"
+    else
+        echo "DSP_LINK_NOT_RELEASED (no dspload; gone at the CIC's restart)"
+    fi
+    rm -f /tmp/un_dspload
+fi
 if [ -d "$HDD" ]; then
     changed
     # A running plugin may still write a log in between: a second try.

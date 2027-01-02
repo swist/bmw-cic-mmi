@@ -7,7 +7,14 @@
  *      code shape of CTerminalUIInputHandler::handleKeyCode(this, keyCode, bPressed, bLong, steps):
  *      loads component *(this + 0x28), calls its vtable +0x20, and range-checks keys 9..14
  *      (add #-9; mov #5; cmp/hi).
- *   2. tui_key_scan_appmgr(): scans exported CHmiMainMenuL6::controllerEvent(const CHmiEvent*) for
+ *      B1003 and B0909 builds (B1003-500-0947B, B1003-500-0947D, B0909-500-0920E) have no
+ *      CTerminalUIInputHandler: the TerminalUI page's keys go through its overlay gauge's
+ *      CHmiL6TerminalUIGaugeInputHandler instead, same slot, same arguments, keys 1 and 3..7 also
+ *      returned 0 (unhandled) so that CHmiMainMenuL6::controllerEvent runs the CIC's own hardkeys.
+ *      tui_key_check_gauge_handler() verifies its shape: loads the gauge *(this + 0x24), calls its
+ *      vtable +0x20 (B0909: +0x1c), then switches on keyCode - 2 (add #-2; mov #N; cmp/hi, N >= 5).
+ *      tui_key_find_vtable() / tui_key_check_vt() pick between the two the way CPPlugin does.
+ *   2. tui_key_scan_appmgr():scans exported CHmiMainMenuL6::controllerEvent(const CHmiEvent*) for
  *      the CHmiApplicationManager::getInstance() call whose return value is immediately used to
  *      call vtable +0x18 (getActiveApp()). All matching sites in the prologue must resolve to the
  *      same target. CPPlugin then calls getInstance() and verifies *mgr == _ZTV22CHmiApplicationManager + 8
@@ -19,8 +26,9 @@
 enum {
     TUI_SCAN_OK           = 0,
     TUI_SCAN_SHORT        = 1,  /* buffer too small */
-    TUI_SCAN_NO_COMP      = 2,  /* handleKeyCode: missing *(this+0x28) / vtable+0x20 check */
-    TUI_SCAN_NO_RANGE     = 3,  /* handleKeyCode: missing keys 9..14 range check */
+    TUI_SCAN_NO_COMP      = 2,  /* handleKeyCode: missing *(this+0x28) / vtable+0x20 check
+                                   (gauge handler: *(this+0x24) / vtable+0x20 or +0x1c) */
+    TUI_SCAN_NO_RANGE     = 3,  /* handleKeyCode: missing keys 9..14 range check (gauge handler: keyCode - 2 switch) */
     TUI_SCAN_NO_APPMGR    = 4,  /* controllerEvent: no getInstance()->vt[+0x18]() pattern found */
     TUI_SCAN_AMBIG_APPMGR = 5   /* controllerEvent: multiple different targets matched */
 };
@@ -87,6 +95,92 @@ static int tui_key_check_handler(const unsigned char* code, unsigned long len) {
     }
     if (!saw_comp || !saw_vt20) return TUI_SCAN_NO_COMP;
     return TUI_SCAN_NO_RANGE;
+}
+
+/* Verifies that code[0..len) looks like CHmiL6TerminalUIGaugeInputHandler's handleKeyCode
+ * (B1003 / B0909 builds):
+ *   mov.l @(0x24, r4), rG      the gauge (this in r4, or a copy of it)
+ *   mov.l @rG, rV
+ *   mov.l @(0x20 | 0x1c, rV), rF ... jsr @rF
+ *   add #-2, rK                rK a copy of keyCode (r5)
+ *   mov #N, rB                 N >= 5: the switch reaches key 7 (NAV)
+ *   cmp/hi rB, rK
+ * Register copies (mov Rm, Rn) of this and keyCode are followed; any other write to a register drops it. */
+static int tui_key_check_gauge_handler(const unsigned char* code, unsigned long len) {
+    unsigned i;
+    unsigned this_mask = 1u << 4, key_mask = 1u << 5;
+    unsigned gauge_reg = 16, vt_reg = 16, fn_reg = 16, sub_reg = 16, bound_reg = 16;
+    int saw_call = 0;
+    if (!code || len < 32) return TUI_SCAN_SHORT;
+    for (i = 0; i < TUI_HANDLER_SCAN_INSNS && 2 * i + 2 <= len; ++i) {
+        unsigned op = tui_rd16(code + 2 * i);
+        unsigned n = (op >> 8) & 15, m = (op >> 4) & 15;
+        if (op == 0x0009) continue;                                         /* nop */
+        if ((op & 0xf00f) == 0x2006 && n == 15) continue;                   /* mov.l Rm, @-r15 (prologue) */
+        if ((op & 0xf0ff) == 0x4022 && n == 15) continue;                   /* sts.l pr, @-r15 */
+        if ((op & 0xf00f) == 0x6003) {                                      /* mov Rm, Rn */
+            if (this_mask & (1u << m)) this_mask |= 1u << n; else this_mask &= ~(1u << n);
+            if (key_mask & (1u << m)) key_mask |= 1u << n; else key_mask &= ~(1u << n);
+            continue;
+        }
+        if (!saw_call) {
+            if (gauge_reg == 16 && (op & 0xf00f) == 0x5009 && (this_mask & (1u << m))) {   /* mov.l @(0x24, this), rG */
+                gauge_reg = n;
+                this_mask &= ~(1u << n); key_mask &= ~(1u << n);
+            } else if (gauge_reg != 16 && vt_reg == 16 && (op & 0xf00f) == 0x6002 && m == gauge_reg) {  /* mov.l @rG, rV */
+                vt_reg = n;
+                this_mask &= ~(1u << n); key_mask &= ~(1u << n);
+            } else if (vt_reg != 16 && fn_reg == 16 && m == vt_reg &&
+                       ((op & 0xf00f) == 0x5008 || (op & 0xf00f) == 0x5007)) {  /* mov.l @(0x20 | 0x1c, rV), rF */
+                fn_reg = n;
+                this_mask &= ~(1u << n); key_mask &= ~(1u << n);
+            } else if (fn_reg != 16 && op == (0x400bu | (fn_reg << 8))) {   /* jsr @rF: r0..r7 are the callee's */
+                saw_call = 1;
+                this_mask &= ~0xffu; key_mask &= ~0xffu;
+                continue;
+            } else if ((op & 0xf000) == 0x8000 || (op & 0xf000) == 0xa000 || (op & 0xf00f) == 0x2008 ||
+                       (op & 0xf000) == 0xc000 || (op & 0xf000) == 0xd000 || (op & 0xf00f) == 0x300c ||
+                       (op & 0xf000) == 0xe000) {
+                /* branches, tst, mova / mov.l @(disp,PC) / add (GOT setup), mov #imm before the call */
+                if ((op & 0xf000) == 0xd000 || (op & 0xf000) == 0xe000 || (op & 0xf00f) == 0x300c) {
+                    this_mask &= ~(1u << n); key_mask &= ~(1u << n);
+                }
+                if ((op & 0xff00) == 0xc700) { this_mask &= ~1u; key_mask &= ~1u; }   /* mova -> r0 */
+            } else {
+                this_mask &= ~(1u << n); key_mask &= ~(1u << n);
+            }
+            continue;
+        }
+        if (sub_reg == 16 && (op & 0xf0ff) == 0x70fe && (key_mask & (1u << n))) {   /* add #-2, rK */
+            sub_reg = n;
+            continue;
+        }
+        if ((op & 0xf000) == 0xe000) {                                      /* mov #imm, Rn */
+            unsigned imm = op & 0xff;
+            bound_reg = (imm >= 5 && imm < 0x80) ? n : 16;
+            this_mask &= ~(1u << n); key_mask &= ~(1u << n);
+            continue;
+        }
+        if ((op & 0xf00f) == 0x3006) {                                      /* cmp/hi Rm, Rn */
+            if (sub_reg != 16 && n == sub_reg && bound_reg != 16 && m == bound_reg) return TUI_SCAN_OK;
+            return TUI_SCAN_NO_RANGE;
+        }
+        if ((op & 0xf000) == 0x8000 || (op & 0xf000) == 0xa000 || (op & 0xf00f) == 0x2008) continue;   /* bt/bf, bra, tst */
+        this_mask &= ~(1u << n); key_mask &= ~(1u << n);
+    }
+    if (!saw_call) return TUI_SCAN_NO_COMP;
+    return TUI_SCAN_NO_RANGE;
+}
+
+/* The classes whose handleKeyCode (vtable symbol word 5, +0x14) the hook replaces, in the order CPPlugin looks them
+ * up: the second only when HmiMain has no symbol for the first. */
+#define TUI_KEY_VT_INPUT 0   /* _ZTV23CTerminalUIInputHandler */
+#define TUI_KEY_VT_GAUGE 1   /* _ZTV33CHmiL6TerminalUIGaugeInputHandler (B1003 / B0909 builds) */
+static const char* const kTuiKeyVtables[2] = {
+    "_ZTV23CTerminalUIInputHandler", "_ZTV33CHmiL6TerminalUIGaugeInputHandler"
+};
+static int tui_key_check_vt(unsigned which, const unsigned char* code, unsigned long len) {
+    return which == TUI_KEY_VT_GAUGE ? tui_key_check_gauge_handler(code, len) : tui_key_check_handler(code, len);
 }
 
 /* Checks whether the instructions right after a call (starting at idx = first instruction after

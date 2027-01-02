@@ -1,9 +1,10 @@
 #!/bin/ksh
-# Install menu for the BMW CIC HIGH (encoded as /fs/usb0/copie_scr.sh): one stick carrying CarPlay and Android Auto.
+# Install menu for the BMW CIC HIGH (encoded as the stick's copie_scr.sh): one stick carrying CarPlay and Android Auto.
 # The driver chooses on the CIC's screen, with the iDrive knob, what to install or uninstall (INSTMENU/instmenu).
 #
-#  1. Starts the menu and waits for the choice (/tmp/inst_choice): both, cpl, aa, uncpl, unaa, cancel, or none
-#     (no menu). For each plugin found on the CIC the menu says Update and offers Uninstall.
+#  1. Starts the menu and waits for the choice (/tmp/inst_choice): both, cpl, cpl <n> (the build on line n of
+#     /tmp/inst_builds), aa, uncpl, unaa, cancel, or none (no menu). For each plugin found on the CIC the menu says Update
+#     and offers Uninstall.
 #     Meanwhile the plugins' logs go from the CIC to the stick (the menu shows it bottom right): CarPlay's into
 #     CPLOGS/<n>/ as its installer collects them, Android Auto's into AALOGS/ as its installer does. The menu's
 #     Config submenu has CarPlay's switch toggles and Extract FS0 (no restart); Close after a toggle can ask for a
@@ -17,18 +18,36 @@
 PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/opt/bin:/mnt/EFS_RO/bin:/proc/boot
 export PATH
 umask 022
-USB=/fs/usb0
+# The stick: $1. The CIC's script launcher (proc_scriptlauncher) runs a decoded copy of this script from
+# /HBpersistence ($0 is no help) and passes the folder it found copie_scr.sh in, the stick's own mount
+# (/mnt/umass..., where vdev-medialaunch mounts it). Not a fixed path or a search: with two sticks in, that could be
+# the other one. The menu and the installers get it in INST_STICK.
+USB=$1
+if [ -z "$USB" ] || [ ! -d "$USB" ]; then
+    # Nowhere on a stick to report it: the CIC's /tmp (until it restarts) and stderr.
+    E="NO_STICK (\$1 \"$USB\" is not a folder: run by the CIC's script launcher, it is the stick's)"
+    echo "$E" >>/tmp/instmenu_no_stick.txt
+    echo "$E" >&2
+    exit 79
+fi
+if [ ! -d "$USB/INSTMENU" ]; then
+    { echo "Install menu @VERSION@"; echo "NO_INSTMENU (no INSTMENU folder in $USB: copy the whole stick)"; } >"$USB/INSTALL.TXT"
+    exit 79
+fi
+INST_STICK=$USB
+export INST_STICK
 DIR="$USB/INSTMENU"
 M=/tmp/instmenu
 CHOICE=/tmp/inst_choice
 PR=/tmp/inst_progress
 RB=/tmp/inst_reboot
 LS=/tmp/inst_logs
+BL=/tmp/inst_builds
 LOG="$USB/INSTALL.TXT"
-[ -d "$DIR" ] || exit 0
 echo "Install menu @VERSION@" >"$LOG" || exit 80
 exec >>"$LOG" 2>&1
 date 2>/dev/null
+echo "STICK $USB"
 flush() {
     /bin/sync 2>/dev/null
     sync 2>/dev/null
@@ -36,7 +55,18 @@ flush() {
 
 HAVE=
 [ -f "$DIR/cpl.sh" ] && [ -d "$USB/CPL" ] && HAVE="$HAVE cpl"
-[ -f "$DIR/aa.sh" ] && [ -d "$USB/AAP" ] && HAVE="$HAVE aa"
+# Android Auto's own installer (aa.sh, as it is) takes its payload from /fs/usb0: offered only when /fs/usb0 is this
+# stick. /fs/usb0 is the media side's (mme-update) link to a stick's mount, so it names the same folder as $1 (-ef: same
+# device and inode) on a CIC that makes the link, and another stick's or none on one that does not.
+if [ -f "$DIR/aa.sh" ] && [ -d "$USB/AAP" ]; then
+    if [ /fs/usb0 -ef "$USB" ]; then
+        HAVE="$HAVE aa"
+    elif [ -d /fs/usb0 ]; then
+        echo "AA_NOT_OFFERED (/fs/usb0 is another stick; its installer takes /fs/usb0)"
+    else
+        echo "AA_NOT_OFFERED (no /fs/usb0; its installer takes /fs/usb0)"
+    fi
+fi
 echo "ON_STICK$HAVE"
 [ -n "$HAVE" ] || {
     echo NOTHING_ON_STICK
@@ -61,7 +91,55 @@ if [ -f "$DIR/uninstall.sh" ]; then
 fi
 echo "ON_CIC$ONCIC"
 # Files of an earlier run (a stale "100" would end the progress screen early).
-rm -f "$CHOICE" "$PR" "$RB" "$LS" /tmp/cpl_progress /tmp/aap_progress /tmp/uninst_progress
+rm -f "$CHOICE" "$PR" "$RB" "$LS" "$BL" /tmp/cpl_progress /tmp/aap_progress /tmp/uninst_progress
+# The CarPlay builds on the stick, for the menu's Choose CarPlay build: CPL and every complete CPL-* folder. One line each
+# in $BL: "<folder>|<1 when it is the one on the CIC, else 0>|<name>", the name from the first line of the folder's
+# BUILD.TXT, else the folder's own. None listed when CPL is the only one.
+on_cic() { # on_cic FOLDER: its plugin, library and decoder file are the CIC's, byte for byte
+    HP=/mnt/EFS_RO/Hmi/data/ro/Plugins/CPL/CPPlugin.so
+    HD=/mnt/hbdebug/cpl
+    [ -f "$HP" ] && [ -x "$CMP" ] || return 1
+    "$CMP" verify "$HP" "$1/CPPlugin.so" >/dev/null 2>&1 || return 1
+    B=
+    for F in "$1"/h264blob*.bin; do
+        [ -f "$F" ] && "$CMP" verify "$HD/h264blob.bin" "$F" >/dev/null 2>&1 && B=1 && break
+    done
+    # The largest file last: it is read to its end only for a build that is the CIC's.
+    [ -n "$B" ] && "$CMP" verify "$HD/libcicplay.so" "$1/libcicplay.so" >/dev/null 2>&1
+}
+build_ok() { # build_ok FOLDER: what every build's installer needs, and a decoder (without one there is no picture)
+    for F in install.sh dspload cicaalive auxsrc libcicplay.so CPPlugin.so CPPlugin.manifest CPPlugin.xml; do
+        [ -s "$1/$F" ] && continue
+        echo "BUILD_NOT_OFFERED ${1##*/} (no $F)"
+        return 1
+    done
+    for F in "$1"/h264blob*.bin; do
+        [ -s "$F" ] && return 0
+    done
+    echo "BUILD_NOT_OFFERED ${1##*/} (no h264blob*.bin)"
+    return 1
+}
+builds() {
+    MORE=
+    for D in "$USB"/CPL-*; do
+        [ -d "$D" ] && build_ok "$D" && MORE=1
+    done
+    [ -n "$MORE" ] || return 0
+    CMP=/tmp/inst_cmp
+    cp "$USB/CPL/dspload" "$CMP" && chmod 755 "$CMP"
+    for D in "$USB/CPL" "$USB"/CPL-*; do
+        [ -d "$D" ] && build_ok "$D" >/dev/null || continue
+        T=
+        [ -f "$D/BUILD.TXT" ] && read -r T <"$D/BUILD.TXT"
+        ON=0
+        on_cic "$D" && ON=1
+        print -r -- "${D##*/}|$ON|${T:-${D##*/}}"
+    done >"$BL"
+    rm -f "$CMP"
+    echo "BUILDS_ON_STICK (folder, on the CIC, name)"
+    cat "$BL"
+}
+case "$HAVE" in *cpl*) builds ;; esac
 cp "$DIR/instmenu" "$M" && chmod 755 "$M" || {
     echo NO_MENU
     flush
@@ -136,8 +214,21 @@ LP=$!
 flush
 while [ ! -s "$CHOICE" ] && kill -0 "$MP" 2>/dev/null; do sleep 1; done
 C=
-[ -s "$CHOICE" ] && read C <"$CHOICE"
-echo "CHOICE ${C:-(the menu ended without one)}"
+NR=
+[ -s "$CHOICE" ] && read C NR <"$CHOICE"
+echo "CHOICE ${C:-(the menu ended without one)} $NR"
+# The build chosen from the list: line NR of $BL.
+FOLDER=CPL
+NAME=
+if [ "$C" = cpl ] && [ -n "$NR" ]; then
+    FOLDER=
+    I=0
+    while IFS='|' read -r F ON T; do
+        I=$((I + 1))
+        [ "$I" = "$NR" ] && FOLDER=$F && NAME=$T
+    done <"$BL"
+    echo "BUILD ${FOLDER:-(no line $NR)} $NAME"
+fi
 
 # After the menu has ended: HmiMain gets the knob back if the menu could not give it back itself.
 menu_end() {
@@ -207,9 +298,14 @@ fi
 if [ -z "$UN" ] && [ "$C" != aa ]; then
     HI=100
     [ "$C" = both ] && HI=50
-    echo "SEG 0 $HI /tmp/cpl_progress CARPLAY" >"$PR"
-    CPL_PROGRESS=/tmp/cpl_progress CPL_DEFER_REBOOT="$RB" CPL_SKIP_LOGS=1 ksh "$DIR/cpl.sh"
-    RC=$?
+    echo "SEG 0 $HI /tmp/cpl_progress ${NAME:-CARPLAY}" >"$PR"
+    if [ -n "$FOLDER" ]; then
+        CPL_FOLDER="$FOLDER" CPL_PROGRESS=/tmp/cpl_progress CPL_DEFER_REBOOT="$RB" CPL_SKIP_LOGS=1 ksh "$DIR/cpl.sh"
+        RC=$?
+    else
+        echo "ERR BUILD NOT FOUND - SEE INSTALL.TXT" >"$PR"
+        RC=79
+    fi
     echo "CARPLAY_EXIT $RC"
     [ "$RC" = 0 ] || FAILED=1
     LO=$HI

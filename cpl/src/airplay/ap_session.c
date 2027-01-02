@@ -37,6 +37,23 @@ void ap_server_state(struct airplay_server *server, enum airplay_state state)
         server->cb.session_state(server->user, state);
 }
 
+/* What s's connection has reached. While a phone's session runs (RECORD), only its own connection counts: another one,
+ * like the same phone's old one that times out after it is back, must not make it look ended. */
+static void session_state(struct ap_session *s, enum airplay_state state)
+{
+    struct airplay_server *server = s->server;
+    pthread_mutex_lock(&server->state_lock);
+    pthread_mutex_lock(&server->lock);
+    struct ap_session *active = server->active;
+    bool other = active && active != s && !atomic_load(&active->closed);
+    pthread_mutex_unlock(&server->lock);
+    if (other)
+        LOGI(TAG, "session %d beside the running one: its state (%d) does not count", s->id, (int)state);
+    else
+        ap_server_state(server, state);
+    pthread_mutex_unlock(&server->state_lock);
+}
+
 void ap_session_kill(struct ap_session *s, const char *reason)
 {
     if (!atomic_exchange(&s->closed, true))
@@ -206,11 +223,14 @@ static void event_message(struct ap_session *s, const struct ap_rtsp_msg *msg)
     ap_pl_free(pl);
 
     struct ap_buf plain = {0}, wire = {0};
+    bool failed = false;
     ap_rtsp_response(&plain, msg, 200, NULL, NULL, 0);
     pthread_mutex_lock(&s->ev_lock);
     if (s->ev_fd >= 0 && ap_cipher_encrypt(&s->ev_cipher, plain.data, plain.len, &wire) == 0)
-        ap_net_send_all(s->ev_fd, wire.data, wire.len);
+        failed = ap_net_send_all(s->ev_fd, wire.data, wire.len) != 0;
     pthread_mutex_unlock(&s->ev_lock);
+    if (failed)   /* a part of it may have gone out: nothing after it could be read */
+        ap_session_kill(s, "event channel reply failed");
     ap_buf_free(&plain);
     ap_buf_free(&wire);
 }
@@ -355,7 +375,19 @@ static struct ap_pl *setup_screen(struct ap_session *s, int type, const struct a
     }
     if (type == AIRPLAY_STREAM_MAIN_SCREEN) {
         atomic_store(&s->screen_open, true);
-        atomic_store(&s->screen_taken, false);
+        atomic_store(&s->screen_return_ms, 0);   /* the old stream is gone: a close is this one's */
+        atomic_store(&s->screen_eof_ms, 0);
+        /* A SETUP 110 alone does not give the phone Main Screen. After our Take, until the phone says it holds the
+         * screen again (modesChanged), the stream is the late answer to an earlier Untake: the phone closes it again
+         * at once, and that close must not end the session (car log: SETUP 1.1 s after an Untake, 170 ms after the
+         * Take that followed it, closed 10 ms later with no frame). */
+        int owner = atomic_load(&s->screen_owner);
+        if (atomic_load(&s->screen_asked) && owner != AP_SCREEN_OWNER_PHONE)
+            LOGI(TAG, "screen stream type=%d set up while Main Screen is ours (the phone %s): Main Screen stays "
+                      "taken",
+                 type, owner == AP_SCREEN_OWNER_ACCESSORY ? "said so" : "has not answered our Take yet");
+        else
+            atomic_store(&s->screen_taken, false);
         atomic_store(&s->server->screen_setups, atomic_load(&s->server->screen_setups) + 1);
     }
     LOGI(TAG, "screen stream type=%d connectionID=%llu dataPort=%d (TCP, waiting for the phone)",
@@ -569,7 +601,7 @@ static struct ap_pl *setup_session(struct ap_session *s, const struct ap_pl *req
         p += n + (p[n] == ',');
     }
     ap_pl_set(reply, "enabledFeatures", features);
-    ap_server_state(server, AIRPLAY_STATE_SETUP);
+    session_state(s, AIRPLAY_STATE_SETUP);
     return reply;
 }
 
@@ -579,7 +611,8 @@ static int handle_setup(struct ap_session *s, const struct ap_rtsp_msg *req, str
     struct ap_pl *pl = ap_bplist_decode(req->body, req->body_len);
     if (!pl || pl->type != AP_PL_DICT) {
         LOGE(TAG, "SETUP plist decode failed body=%zu", req->body_len);
-        cp_log_hex(CP_LOG_WARN, TAG, "SETUP body", req->body, req->body_len, 256);
+        /* Only the 8 byte header (bplist00 or not): the body has the phone's name and addresses. */
+        cp_log_hex(CP_LOG_WARN, TAG, "SETUP body", req->body, req->body_len, 8);
         ap_pl_free(pl);
         return 400;
     }
@@ -628,6 +661,12 @@ static void handle_teardown(struct ap_session *s, const struct ap_rtsp_msg *req)
                 continue;
             LOGI(TAG, "TEARDOWN stream type=%d", (int)type);
             close_stream_type(s, (int)type);
+            if (type == AIRPLAY_STREAM_MAIN_SCREEN) {
+                /* Only the stream ends (e.g. a call's screen while CarPlay is hidden). The phone is silent from here
+                 * when it has no sound to send either: as after a Take, the idle checks must not end the session. */
+                atomic_store(&s->screen_eof_ms, 0);
+                atomic_store(&s->screen_taken, true);
+            }
             closed++;
         }
     }
@@ -641,6 +680,31 @@ static void handle_teardown(struct ap_session *s, const struct ap_rtsp_msg *req)
     }
     (void)closed;
     ap_pl_free(pl);
+}
+
+/* modesChanged's resources: who holds Main Screen (resourceID 1) now. When the phone gives it to us after our Take
+ * and a stream set up in the meantime had cleared screen_taken, it is set again, so the phone's close of that
+ * stream is taken as the answer to the Take and not as the session's end. */
+static void screen_owner_changed(struct ap_session *s, const struct ap_pl *resources)
+{
+    if (!resources || resources->type != AP_PL_ARRAY)
+        return;
+    for (size_t i = 0; i < resources->count; i++) {
+        const struct ap_pl *res = resources->items[i];
+        uint64_t id = 0, entity = 0;
+        if (!res || res->type != AP_PL_DICT || !ap_pl_get_uint(res, "resourceID", &id) || id != 1 ||
+            !ap_pl_get_uint(res, "entity", &entity))
+            continue;
+        if (entity != AP_SCREEN_OWNER_PHONE && entity != AP_SCREEN_OWNER_ACCESSORY)
+            return;
+        atomic_store(&s->screen_owner, (int)entity);
+        if (entity == AP_SCREEN_OWNER_ACCESSORY && atomic_load(&s->screen_asked) &&
+            !atomic_load(&s->screen_taken)) {
+            atomic_store(&s->screen_taken, true);
+            LOGI(TAG, "the phone gave Main Screen to us after a stream set up: Main Screen taken again");
+        }
+        return;
+    }
 }
 
 static void handle_command(struct ap_session *s, const struct ap_rtsp_msg *req)
@@ -659,6 +723,7 @@ static void handle_command(struct ap_session *s, const struct ap_rtsp_msg *req)
         LOGW(TAG, "command for data stream %s not handled: %s", stream_id, text ? text : "?");
     } else if (strcmp(type, "modesChanged") == 0) {
         LOGI(TAG, "command type=%s params=%s", type, text ? text : "?");
+        screen_owner_changed(s, ap_pl_get(params, "resources"));
         const struct ap_pl *states = ap_pl_get(params, "appStates");
         if (states && states->type == AP_PL_ARRAY && server->cb.phone_call) {
             for (size_t i = 0; i < states->count; i++) {
@@ -806,6 +871,13 @@ static int handle(struct ap_session *s, const struct ap_rtsp_msg *req, struct ap
     bool post = strcmp(req->method, "POST") == 0;
     *content_type = NULL;
 
+    /* Until pair-verify is done (the control channel is encrypted from then on), only pairing is served: an iPhone
+     * sends nothing else before it. */
+    if (!s->encrypted && !(post && (ends_with(req->path, "/pair-setup") || ends_with(req->path, "/pair-verify")))) {
+        LOGW(TAG, "%s %s before pair-verify: refused", req->method, ap_rtsp_log_path(req));
+        return 470;
+    }
+
     if (strcmp(req->method, "SETUP") == 0) {
         int status = handle_setup(s, req, body);
         if (status == 200)
@@ -822,7 +894,7 @@ static int handle(struct ap_session *s, const struct ap_rtsp_msg *req, struct ap
         server->active = s;
         pthread_mutex_unlock(&server->lock);
         if (!s->record_seen)
-            ap_server_state(server, AIRPLAY_STATE_ACTIVE);
+            session_state(s, AIRPLAY_STATE_ACTIVE);
         s->record_seen = true;
         return 200;
     }
@@ -911,7 +983,7 @@ static void session_cleanup(struct ap_session *s)
     ap_pair_setup_reset(&s->pair_setup);
     ap_srp_ahead_prepare(server); /* for the next connection */
     ap_net_close(s->fd);
-    ap_server_state(server, AIRPLAY_STATE_DISCONNECTED);
+    session_state(s, AIRPLAY_STATE_DISCONNECTED);
 }
 
 static void *control_main(void *arg)
@@ -922,7 +994,7 @@ static void *control_main(void *arg)
     uint8_t chunk[READ_CHUNK];
     const char *reason = "session closed";
 
-    ap_server_state(server, AIRPLAY_STATE_CONNECTED);
+    session_state(s, AIRPLAY_STATE_CONNECTED);
     uint64_t last_rx_ns = ap_monotonic_ns();
     while (!atomic_load(&s->closed)) {
         int n = ap_net_recv(s->fd, chunk, sizeof(chunk), AP_POLL_MS);
@@ -933,6 +1005,12 @@ static void *control_main(void *arg)
         }
         if (n == AP_NET_TIMEOUT) {
             int idle_ms = server->cfg.screen_idle_timeout_ms;
+            int eof_ms = atomic_load(&s->screen_eof_ms);
+            /* Looked at only here, with nothing left to read: a TEARDOWN that has arrived is always handled first. */
+            if (eof_ms && (unsigned)ap_screen_ms() - (unsigned)eof_ms >= AP_SCREEN_EOF_MS) {
+                ap_session_kill(s, "screen stream ended");
+                break;
+            }
             if (atomic_load(&s->screen_taken)) {
                 last_rx_ns = ap_monotonic_ns();
             } else if (s->record_seen && idle_ms > 0 &&
@@ -1000,7 +1078,7 @@ static void *control_main(void *arg)
                 ap_cipher_init(&s->cipher, read_key, write_key);
                 s->encrypted = true;
                 LOGI(TAG, "control encryption enabled (ChaCha20-Poly1305, salt Control-Salt)");
-                ap_server_state(server, AIRPLAY_STATE_VERIFIED);
+                session_state(s, AIRPLAY_STATE_VERIFIED);
                 /* Bytes already read past this request belong to the
                  * encrypted stream. */
                 ap_buf_consume(&plain, used);

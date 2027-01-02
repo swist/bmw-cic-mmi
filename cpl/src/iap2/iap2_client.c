@@ -371,7 +371,7 @@ static struct outcome send_subscriptions(struct link_run *run)
             return ended(IAP2_CLOSE_TIMED_OUT, "Timed out during wireless iAP2 control bring-up");
         struct iap2_buf body;
         iap2_buf_init(&body);
-        uint16_t id = iap2_build_subscription(&body, i);
+        uint16_t id = iap2_build_subscription(&body, i, c->callbacks.on_artwork != NULL);
         struct outcome sent = send_message(run, id, &body, left);
         if (sent.done)
             return sent;
@@ -619,21 +619,21 @@ static void on_bt_artwork(void *user, int transfer_id, const uint8_t *data, size
 {
     struct iap2_client *c = user;
     if (c->callbacks.on_artwork)
-        c->callbacks.on_artwork(c->user, IAP2_LINK_BLUETOOTH, data, len);
+        c->callbacks.on_artwork(c->user, IAP2_LINK_BLUETOOTH, transfer_id, data, len);
 }
 
 static void on_tunnel_artwork(void *user, int transfer_id, const uint8_t *data, size_t len)
 {
     struct iap2_client *c = user;
     if (c->callbacks.on_artwork)
-        c->callbacks.on_artwork(c->user, IAP2_LINK_TUNNEL, data, len);
+        c->callbacks.on_artwork(c->user, IAP2_LINK_TUNNEL, transfer_id, data, len);
 }
 
 static void on_usb_artwork(void *user, int transfer_id, const uint8_t *data, size_t len)
 {
     struct iap2_client *c = user;
     if (c->callbacks.on_artwork)
-        c->callbacks.on_artwork(c->user, IAP2_LINK_USB, data, len);
+        c->callbacks.on_artwork(c->user, IAP2_LINK_USB, transfer_id, data, len);
 }
 
 /* --- lifecycle --- */
@@ -961,13 +961,28 @@ int iap2_send_location(struct iap2_client *c, const char *nmea)
     pthread_mutex_lock(&c->lock);
     struct link_run *run = c->wired ? c->usb : c->tunnel;
     if (run && run->location_wanted) {
-        struct iap2_buf body;
-        iap2_buf_init(&body);
-        iap2_build_location(&body, nmea);
-        if (!body.failed)
-            rc = iap2_channel_send(run->channel, IAP2_MSG_LOCATION_INFORMATION, body.data,
-                                   body.len, 1000);
-        iap2_buf_free(&body);
+        rc = 0;
+        /* One pass per sentence in nmea (GPGGA, then GPRMC), each sent once in a message of its own. Stops at the end of
+         * the text or at the first sentence that cannot be sent; nothing is sent again. */
+        while (*nmea && rc == 0) {
+            const char *end = strchr(nmea, '\n');
+            size_t len = end ? (size_t)(end + 1 - nmea) : strlen(nmea);
+            char sentence[IAP2_NMEA_MAX + 1];
+            if (len > IAP2_NMEA_MAX) {
+                rc = -1;
+                break;
+            }
+            memcpy(sentence, nmea, len);
+            sentence[len] = '\0';
+            nmea += len;
+            struct iap2_buf body;
+            iap2_buf_init(&body);
+            iap2_build_location(&body, sentence);
+            rc = body.failed ? -1
+                             : iap2_channel_send(run->channel, IAP2_MSG_LOCATION_INFORMATION, body.data,
+                                                 body.len, 1000);
+            iap2_buf_free(&body);
+        }
     }
     pthread_mutex_unlock(&c->lock);
     return rc;

@@ -13,6 +13,8 @@ struct cp_fw;
 /* Takes over fd (closed by cp_fw_close; not if it fails). cap: buffer bytes. prio: the writer
  * thread's priority, 0 or refused = the caller's. NULL if there is no memory or no thread. */
 struct cp_fw *cp_fw_open(int fd, size_t cap, int prio);
+/* For a log: the file at path (the one fd is) never grows much past CPL_LOG_MAX (log_turn.h). path is kept, not copied. */
+void cp_fw_limit(struct cp_fw *w, const char *path);
 /* All of the k pieces or nothing. 0, or -1: no room now (counted), or a write failed (*err of
  * cp_fw_stats). Any thread. */
 int cp_fw_put(struct cp_fw *w, const struct iovec *iov, int k);

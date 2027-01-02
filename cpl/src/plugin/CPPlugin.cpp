@@ -64,7 +64,6 @@ int close(int);
 int read(int, void*, unsigned int);
 int fsync(int);
 int unlink(const char*);
-int rename(const char*, const char*);
 int mkdir(const char*, int);
 int access(const char*, int);
 struct timespec { long tv_sec; long tv_nsec; };
@@ -133,9 +132,11 @@ enum {
     PAGE_DARK = 30, PAGE_DARK_FIRST = 31,
     MODEL_STATUS = 382,
     MODEL_GAP = 386,         /* the blank line between the buttons and the status */
-    MODEL_BTN_FIRST = 440,   /* 440..442: button labels, in CPL_W_BTN_* order */
+    MODEL_BTN_FIRST = 440,   /* 440..443: button labels, in CPL_W_BTN_* order */
     ACTION_SET_FIRST = 520, ACTION_SET_ROWS = 3,   /* 520..522: Settings and its rows (cicplay_hmi_settings 0..2) */
-    ACTION_SET_DARK = 525, ACTION_SET_COUNT = 4,   /* Settings' Dark mode row: cicplay_hmi_settings 3 */
+    ACTION_SET_MORE = 525, ACTION_SET_COUNT = 12,   /* 525 Dark mode, 526 CIC messages, 531 Radio with CarPlay: 3, 4, 9 */
+    SET_FREE_FIRST = 5, SET_FREE_LAST = 8,   /* 527..530: no such actions (they were the Wi-Fi codecs page) */
+    ACTION_SET_SPEECH = 534, SET_SPEECH = 10,   /* Speech volume: 10, 535 Volume bar: 11 */
     PAGE_MAIN = 20, PAGE_MAIN_FIRST = 21,
     CP_SCREEN = 410, CP_KEYS = 411,
     CP_EVENT_VISIBLE = 11, CP_PARAM_VISIBLE = 23,
@@ -179,6 +180,7 @@ static int sh_touch(const char* p, int sync) {
 }
 
 static volatile int sh_logs = 0;   /* its own flag in the host test too: libcicplay's g_logs is the page's view of it */
+/* libcicplay's clog, which writes the same file, keeps it below its size (plugin_log_turn). */
 static int sh_clog(const char* s) {
     if (!sh_logs) return 1;
     int f = open(CPL_LOGDIR "/plugin.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
@@ -345,7 +347,7 @@ static void sh_bool(void* a, unsigned m, int on) {
 static volatile int sh_lang = CPL_LANG_EN;   /* column, from sh_cic_lang */
 static volatile int sh_cic_lang = 0;         /* the CIC's language number, 0 until one is read */
 static void sh_buttons(void* a) {
-    for (int i = 0; i < 3; ++i) {   /* CPL_W_BTN_CONNECT.. in model order */
+    for (int i = 0; i < 4; ++i) {   /* CPL_W_BTN_CONNECT.. in model order */
         char b[64];
         b[cpl_word_put(b, 0, sizeof b, CPL_W_BTN_CONNECT + i, sh_lang)] = 0;
         sh_ui(a, MODEL_BTN_FIRST + i, b);
@@ -423,6 +425,7 @@ static void sh_status_pre(void* app) {
 
 typedef const cpl_hmi_ops* (*HmiBindFn)(const cpl_hmi_host*);
 
+static unsigned long icon_beside(int text_width);
 static int load_hmi(void* app) {
     if (sh_lib_ready) pthread_mutex_lock(sh_lib_mtx);
     int ok = sh_hmi != 0;
@@ -440,6 +443,7 @@ static int load_hmi(void* app) {
         host.location_activate = &sh_location_activate;
         host.ui_rows = &sh_rows;
         host.ui_bool = &sh_bool;
+        host.icon = &icon_beside;
 #ifdef CPL_HMI_HOST_TEST
         const cpl_hmi_ops* ops = cicplay_hmi_bind(&host);
         if (ops && ops->version == CPL_HMI_API_VERSION) {
@@ -597,8 +601,9 @@ static void sh_menu_try_deferred() {
         sh_menu_posted = 0;
     }
     /* Fallback when libcicplay / HMI executor is unavailable: B1009+ CHmiIntegrator marshals
-     * cross-thread calls itself; B0909 (0x08a1c9f4) and B1003 (0x08aa2d50) do not. */
-    if (sh_hmi_pu_fn == 0x08a1c9f4UL || sh_hmi_pu_fn == 0x08aa2d50UL) {
+     * cross-thread calls itself; B0909-500-0920E (0x08a1c9f4), B1003-500-0947B (0x08aa2d50) and
+     * B1003-500-0947D (0x08aa2d6c) do not. */
+    if (sh_hmi_pu_fn == 0x08a1c9f4UL || sh_hmi_pu_fn == 0x08aa2d50UL || sh_hmi_pu_fn == 0x08aa2d6cUL) {
         if (!sh_menu_no_hmi) {
             sh_menu_no_hmi = 1;
             sh_clog("[cpl.menu.no_hmi] deferred HMI menu load skipped: no HMI executor on this build");
@@ -655,6 +660,8 @@ static void capture_hmi_pu() {
         0x08aa2d50UL, /* B1003-500-0947B */
         0x08a1c9f4UL, /* B0909-500-0920E */
         0x08d5c614UL, /* B1107-501-1123O */
+        0x08aa2d6cUL, /* B1003-500-0947D */
+        0x08d68210UL, /* B1203-490-1203A */
     };
     typedef void* (*CurPuFn)();
     for (unsigned i = 0; i < sizeof kPuAddrs / sizeof kPuAddrs[0]; ++i) {
@@ -803,7 +810,7 @@ static bool onDark(void* obj, const bmw::Parcel&) {
 }
 
 /* ---------------- the CIC's language ---------------- */
-/* Two sources, with the same numbers. First what HmiMain shows its own menus in, read from its text database
+/* Two sources, both in mmi.language's numbers. First what HmiMain shows its own menus in, read from its text database
  * (sh_lang_menus). If that cannot be found, the RHMI request model 431 (mmi.language), registered and read like
  * vehicle.location: its answer can be late or never come, and it is asked for from the page only. Both are logged. */
 static unsigned long* const* sh_textdb = 0;   /* HmiMain's TextDatabaseSubsystem::m_pInstance */
@@ -816,7 +823,10 @@ static void sh_textdb_init(void* self) {
     sh_textdb_vptr[0] = sh_textdb_vptr[1] = sh_textdb_vptr[2] = 0;
     unsigned long v0 = (unsigned long)dlsym(self, "_ZTV21TextDatabaseSubsystem");
     if (!v0) return;
-    /* Older builds (B1003-500-0947B) export CHmiTextDatabase without CHmiZipTextDatabase. */
+    /* The language byte at +4 is IHmiResourceDatabase's (0xff, its INVALID_LANGUAGE, while none is set). Older builds
+     * (B1003-500-0947B, B0909-0920E) have no IHmiResourceDatabase: their database holds a pointer at +4 and the
+     * language further on, so there mmi.language alone gives the number. */
+    if (!dlsym(self, "_ZN20IHmiResourceDatabase16INVALID_LANGUAGEE")) return;
     unsigned long v1 = (unsigned long)dlsym(self, "_ZTV16CHmiTextDatabase");
     unsigned long v2 = (unsigned long)dlsym(self, "_ZTV19CHmiZipTextDatabase");
     if (!v1 && !v2) return;
@@ -825,8 +835,8 @@ static void sh_textdb_init(void* self) {
     sh_textdb_vptr[2] = v2 ? v2 + 8 : 0;
     sh_textdb = (unsigned long* const*)dlsym(self, "_ZN21TextDatabaseSubsystem11m_pInstanceE");
 }
-/* The language number of HmiMain's menu texts: subsystem {vptr, database}, database {vptr, language byte}. 0 if an
- * object is not there (yet) or is not of the class expected. */
+/* The language of HmiMain's menu texts as mmi.language's number: subsystem {vptr, database}, database {vptr, language
+ * byte}. 0 if an object is not there (yet), is not of the class expected or holds no language. */
 static int sh_lang_menus() {
     const unsigned long* s = sh_textdb ? *(unsigned long* const volatile*)sh_textdb : 0;
     if (!s || ((unsigned long)s & 3) || s[0] != sh_textdb_vptr[0]) return 0;
@@ -834,12 +844,12 @@ static int sh_lang_menus() {
     if (!db || ((unsigned long)db & 3) ||
         !((sh_textdb_vptr[1] && db[0] == sh_textdb_vptr[1]) || (sh_textdb_vptr[2] && db[0] == sh_textdb_vptr[2]))) return 0;
     int n = *((const volatile unsigned char*)db + 4);
-    return n == 0xff ? 0 : n;
+    return cpl_lang_from_textdb(n, sh_textdb_vptr[2] && db[0] == sh_textdb_vptr[2]);
 }
 static void sh_lang_set(void* app, int cic) {
     sh_cic_lang = cic;
     sh_lang = cpl_lang_from_cic(cic);
-    sh_clog_val("page language (0 en, 1 de, 2 fr, 3 it, 4 es, 5 nl, 6 pt, 7 pl)", sh_lang);
+    sh_clog_val("page language (0 en, 1 de, 2 fr, 3 it, 4 es, 5 nl, 6 pt, 7 pl, 8 ru, 9 zh)", sh_lang);
     if (!app) return;
     sh_buttons(app);
     if (!sh_hmi) sh_status_pre(app);
@@ -951,8 +961,8 @@ static void sh_logs_toggle(void* obj) {
     }
     if (sh_hmi) sh_hmi->on_logs(obj, sh_logs);   /* redraws the settings list */
 }
-/* The Settings button and its rows (CPPlugin.xml 520..522, 525): all of it in libcicplay (cicplay_hmi_settings), loaded
- * here as Connect does. Each action's handler object is its own byte of sh_set_obj, so one stub tells them apart. */
+/* The Settings button and its rows (CPPlugin.xml 520..522, 525, 526, 531, 534, 535): all of it in libcicplay (cicplay_hmi_settings),
+ * loaded here as Connect does. Each action's handler object is its own byte of sh_set_obj, so one stub tells them apart. */
 static unsigned char sh_set_obj[ACTION_SET_COUNT];
 static bool onSetting(void* obj, const bmw::Parcel&) {
     void* app = sh_app;
@@ -1076,13 +1086,149 @@ static int ptt_stock_write() {
     return 1;
 }
 
+/* ---------------- CarPlay's icon in the status bar ---------------- */
+/* HmiMain gives a picture of CPPlugin_images.zip its handle while it loads the menu, and the status bar takes only a
+ * handle. So the picture's model is caught in its init: a slot of an exported vtable, the same in every HmiMain seen
+ * (B1107 1121A, 1123C, 1123S; B1203 1135A, 1215A). ICON_ID: imageId of model 702 in CPPlugin.xml. */
+enum { ICON_ID = 770001, ICON_SLOT_INIT = 8, ICON_W_HANDLE = 9, ICON_W_ID = 13, ICON_W_STOCK = 14 };
+static unsigned long* g_icon_vt = 0;
+static void (*g_icon_init)(void*, void*) = 0;
+static const unsigned long* g_icon = 0;
+static int icon_is(const unsigned long* m) {
+    return m[0] == (unsigned long)(g_icon_vt + 2) && (m[ICON_W_ID] & 0xffffff) == ICON_ID && !m[ICON_W_STOCK];
+}
+static void icon_init(void* model, void* description) {
+    g_icon_init(model, description);
+    if (icon_is((const unsigned long*)model)) g_icon = (const unsigned long*)model;
+}
+static void icon_watch() {
+    void* self = dlopen(0, 2);
+    unsigned long* vt = self ? (unsigned long*)dlsym(self, "_ZTV17CImageIDDataModel") : 0;
+    if (!vt || g_icon_vt || !stock_code_ptr(vt[ICON_SLOT_INIT])) return;
+    g_icon_vt = vt;
+    g_icon_init = (void (*)(void*, void*))vt[ICON_SLOT_INIT];
+    vt[ICON_SLOT_INIT] = (unsigned long)&icon_init;
+}
+static void icon_unwatch() {
+    if (g_icon_vt && g_icon_vt[ICON_SLOT_INIT] == (unsigned long)&icon_init) g_icon_vt[ICON_SLOT_INIT] = (unsigned long)g_icon_init;
+    g_icon = 0;
+}
+
+/* ---------------- room for the text beside a status bar icon ---------------- */
+/* HmiMain's GOT, from its own program headers (see hmi_mapped), up to the end of the segment it is in. */
+static unsigned long* hmi_got(unsigned long** end) {
+    if (!hmi_mapped(0x08040000UL, 4096)) return 0;
+    const unsigned char* eh = (const unsigned char*)0x08040000UL;
+    const unsigned long* ph = (const unsigned long*)(eh + *(const unsigned long*)(eh + 28));
+    unsigned phnum = *(const unsigned short*)(eh + 44); unsigned long got = 0;
+    for (unsigned i = 0; i < phnum; ++i)
+        if (ph[i * 8] == 2 /* PT_DYNAMIC */)
+            for (const unsigned long* d = (const unsigned long*)ph[i * 8 + 2]; d[0]; d += 2) if (d[0] == 3 /* DT_PLTGOT */) got = d[1];
+    for (unsigned i = 0; got && i < phnum; ++i)
+        if (ph[i * 8] == 1 && got >= ph[i * 8 + 2] && got < ph[i * 8 + 2] + ph[i * 8 + 4]) {
+            *end = (unsigned long*)(ph[i * 8 + 2] + ph[i * 8 + 4]);
+            return (unsigned long*)got;
+        }
+    return 0;
+}
+/* The one word of HmiMain's GOT that holds v; 0: none, or several. */
+static unsigned long* hmi_got_word(unsigned long v) {
+    unsigned long* end = 0; unsigned long* at = 0;
+    for (unsigned long* p = hmi_got(&end); p && p < end; ++p)
+        if (*p == v) { if (at) return 0; at = p; }
+    return at;
+}
+/* HmiMain gives a text beside an icon 110 pixels, too few for "CarPlay". The width is a constant its status bar reads through
+ * the GOT in two of its functions, made and changed, each also in the vtable of a second base, as a thunk. Only inside
+ * them the GOT points to our width: the map's status bar reads the same constant and has no room to spare. The same in
+ * every HmiMain seen from B1107 on; elsewhere the thunks do not match and the width stays. */
+enum { SBW_STOCK = 110, SBW_MADE = 0x60 / 4, SBW_CHANGED = 0x78 / 4, SBW_MADE2 = 0x160 / 4, SBW_CHANGED2 = 0x1b8 / 4,
+       SBW_BASE_MADE = 4, SBW_BASE_CHANGED = 616 };
+typedef void (*SbwFn)(char*, int);
+static unsigned long* g_sbw_vt = 0;
+static unsigned long* g_sbw_at = 0;
+static unsigned long g_sbw_thunk[2];
+static SbwFn g_sbw_made = 0, g_sbw_changed = 0;
+static int g_sbw = SBW_STOCK;
+static void sbw_call(SbwFn fn, char* self, int what) {
+    unsigned long was = *g_sbw_at;   /* one may run inside the other */
+    *g_sbw_at = (unsigned long)&g_sbw;
+    fn(self, what);
+    *g_sbw_at = was;
+}
+static void sbw_made(char* self, int a) { sbw_call(g_sbw_made, self, a); }
+static void sbw_changed(char* self, int what) { sbw_call(g_sbw_changed, self, what); }
+static void sbw_made2(char* base, int a) { sbw_call(g_sbw_made, base - SBW_BASE_MADE, a); }
+static void sbw_changed2(char* base, int what) { sbw_call(g_sbw_changed, base - SBW_BASE_CHANGED, what); }
+/* Where a thunk goes: add #-n,r4 (or mov.w n,r1; add r1,r4), mov.l pool,r3; add r12,r3; jmp @r3, with r12 = the GOT. */
+static unsigned long sbw_thunk(unsigned long t, int base, unsigned long got) {
+    if (!stock_code_ptr(t)) return 0;
+    const unsigned short* h = (const unsigned short*)t;
+    if (h[0] >> 12 == 9) {
+        if ((short)h[2 + (h[0] & 0xff)] != -base || h[1] != 0x341c) return 0;
+        h += 2;
+    } else if (h[0] != (0x7400 | (-base & 0xff))) return 0;
+    else ++h;
+    if (h[0] >> 8 != 0xd3 || h[1] != 0x33cc || h[2] != 0x432b) return 0;
+    return got + *(const unsigned long*)((((unsigned long)h + 4) & ~3UL) + (h[0] & 0xff) * 4);
+}
+static void sbw_watch() {
+    void* self = dlopen(0, 2);
+    if (g_sbw_vt || !self) return;
+    unsigned long stock = (unsigned long)dlsym(self, "GFXPOS_STATUSBAR_INFOSTR_W_SMALL");
+    unsigned long* vt = (unsigned long*)dlsym(self, "_ZTV22CPeerL6StatusbarNormal");
+    unsigned long* end = 0; unsigned long got = (unsigned long)hmi_got(&end);
+    if (!vt || !stock || !got || *(const int*)stock != SBW_STOCK) return;
+    if (!stock_code_ptr(vt[SBW_MADE]) || !stock_code_ptr(vt[SBW_CHANGED])) return;
+    if (sbw_thunk(vt[SBW_MADE2], SBW_BASE_MADE, got) != vt[SBW_MADE] ||
+        sbw_thunk(vt[SBW_CHANGED2], SBW_BASE_CHANGED, got) != vt[SBW_CHANGED]) return;
+    g_sbw_at = hmi_got_word(stock);
+    if (!g_sbw_at) return;
+    g_sbw_made = (SbwFn)vt[SBW_MADE]; g_sbw_changed = (SbwFn)vt[SBW_CHANGED];
+    g_sbw_thunk[0] = vt[SBW_MADE2]; g_sbw_thunk[1] = vt[SBW_CHANGED2];
+    vt[SBW_MADE] = (unsigned long)&sbw_made; vt[SBW_CHANGED] = (unsigned long)&sbw_changed;
+    vt[SBW_MADE2] = (unsigned long)&sbw_made2; vt[SBW_CHANGED2] = (unsigned long)&sbw_changed2;
+    g_sbw_vt = vt;
+}
+static void sbw_unwatch() {
+    unsigned long* vt = g_sbw_vt;
+    if (!vt) return;
+    if (vt[SBW_MADE] == (unsigned long)&sbw_made) vt[SBW_MADE] = (unsigned long)g_sbw_made;
+    if (vt[SBW_CHANGED] == (unsigned long)&sbw_changed) vt[SBW_CHANGED] = (unsigned long)g_sbw_changed;
+    if (vt[SBW_MADE2] == (unsigned long)&sbw_made2) vt[SBW_MADE2] = g_sbw_thunk[0];
+    if (vt[SBW_CHANGED2] == (unsigned long)&sbw_changed2) vt[SBW_CHANGED2] = g_sbw_thunk[1];
+    g_sbw_vt = 0;
+}
+static unsigned long icon_beside(int text_width) {
+    const unsigned long icon = g_sbw_vt && g_icon && icon_is(g_icon) ? g_icon[ICON_W_HANDLE] : 0;
+    g_sbw = icon && text_width ? text_width : SBW_STOCK;
+    return icon;
+}
+
 /* ---------------- early-boot nosvs.on + auto-open thread ---------------- */
-/* Runs at ~9-10 s after boot (before the auto-open thread's wait and well before iSpeech starts). */
-static void nosvs_apply() {
-    if (!sh_file_exists(CPL_NOSVS_ON)) return;
-    if (!sh_file_exists(CPL_AUXSRC)) { sh_clog("nosvs.on: auxsrc not on the CIC"); return; }
+/* Runs at ~9-10 s after boot (before the auto-open thread's wait and well before iSpeech starts). nosvs.on and auxsrc
+ * are on the HDD, which is not always mounted by then, and auxsrc's spawn can fail while the CIC starts: it then
+ * returns 0, and the auto-open thread calls it again each second, until the HDD is there and for up to
+ * CPL_NOSVS_SPAWN_TRIES spawns, even with iSpeech started by then. 1: done, whether auxsrc ran or there was nothing
+ * (more) to do. */
+static int g_nosvs_no_hdd = 0, g_nosvs_spawn_fails = 0;
+static int nosvs_apply() {
+    if (!sh_file_exists(CPL_DIR)) { g_nosvs_no_hdd = 1; return 0; }
+    if (!sh_file_exists(CPL_NOSVS_ON)) return 1;
+    if (!sh_logs && sh_file_exists(CPL_LOGS_ON)) {   /* not seen at create either, with the HDD away */
+        mkdir(CPL_LOGDIR, 0755);
+        sh_logs = 1;
+    }
+    if (g_nosvs_no_hdd) { g_nosvs_no_hdd = 0; sh_clog("nosvs.on: the HDD came after plugin create, auxsrc nosvs runs only now"); }
+    if (!sh_file_exists(CPL_AUXSRC)) { sh_clog("nosvs.on: auxsrc not on the CIC"); return 1; }
     int pid = spawnl(P_NOWAIT, CPL_AUXSRC, CPL_AUXSRC, "nosvs", (char*)0);
-    if (pid <= 0) { sh_clog_val("nosvs.on: auxsrc nosvs spawn failed, pid", pid); return; }
+    if (pid <= 0) {
+        sh_clog_val("nosvs.on: auxsrc nosvs spawn failed, errno", errno);
+        if (++g_nosvs_spawn_fails < CPL_NOSVS_SPAWN_TRIES) return 0;
+        sh_clog("nosvs.on: auxsrc nosvs not spawned, given up");
+        return 1;
+    }
+    if (g_nosvs_spawn_fails) sh_clog_val("nosvs.on: auxsrc nosvs spawned after failed tries", g_nosvs_spawn_fails);
     sh_clog_val("nosvs.on: auxsrc nosvs spawned, pid", pid);
     long t0 = sh_mono_ms();
     int st = -1;
@@ -1091,13 +1237,14 @@ static void nosvs_apply() {
         if (r == pid) {
             sh_clog_val("nosvs.on: auxsrc nosvs status", st);
             sh_clog_val("nosvs.on: auxsrc nosvs ms", (int)(sh_mono_ms() - t0));
-            return;
+            return 1;
         }
-        if (r < 0) { sh_clog("nosvs.on: waitpid failed"); return; }
-        if (sh_mono_ms() - t0 > 10000L) { sh_clog("nosvs.on: auxsrc nosvs did not end in 10 s"); return; }
+        if (r < 0) { sh_clog("nosvs.on: waitpid failed"); return 1; }
+        if (sh_mono_ms() - t0 > 10000L) { sh_clog("nosvs.on: auxsrc nosvs did not end in 10 s"); return 1; }
         struct timespec ts = { 0, 100000000L };
         nanosleep(&ts, 0);
     }
+    return 1;
 }
 
 /* ---------------- early io-usb ---------------- */
@@ -1207,7 +1354,8 @@ static void* ao_thread(void*) {
     sh_auto_crash();   /* first: early_request() asks for nothing while the marker is there */
     int early = early_request();   /* asks nothing (logged) while Auto-open is off */
     int ptt_ok = ptt_stock_write();
-    nosvs_apply();
+    g_nosvs_no_hdd = g_nosvs_spawn_fails = 0;
+    int nosvs_done = nosvs_apply();
     /* The wait lets HmiMain finish its own start before libcicplay is loaded and a Connect can be posted. With io-usb
        asked for early it is cut to CPL_AUTO_EARLY_DELAY_S: io-usb then comes ~5 s after create, the default wait would
        throw that gain away. */
@@ -1216,6 +1364,7 @@ static void* ao_thread(void*) {
         sleep(1);
         early_usb_seen();
         if (!ptt_ok) ptt_ok = ptt_stock_write();           /* /mnt/hbdebug not there yet */
+        if (!nosvs_done) nosvs_done = nosvs_apply();
     }
     if (g_ao_quit || !sh_app) return 0;
     /* Again, should the HDD not have been there at create: with Connect pressed already the loop below is skipped, and
@@ -1223,23 +1372,25 @@ static void* ao_thread(void*) {
     sh_auto_crash();
     int lib_failed = 0;
     while (!g_ao_quit && sh_app && (!sh_menu_loaded || !sh_hmi)) {
-        if (!sh_menu_loaded) {
-            sh_menu_try_deferred();
-            if (!sh_menu_loaded) { sleep(1); continue; }
-        }
+        if (!sh_menu_loaded) sh_menu_try_deferred();
+        if (!nosvs_done) nosvs_done = nosvs_apply();   /* after the menu: a late run waits for auxsrc */
+        if (!sh_menu_loaded) { sleep(1); continue; }
         if (sh_hmi) break;
         int crash = sh_auto_crash();
         int off = sh_file_exists(CPL_AUTO_OFF);
         early_usb_seen();
         /* Not only once io-usb is up: loading takes about 2 s while the CIC starts, and is done by then. Its loop waits
            for io-usb. */
-        if (!crash && !off && !lib_failed) {
-            if (load_hmi(0)) { sh_clog("auto-open: libcicplay loaded"); break; }
+        if (!crash && (!off || !sh_file_exists(CPL_VOLBAR_OFF)) && !lib_failed) {   /* the volume bar is in libcicplay */
+            if (load_hmi(0)) { sh_clog("libcicplay loaded"); break; }
             lib_failed = 1;
             sh_clog("auto-open: libcicplay not usable");
         }
         sleep(1);
     }
+    if (!nosvs_done && !g_ao_quit) nosvs_done = nosvs_apply();   /* the menu and Connect came while the loop slept */
+    if (!nosvs_done && g_nosvs_spawn_fails)   /* a late HDD left fewer seconds for the tries */
+        sh_clog_val("nosvs.on: auxsrc nosvs not spawned, given up after tries", g_nosvs_spawn_fails);
     if (!g_ao_quit && sh_app && sh_hmi && sh_menu_loaded) {
         sh_auto_crash();   /* HDD may have mounted after the initial delay */
         sh_hmi->ao_loop(&g_ao_quit);
@@ -1259,8 +1410,10 @@ extern "C" void* cpl_create(bmw::IDispatcher& dispatcher, const char* name,
     sh_add(app, ACTION_CONNECT, &onConnect);
     sh_add(app, ACTION_DISCONNECT, &onDisconnect);
     for (int i = 0; i < ACTION_SET_COUNT; ++i) {
+        if (i >= SET_FREE_FIRST && i <= SET_FREE_LAST) continue;
         Handler h; h.object = &sh_set_obj[i]; h.stub = &onSetting;
-        app->addHandler(i < ACTION_SET_ROWS ? ACTION_SET_FIRST + i : ACTION_SET_DARK, h);
+        app->addHandler(i >= SET_SPEECH ? ACTION_SET_SPEECH + i - SET_SPEECH
+                        : i < ACTION_SET_ROWS ? ACTION_SET_FIRST + i : ACTION_SET_MORE + i - ACTION_SET_ROWS, h);
     }
     for (int m = 0; m < DARK_MODES; ++m) { Handler h; h.object = &sh_dark_obj[m]; h.stub = &onDark; app->addHandler(ACTION_DARK_FIRST + m, h); }
     sh_add(app, ACTION_PHONES, &onPhones<CPL_PHONES_OPEN>);
@@ -1292,6 +1445,8 @@ extern "C" void* cpl_create(bmw::IDispatcher& dispatcher, const char* name,
     unlink(CPL_ROUTE_LOCK);   /* left by an HmiMain that died while CarPlay held the route */
     sh_app = app;
     capture_hmi_pu();
+    sbw_watch();
+    if (g_sbw_vt) icon_watch();
     g_ao_quit = 0;
     sh_spawn(&lang_thread);
     sh_spawn(&ao_thread);     /* runs nosvs_apply(), then sleeps CPL_AUTO_DELAY_S */
@@ -1306,6 +1461,8 @@ extern "C" void cpl_destroy(void* app) {
     if (sh_native_vt) *reinterpret_cast<unsigned long**>(app) = sh_native_vt;
     if (sh_menu_mtx_ready) pthread_mutex_unlock(sh_menu_mtx);
     if (sh_hmi) sh_hmi->destroy();
+    icon_unwatch();
+    sbw_unwatch();
     typedef void (*DeletingDestructor)(void*);
     DeletingDestructor* nativeVtable = *reinterpret_cast<DeletingDestructor**>(app);
     nativeVtable[1](app);     /* native deleting destructor: framework allocator + cleanup */

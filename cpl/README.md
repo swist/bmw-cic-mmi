@@ -39,33 +39,41 @@ without the DSP decoder blobs (the TI tools are then not needed).
 
 | HmiMain build                             | Date       | DSP image | Status |
 | ----------------------------------------- | ---------- | --------- | ------ |
+| `CIC_L6_Release B1008-515-0831B` Build 5  | 2008/07/31 | 2021504   | ❌     |
 | `CIC_L6_Release B1108-520-0835C` Build 5  | 2008/08/25 | 2021600   | ❌     |
 | `CIC_L6_Release B0903-500-0846A` Build 43 | 2008/11/10 | 2021600   | ❌     |
 | `CIC_L6_Release B0909-500-0920E` Build 84 | 2009/05/27 | 2026684   | 🟡     |
 | `CIC_L6_Release B1003-500-0947B` Build 51 | 2009/11/13 | 2026684   | 🟡     |
-| `CIC_L6_1009 B1009-500-1019C` Build 91    | 2010/05/06 | 2356132   | ✅     |
+| `CIC_L6_Release B1003-500-0947D` Build 53 | 2010/03/25 | 2026684   | 🟡     |
+| `CIC_L6_1009 B1009-500-1019C` Build 91    | 2010/05/06 | 2356132   | 🟡     |
 | `CIC_L6_1009 B1009-500-1023AJ` Build 100  | 2010/06/09 | 2356132   | 🟡     |
 | `CIC_L6_1009 B1009-500-1023B` Build 103   | 2010/06/14 | 2362232   | 🟡     |
 | `CIC_L6_1009 B1009-500-1023BJ` Build 106  | 2010/07/01 | 2356132   | 🟡     |
 | `CIC_L6_1009 B1009-500-1023C` Build 107   | 2010/07/01 | 2362340   | 🟡     |
-| `CIC_L6_1103 B1103-500-1048A` Build 43    | 2010/11/26 | 2363004   | ✅     |
+| `CIC_L6_1103 B1103-500-1048A` Build 43    | 2010/11/26 | 2363004   | 🟡     |
 | `CIC_L6_1103 B1103-500-1049A` Build 44    | 2010/12/03 | 2363004   | 🟡     |
 | `CIC_L6_1107 B1107-501-1121A` Build 11    | 2011/05/20 | 2363004   | ✅     |
 | `CIC_L6_1107 B1107-501-1123B` Build 14    | 2011/06/06 | 2363004   | ✅     |
-| `CIC_L6_1107 B1107-501-1123C` Build 15    | 2011/07/12 | 2363004   | 🟡     |
-| `CIC_L6_1107 B1107-501-1123I` Build 23    | 2011/08/31 | 2363004   | 🟡     |
-| `CIC_L6_1107 B1107-501-1123L` Build 32    | 2011/10/21 | 2363004   | 🟡     |
-| `CIC_L6_1107 B1107-501-1123O` Build 38    | 2011/11/25 | 2363004   | 🟡     |
-| `CIC_L6_1107 B1107-501-1123Q` Build 41    | 2012/01/12 | 2363004   | 🟡     |
+| `CIC_L6_1107 B1107-501-1123C` Build 15    | 2011/07/12 | 2363004   | 🟢     |
+| `CIC_L6_1107 B1107-501-1123I` Build 23    | 2011/08/31 | 2363004   | ✅     |
+| `CIC_L6_1107 B1107-501-1123L` Build 32    | 2011/10/21 | 2363004   | ✅     |
+| `CIC_L6_1107 B1107-501-1123O` Build 38    | 2011/11/25 | 2363004   | ✅     |
+| `CIC_L6_1107 B1107-501-1123Q` Build 41    | 2012/01/12 | 2363004   | ✅     |
 | `CIC_L6_1107 B1107-501-1123S` Build 46    | 2012/04/05 | 2363004   | ✅     |
-| `CIC_L6_1203 B1203-490-1135A` Build 68    | 2011/08/31 | 2363004   | 🟡     |
-| `CIC_L6_1203 B1203-490-1143A` Build 72    | 2011/10/21 | 2363004   | 🟡     |
-| `CIC_L6_1203 B1203-490-1215A` Build 105   | 2012/04/05 | 2363004   | 🟡     |
-| `CIC_L5_1107 B1107-501-1121A` Build 12    | 2011/05/20 | 2363004   | 🟡     |
-| `CIC_L5_1203 B1203-490-1207A` Build 77    | 2012/02/09 | 2363004   | 🟡     |
+| `CIC_L6_1203 B1203-490-1135A` Build 68    | 2011/08/31 | 2363004   | 🟢     |
+| `CIC_L6_1203 B1203-490-1143A` Build 72    | 2011/10/21 | 2363004   | 🟢     |
+| `CIC_L6_1203 B1203-490-1203A` Build 100   | 2012/01/12 | 2363004   | 🟢     |
+| `CIC_L6_1203 B1203-490-1215A` Build 105   | 2012/04/05 | 2363004   | 🟢     |
+| `CIC_L5_1107 B1107-501-1121A` Build 12    | 2011/05/20 | 2363004   | 🟢     |
+| `CIC_L5_1203 B1203-490-1207A` Build 77    | 2012/02/09 | 2363004   | 🟢     |
 
-✅ supported, tested in a car · 🟡 supported, not tested in a car · ❌ not supported: update the CIC's software to a
-supported build first
+✅ supported, tested in a car · 🟢 supported, not tested in a car · 🟡 supported, not recommended · ❌ not supported:
+update the CIC's software to a supported build first
+
+🟡 builds (up to B1103) have the older USB host driver, which cannot reset the USB controller itself. When the USB
+link to the iPhone hangs, CarPlay can stay down until the CIC is restarted (hold the volume knob until it restarts).
+From B1107 on, the driver resets the controller and CarPlay comes back after the hang. On a 🟡 build, update the CIC's
+software to a B1107 or later build if you can.
 
 If your HmiMain or DSP image is not listed:
 
@@ -91,10 +99,10 @@ T2UB Nano. Other RTL8821CU Wi-Fi + Bluetooth dongles should work but are unteste
 
 See [`CPLSET/buttons.txt`](stick/CPLSET/buttons.txt) on the USB stick. Defaults:
 
-- **iDrive controller** (active while CarPlay is on screen and not under camera/PDC): `menu` (default `home`), `option` (`cic_home`), `media` / `cd` (`now_playing`), `radio` (`stock`), `tel` (`phone`), `nav` (`maps`), `back` (`back`), `knob` (turned: `knob`), `knob_press` (`select`), `tilt_up` / `tilt_down` / `tilt_left` / `tilt_right` (`pan`).
+- **iDrive controller** (active while CarPlay is on screen and not under camera/PDC): `menu` (default `home`), `option` (`cic_home`), `media` / `cd` (`now_playing`), `radio` (`stock`), `tel` (`phone`), `nav` (`maps`), `back` (`back`), `knob` (turned: `knob`), `knob_press` (`select`), `tilt_up` / `tilt_down` (`pan`), `tilt_left` / `tilt_right` (`split`: `pan`, except beside the open split screen).
 - **Steering wheel / center stack**: `mfl_voice` / `ptt` (`siri`), `mfl_tel` (`call`), `mfl_skip` (`skip`), `panel_skip` (`skip`), and on F-series wheels `mfl_wheel` / `wheel` (scroll wheel turned: `skip`, one track a flick), `mfl_wheel_press` / `wheel_press` (short push: `play_pause`), `mfl_wheel_hold` / `wheel_hold` (held 0.7 s or longer, sent on the release: `stock`, nothing).
 - **Two-way inputs** (`mfl_skip`, `panel_skip`, `mfl_wheel`, `knob`) take `skip`, `knob` (CarPlay's knob, to scroll through lists and icons) or `stock`. `mfl_wheel_inverted=1` (default `0`) turns the scroll wheel the other way round (`skip`: up = next, down = previous; `knob`: the knob turns the other way); `mfl_wheel_up` / `mfl_wheel_down` set on their own are not swapped. Each direction can also have a single action of its own: `mfl_skip_next`, `mfl_skip_prev`, `panel_skip_next`, `panel_skip_prev`, `mfl_wheel_up`, `mfl_wheel_down`, `knob_left`, `knob_right`.
-- **Single actions**: `stock` (pass through to CIC; nothing at all for `back`, `knob`, `knob_press`, `tilt_*`, `mfl_wheel_hold` and for one direction of an input CarPlay uses), `home`, `back`, `select` (the knob's push), `knob_left` / `knob_right` (one step), `pan` (`tilt_*` only), `cic_home` (leave CarPlay to CIC Main Menu), `maps`, `now_playing`, `phone`, `music`, `siri`, `play_pause`, `play`, `pause`, `next`, `prev`, `call` (answer/end active call even when hidden, else CarPlay Phone), `call_only` (answer/end calls, else stock CIC), `call_accept`, `call_end`, `mute`.
+- **Single actions**: `stock` (pass through to CIC; nothing at all for `back`, `knob`, `knob_press`, `tilt_*`, `mfl_wheel_hold` and for one direction of an input CarPlay uses), `home`, `back`, `select` (the knob's push), `knob_left` / `knob_right` (one step), `pan` (`tilt_*` only), `split` (`tilt_*` only, see [The split screen beside CarPlay](#the-split-screen-beside-carplay)), `cic_home` (leave CarPlay to CIC Main Menu), `maps`, `now_playing`, `phone`, `music`, `siri`, `play_pause`, `play`, `pause`, `next`, `prev`, `call` (answer/end active call even when hidden, else CarPlay Phone), `call_only` (answer/end calls, else stock CIC), `call_accept`, `call_end`, `mute`.
 
 The skip keys and the scroll wheel are CarPlay's alone while it can act on their actions (the car does not react to them then), and the car's otherwise: `skip` and the other media actions need CarPlay audio to be the source, `knob` and most others need CarPlay on screen.
 
@@ -111,29 +119,35 @@ touches; if it cannot be written, the mark stays on the choice before.
 
 - **Never** (default): CarPlay looks as it did without this setting.
 - **With lights on**: while the dipped beam is on, also in daylight when it rains.
-- **At night**: by the car's own day / night signal, which the CIC's map follows when its colours are automatic. A car that does not send it gets "With lights on".
+- **At night**: by the car's own day / night signal, which the CIC's map follows when its colours are automatic. A car that does not send it gets sunrise and sunset where it is, from the GPS position and time, and "With lights on" until a first GPS position and time are there.
 - **Always**.
 
 "With lights on" and "At night" need the car's signals. The line under the choices shows what the car says now.
+They are read on every CIC version CarPlay supports; in a car they have been tested on `B1107-501-1123B`.
 
 ## Settings on the CIC (Settings button)
 
 The CarPlay page has four buttons, Connect, Disconnect, Phones and **Settings**, then a blank line and the status line
-("Waiting" while there is nothing else to say). Settings opens a page with two rows, each with BMW's own checkbox, and
-the **Dark mode** row (see [Dark mode](#dark-mode)): pushing a checkbox row switches it on or off, and the page stays
+("Waiting" while there is nothing else to say). Settings opens a page with five rows, each with BMW's own checkbox, the
+**Speech volume** row (see [below](#speech-volume)), and the **Dark mode** row, which opens a page (see
+[Dark mode](#dark-mode)): pushing a checkbox row switches it on or off, and the page stays
 open. Back goes to the CarPlay page:
 
 | Row | File in `/mnt/hbdebug/cpl` | Takes effect |
 | --- | --- | --- |
 | Logging | `logs.on` (on) | `plugin.log` at once, the session's logs (`cicplay.log` and the rest) from the next Connect |
 | Auto-open | `autostart.off` (off) | at once |
+| Radio with CarPlay | `keeppic.on` (on) | at once (see [Radio with CarPlay](#radio-with-carplay)) |
+| CIC messages | `popups.on` (on) | the next time CarPlay is shown (see [below](#cic-messages-over-carplay)) |
+| Speech volume | `voicegain.txt` (dB) | the next time a voice speaks |
+| Volume bar | `volbar.off` (off) | at once (see [below](#volume-bar)) |
 
 The tick is how the setting really is: if its file cannot be written or removed, the setting and its tick stay as they
 were and the line under the rows says "Not saved". If auto-open cannot run, its row says why: "Auto-open (crash)",
 "(noHMI)", "(noUSB)" or "(pause)"; after a crash and while paused its tick is off. Auto-open is the
 same switch as **Auto-open** in the install menu's **Config**. Everything else is set from the stick (the install menu or
-`CPLSET/`). A stick installed later also sets these two: `autostart.off` as the stick has it, `logs.on` only when
-the stick has it.
+[`CPLSET/`](#settings-on-the-stick-cplset)). A stick installed later also sets these: `autostart.off` and `keeppic.on`
+as the stick has them, `logs.on`, `popups.on`, `volbar.off` and `voicegain.txt` only when the stick has them.
 
 The page is a plain RHMI state. Its rows are `checkbox` components: `model` is a `raBoolModel` (the tick, sent with
 `PluginApp::updateModel(unsigned, bool)`), `textModel` the text. HmiMain does not move the tick when a row is pushed, it
@@ -142,51 +156,167 @@ pages, so the knob passes over them. The page's title is its hmiState's `textMod
 `text`. The texts and ticks come from libcicplay.so, which the Settings button loads as Connect does; should HmiMain lack
 that `updateModel`, a row that is on has a `*` before its name.
 
+## Speech volume
+
+Makes CarPlay's navigation prompts and Siri louder than the iPhone sends them: +0, +3, +6 (the default) or +9 dB. Each
+press on the row goes one step up, after +9 back to +0. A limiter keeps loud speech from clipping, so quiet speech gains
+the most. Calls stay as they are, because louder calls would also be a louder echo for the other side. From the stick: the
+number in `CPLSET/voicegain.txt`. With logging on, `cicplay.log` says `level:` after each phrase, with the level the iPhone sent.
+
+The CIC has volumes of its own for speech: turn the volume knob while a prompt is speaking. If music is loud and speech
+is not, check the fader too: set to the rear, it makes speech quiet.
+
+## Settings on the stick (`CPLSET/`)
+
+When CarPlay is installed or updated, from its own stick or from the install menu, the installer copies the files below
+from the stick's `CPLSET/` to the CIC (`/mnt/hbdebug/cpl`). Any other file there is ignored unless `switches.list` names
+it, and `switches.list` itself stays on the stick. `CPLINSTALL.TXT` lists each file copied as `SWITCH_SET` and each one
+removed as `SWITCH_REMOVED`.
+
+Most files are only ever copied: a stick without one leaves the CIC's copy as it is. `nosvs.on` and the files named in
+`switches.list` (see that file on the stick) follow the stick both ways: one the stick does not
+have is removed from the CIC, but not `nosvs.on` on a CIC without the voice control FSC (see its row).
+
+| File | What it sets | No file on the CIC |
+| --- | --- | --- |
+| `buttons.txt` | the button mappings, see [Button remapping](#button-remapping-cplsetbuttonstxt) | the defaults there |
+| `drive.txt` | `0` left-hand drive, `1` right-hand drive: the iPhone puts CarPlay's dock on the driver's side. The stick has `0`, so a right-hand drive car needs `1` there before installing | `0` |
+| `name.txt` | the car's name as the iPhone shows it, and for wireless the dongle's Wi-Fi and Bluetooth name: the first line, 1 to 31 printable ASCII characters. The stick has `BMW` | `BMW CIC` |
+| `maxfps.txt` | the most pictures per second the iPhone may send, 5 to 60. The stick has `25`; a lower number takes load off the CIC. More than 25 works only with the DSP software of 1121A (2363004); other cars offer 25 | `10` |
+| `offdelay.txt` | the seconds from the car switched off to CarPlay's disconnect, 0 to 30, rounded down to a step of 5 | `5` |
+| `logs.on` | **Logging**, see [Settings](#settings-on-the-cic-settings-button). The stick has one. Past 4 MB a log becomes `<name>.old`, in place of the one before, and a new one begins | off |
+| `autostart.off` | **Auto-open** off, see [Settings](#settings-on-the-cic-settings-button). A stick without it turns Auto-open on | Auto-open on |
+| `popups.on` | [CIC messages over CarPlay](#cic-messages-over-carplay) | off |
+| `listicon.on` | the icon on CarPlay's entry in CD/Multimedia, see [CarPlay in the status bar](#carplay-in-the-status-bar). It stays on the stick: an update from a stick without it takes the icon off again | off |
+| `apnnav.on` | the experimental navigation prompts on Asian CICs, see [Troubleshooting](#troubleshooting) | off |
+| `nosvs.on` | makes the CIC act as if its voice control FSC (`00170001.swt`) were there; the `SVS` coding is still needed. The installer creates it by itself on a CIC without that file (`CPLINSTALL.TXT`: `SVS_FSC_MISSING`, then `SWITCH_AUTO nosvs.on`, or `SWITCH_KEEP nosvs.on` when an empty one is there already) | off |
+| `switches.list` | file names, one per line, that follow the stick both ways as above. Without it `maxfps.txt` and `autostart.off` are not copied at all | (stays on the stick) |
+
+The install menu's **Config** also sets Auto-open, `drive.txt`, `offdelay.txt` and `apnnav.on`, on the CIC and on the
+stick ([install menu](../com/instmenu/README.md)). `name.txt`, `drive.txt`, `maxfps.txt`, `offdelay.txt` and
+`buttons.txt` are read at each Connect. A value the code does not take (outside its range, or a name with other
+characters) counts as no file on the CIC; the installer copies it anyway. `dark.txt` ([Dark mode](#dark-mode)) is set on
+the CIC only; the installer never touches it.
+
 ## CIC messages over CarPlay
 
-An empty file `popups.on` in `CPLSET/` on the stick lets the CIC's own popups (Check Control messages, "Ignition
-switched on!", an incoming call) show over CarPlay. It is a switch: the installer copies it to
-`/mnt/hbdebug/cpl/` and removes it from there when the stick no longer has it. Off by default. While it is on and a
-CarPlay session is on screen:
+Shows the CIC's own popups (Check Control messages, "Ignition switched on!", an incoming call) over CarPlay, which then
+fills the whole screen. The CIC's split screen closes while CarPlay is shown and comes back afterwards. Off by default.
 
-- HmiMain's menu layer stays shown above the CarPlay picture, so its popups draw over it.
-- Page 410 is put in the stock TerminalUI's whole-screen mode (`TERMINALUI_FULLSCREEN`, RHMI property 13 of the
-  terminalUI component), so HmiMain draws no left column, title, status bar or split-screen tab around it.
-- In that mode the stock TerminalUI background (`CPeerL6ToolTUIBackground`) would draw two side panels over CarPlay.
-  The plugin hooks that class's vtable in HmiMain's writable data (no code is patched) so that it neither loads nor
-  paints them. HmiMain calls these methods through the class's second base, so both parts of the vtable group are
-  hooked; before writing, the plugin checks every entry and the thunks' targets, and leaves everything as it is if
-  one does not match. Tried in a car on B1107-501-1121A; the layout is the same in B1107-501-1123C, B1107-501-1123S,
-  B1203-490-1135A and B1203-490-1215A.
-- MENU then reaches the page too and does what `buttons.txt` says (default `home`); `option` (`cic_home`) leaves.
+To turn it on, tick **CIC messages** in CarPlay's [Settings](#settings-on-the-cic-settings-button), or put an empty file
+`popups.on` in `CPLSET/` on the stick before installing.
 
-Off, none of this runs and nothing of HmiMain is hooked.
+Where the plugin cannot take the CIC's own side panels away (an untried HmiMain build), the switch does nothing: CarPlay
+runs as without it, and `plugin.log` says `no popups over CarPlay`.
 
-## Experiments: lossless music over Wi-Fi
+## The split screen beside CarPlay
 
-Over Wi-Fi the iPhone picks AAC-LC for music although LPCM is offered too. Two switches change the offer to find out what
-else it takes. They are off by default, untested in a car, and do nothing over the cable, where music is LPCM anyway.
-Create the empty file in `CPLSET/` on the stick (with `logs.on`) and install; remove it and install again to undo it.
+With an empty file `split.on` in `CPLSET/` on the stick, the CIC's own split screen can stay open beside CarPlay:
+CarPlay on the left, the pane (map, trip computer, entertainment details...) on the right. Off by default; a stick
+without the file turns it off again. It includes the CIC messages above, whatever their tick in Settings says. The CIC
+opens and closes the pane itself, with OPTION > **Split screen** on any page of its own, or on the CarPlay page and in
+CarPlay with `option=stock` in `buttons.txt`. OPTION over CarPlay opens the CIC's Options without leaving CarPlay.
 
-- `wifi_pcm.on`: AAC-LC is not offered for music, only LPCM. Voice keeps Opus. There may be no sound at all. LPCM is not
-  put back in order or held like AAC-LC is, so if it does play it may stutter.
-- `wifi_alac.on`: ALAC is offered for music as well. There is no ALAC decoder yet: if the iPhone picks it, there is no music.
+`tilt_right=split` and `tilt_left=split` in `buttons.txt` move the knob's focus as on the CIC's own pages: right goes
+into the pane, left comes back to CarPlay, and CarPlay stays in view meanwhile. While the split screen is closed they
+do what `pan` does.
 
-The answer is in the log, `CPLOGS/` on the stick after the next install: `audio stream type=102 ... codec=LPCM` (or `AAC_LC`),
-`the phone picked ALAC`, or no `type=102` line at all (the iPhone set up no music stream).
+While it is open, CarPlay is told to lay itself out in the 760 pixels left of the pane, as a second view area of the
+same display, and gets the whole display back when it is closed. `CPLSET/split_width.txt` sets that width: `760` (the
+default) ends where the pane's arc begins and leaves a black strip beside it, `800` or `840` go on under the arc. It
+takes effect at the next Connect.
+
+An empty file `split_arc.off` in `CPLSET/`, beside `split.on`, takes away the arc at the pane's left edge while the
+focus is in CarPlay. A black line is left between the two, as beside the Main Menu, and CarPlay goes on up to it: 838
+pixels, unless `split_width.txt` says otherwise. With the focus in the pane the arc is there, as it belongs to the
+pane's menu.
+
+With the pane on the entertainment details, CarPlay's track is there: artist, album and title. On B1107-501-1123L it is
+the album's cover, with artist and title under it, in the place the CIC has for an iPod's (not tried in a car yet). The
+iPhone then sends the cover of each track, about 100 KB, over the same link as the music; without `split.on` it is not
+asked to. An empty file `cover.off` in `CPLSET/`, beside `split.on`, leaves it at the three lines and the iPhone sends no
+covers. `plugin.log` says `meta: cover on the entertainment page`, `cicplay.log` the size of each cover. It takes effect
+at the next Connect.
+
+On a CIC whose software is not as expected, `split.on` shows the CIC's messages only (`popups only` in `plugin.log`). The
+split screen was tried in a car on B1107-501-1121A; HmiMain is laid out the same in B1107-501-1123C, B1107-501-1123S,
+B1203-490-1135A and B1203-490-1215A.
+
+## Swiping with the knob
+
+Experimental, off by default, not tried in a car yet. With an empty file `touch.on` in `CPLSET/` on the stick, the iPhone
+is offered a touchscreen beside the iDrive knob, and a tilt to the left or right (`pan`, or `split` while the split screen
+is closed) is sent as one finger swipe across the picture: right for the next page, left for the one before. The knob
+stays the primary input; up and down tilts, turning and pushing are sent as before. A stick without the file turns it off
+again; it takes effect at the next Connect.
+
+What to know before trying it:
+
+- the swipe goes to whatever CarPlay shows: on a map it moves the map once per tilt, instead of panning while held;
+- iOS may lay CarPlay out differently, or treat the knob differently, once a touchscreen is offered.
+
+`cicplay.log` says `touch.on: display offered with knob (primary) and touchscreen` at the Connect and `tilt right: swipe`
+for each swipe.
+
+## Volume bar
+
+The CIC shows the volume for 3 seconds after it changes: over CarPlay, the iDrive menus and films, but not over a camera or
+PDC. Muted, it shows a crossed loudspeaker; not in a call, Siri or a navigation prompt: they are heard all the same. On by
+default; to turn it off, untick **Volume bar** in CarPlay's [Settings](#settings-on-the-cic-settings-button), or put an empty
+file `volbar.off` in `CPLSET/` on the stick before installing.
+
+A handset next to the bar means a call or Siri, an arrow a navigation prompt, the loudspeaker everything else. The car does
+not tell the prompts' volume, only the steps of the knob and of the steering wheel's volume buttons, so the bar counts those
+made while a prompt plays. It starts, after each start of the CIC, where the car starts the calls' volume. That is an
+estimate until the volume has been turned as far as it goes during prompts once.
+
+How far the volume goes differs between cars, and between music and voice (Siri, calls). The bar starts with 0 to 60 and 9 to
+48, goes further when the volume does, and learns a scale's end when the knob is turned two more steps there. The top is a
+full bar; at the bottom of voice's scale a part stays filled (9 of 48), as it is still heard. The car does not tell
+navigation's ends, so voice's are taken for it: an assumption. They are kept in `/mnt/hbdebug/cpl/volbar.json`: `source`,
+`channel` (the audio connection; `other` is all but the two named), `max` and `min`, and navigation's `start`: where its
+volume starts, in percent of the way from `min` to `max`. That is 54 until the volume is turned in the first call after a
+start of the CIC, which tells it. To start over, delete that file and restart the CIC.
+
+`libcicplay.so` is told of each change by HmiMain; it is loaded at the CIC's start for this also with Auto-open off. The
+picture is drawn by a small program of its own, `volbar`, on a hardware layer nobody uses. Over CarPlay it is dark
+while [Dark mode](#dark-mode) has CarPlay dark, otherwise light: also with **Never**, when the iPhone's own look is not
+known. If the CIC does not get through its start twice in a row with it, the setting is switched off.
+In a HmiMain that is not in the [table](#supported-hmimain-builds) and in `B0909-500-0920E` nothing is hooked, and the row says
+"Volume bar (noHMI)".
+
+## Statistics over CarPlay
+
+Hold **OPTION** for 1.5 seconds or longer over CarPlay and let go: a small box in CarPlay's top right corner shows, once a
+second, the video's bitrate, pictures per second, the average and longest time between two pictures, the average and longest
+time from a picture's arrival to the screen, how many pictures wait for the decoder at most, and how many never came on screen
+since the box was opened. The same again closes it. A shorter press is OPTION as ever. Only with `option=cic_home`, the default.
+
+The iPhone sends a picture only when something changes: with a still screen, a low bitrate and a long gap are not a stutter.
+The box is drawn by a program of its own, `statbox`, which only runs while the box is open, on a hardware layer nobody uses.
+It goes while CarPlay is not on screen, also under a camera or PDC. It is off after the CIC's start.
+
+## CarPlay in the status bar
+
+While CarPlay is the source, the status bar shows the title of the track that plays, or "CarPlay" while none does, beside
+CarPlay's icon in the CIC's own one-colour style. The icon is there on HmiMain builds from B1107 on; the older ones have
+no room for a text beside it and show the text alone.
+
+An empty file `listicon.on` in `CPLSET/` on the stick puts the icon on CarPlay's entry in CD/Multimedia too. The pictures
+are in `src/plugin/images/`; `build.py` packs them into `CPPlugin_images.zip`, which goes to `/mnt/hbdebug/cpl`.
 
 ## Languages
 
-The CarPlay page follows the language set on the CIC: the button labels, the settings page with its title and the
-status line are shown in English, German, French, Italian, Spanish, Dutch, Portuguese or Polish (any other language:
-English).
+The CarPlay page follows the language set on the CIC: the button labels, the status line and the Settings, "Dark mode"
+and "Phones" pages with their titles are shown in English, German, French, Italian, Spanish, Dutch, Portuguese, Polish, Russian,
+Simplified Chinese (mmi.language 11; any other language, including Traditional Chinese: English).
 CPPlugin.so looks once a second, and when the page opens, at which language HmiMain shows its own menus in, so a
 language that is known late or changed shows up while the page is open. It finds this through HmiMain's exported symbols
 (`TextDatabaseSubsystem::m_pInstance` and the vtables of the objects behind it), not by address, and checks the objects'
 classes before reading; the layout behind them was checked on B1107-501-1123S only. If it is not found,
 CPPlugin.so uses the RHMI data model `mmi.language`, read like `vehicle.location` and asked for when the page opens, on
-Connect and on Settings and its rows until the CIC has sent it once. Texts go to the CIC as UTF-16, so accents and
-Polish letters come out right (should HmiMain lack the functions for that, as Latin-1, with the Polish letters written without their accents).
+Connect and on Settings and its rows until the CIC has sent it once. Texts go to the CIC as UTF-16, so accents,
+Polish letters and Chinese characters come out right (should HmiMain lack the functions for that, as Latin-1, with the Polish letters written without their accents).
 
 The English texts are in `src/cic/cpl_messages.h`, their translations in `src/cic/cpl_i18n.h`. CPPlugin.so (NOR flash)
 holds only the button labels and the idle status "Waiting"; every other text is translated by libcicplay.so, so a status
@@ -230,9 +360,29 @@ Known limitations (Android Auto itself does not check for CarPlay):
   (normally from the boot itself, see above; `plugin.log`: `voice key: HmiMain's handler remembered`). If it is not,
   the voice key starts BMW voice control during CarPlay in that boot. The skip keys do not need this.
 
+## Radio with CarPlay
+
+Off by default. Picking another audio source on the CIC (RADIO, ...) while CarPlay plays normally ends CarPlay's
+picture and sound, and CarPlay takes the sound whenever it connects. With **Apple CarPlay > Settings > Radio with
+CarPlay** ticked:
+
+- Another source that is playing keeps playing, when CarPlay connects and when you go back to its page. The page shows
+  CarPlay's picture (the map, say) over it, and navigation prompts still play (the other source is muted for each one).
+- CarPlay takes the sound when you start playback there: with the knob on CarPlay's screen, or through Siri. MEDIA opens
+  Now Playing without changing the sound.
+- Picking the other source again pauses the phone's media. Playback that the phone starts by itself, or that is started
+  on the phone, is paused while another source plays.
+- If CarPlay was the CIC's last source, it gets the sound when it connects, as without this setting.
+
+The row writes `keeppic.on`. An empty file of that name in `CPLSET/` on the USB stick turns it on at the install; a
+stick without it turns it off.
+
 ## Troubleshooting
 
 - **No call or Siri audio (voice connection refused):** open an issue with `CPLINSTALL.TXT` from the stick.
+- **No CarPlay navigation prompts on an Asian CIC:** turn on **ASN nav prompts** in the install menu's **Config**, or put
+  an empty file `apnnav.on` in `CPLSET/` on the stick before installing, then restart the CIC. This is experimental and off
+  by default. It changes the CIC's navigation program in RAM only, so turning it off and restarting undoes it.
 
 ## Licence
 

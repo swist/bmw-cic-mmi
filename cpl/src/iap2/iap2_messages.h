@@ -92,7 +92,7 @@ void iap2_build_identification(struct iap2_buf *b, const struct iap2_wireless_co
 /* 0x1D01 IdentificationInformation, wired variant. */
 void iap2_build_identification_wired(struct iap2_buf *b, const struct iap2_wired_config *config,
                                      int with_location);
-/* 0xFFFB LocationInformation: parameter 0 is the NMEA text. */
+/* 0xFFFB LocationInformation: parameter 0 is one NMEA sentence. */
 void iap2_build_location(struct iap2_buf *b, const char *nmea);
 /* 0xAA01 AuthenticationCertificate: parameter 0 is the certificate file. */
 void iap2_build_certificate(struct iap2_buf *b, const uint8_t *certificate, size_t len);
@@ -111,9 +111,10 @@ void iap2_build_carplay_start_session_wired(struct iap2_buf *b,
  * parameter 1 whether the phone may charge from it. */
 void iap2_build_power_source_update(struct iap2_buf *b, int available_current_ma, int charging);
 
-/* The five Start*Updates messages sent after authentication, in order. */
+/* The five Start*Updates messages sent after authentication, in order.
+ * artwork: the phone also sends the cover of each track, about 100 KB. */
 #define IAP2_SUBSCRIPTION_COUNT 5
-uint16_t iap2_build_subscription(struct iap2_buf *b, int index);
+uint16_t iap2_build_subscription(struct iap2_buf *b, int index, int artwork);
 
 /* 0x4300 CarPlayAvailability: each transport is a group with a u8 "available"
  * (parameter 0). Fields are 1 available, 0 unavailable, -1 not stated. */

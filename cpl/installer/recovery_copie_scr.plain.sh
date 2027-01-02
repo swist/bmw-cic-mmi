@@ -1,5 +1,5 @@
 #!/bin/ksh
-# CarPlay (CPPlugin) recovery / uninstall script for the BMW CIC HIGH (encoded as /fs/usb0/copie_scr.sh).
+# CarPlay (CPPlugin) recovery / uninstall script for the BMW CIC HIGH (encoded as the stick's copie_scr.sh).
 #
 # Removes CarPlay from the CIC:
 #   flash /mnt/EFS_RO/Hmi/data/ro/Plugins/CPL
@@ -12,7 +12,17 @@
 PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/opt/bin:/mnt/EFS_RO/bin:/proc/boot
 export PATH
 umask 022
-USB=/fs/usb0
+# The stick: $1. The CIC's script launcher (proc_scriptlauncher) runs a decoded copy of this script from
+# /HBpersistence ($0 is no help) and passes the folder it found copie_scr.sh in, the stick's own mount (/mnt/umass...,
+# where vdev-medialaunch mounts it). Not a fixed path or a search: with two sticks in, that could be the other one.
+USB=$1
+if [ -z "$USB" ] || [ ! -f "$USB/copie_scr.sh" ]; then
+    # Not the stick's folder: nowhere on a stick to report it, so the CIC's /tmp (until it restarts) and stderr.
+    E="NO_STICK (\$1 \"$USB\" has no copie_scr.sh: run by the CIC's script launcher, it is the stick's folder)"
+    echo "$E" >>/tmp/cplrecovery_no_stick.txt
+    echo "$E" >&2
+    exit 79
+fi
 LOG="$USB/CPLRECOVERY.TXT"
 PLUG=/mnt/EFS_RO/Hmi/data/ro/Plugins
 CTARGET="$PLUG/CPL"
@@ -158,6 +168,17 @@ done
 
 # ---- 3. HDD files (/mnt/hbdebug/cpl) ----
 if [ "$FLASH_OK" = 1 ] && [ -d "$CDIR" ]; then
+    # A running CarPlay is told to stop feeding the DSP, and the DSP link (in RAM, to the patched image in $CDIR) is
+    # removed before $CDIR goes: left behind, it would point at nothing, and the DSP's next reboot (a disc, Android
+    # Auto) would not find its image until the CIC restarts. Only CarPlay's own link is removed (dspload checks).
+    : >/dev/shmem/cpl.live.stop && echo "CPL_LIVE_STOP_ASKED" || echo "CPL_LIVE_STOP_FAILED"
+    if [ -n "$REBOOT_BIN" ]; then
+        "$REBOOT_BIN" release "$CDIR/dvd_dm642_cpl.bin"
+        RC=$?
+        [ "$RC" = 0 ] && echo "DSP_LINK_RELEASED" || echo "DSP_LINK_RELEASE_FAILED rc=$RC (gone at the CIC's restart)"
+    else
+        echo "DSP_LINK_NOT_RELEASED (no dspload; gone at the CIC's restart)"
+    fi
     HCHG=0
     for F in "$CDIR"/* "$CDIR"/.[!.]*; do
         if [ -f "$F" ] || [ -d "$F" ] || [ -L "$F" ]; then

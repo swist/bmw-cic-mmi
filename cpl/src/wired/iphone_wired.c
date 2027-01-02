@@ -252,6 +252,11 @@ int iphone_wired_open(struct cp_usb *usb, const struct iphone_wired_config *cfg,
         goto fail;
     copy_value(w->ld, "DeviceName", out->name, sizeof(out->name));
     copy_value(w->ld, "ProductVersion", out->ios, sizeof(out->ios));
+    /* The UDID names the pair record's file: hex digits and '-' only, never a path. */
+    if (out->udid[strspn(out->udid, "0123456789ABCDEFabcdef-")]) {
+        LOGE(TAG, "the phone's UniqueDeviceID has unexpected characters");
+        goto fail;
+    }
     LOGI(TAG, "iPhone with iOS %s", out->ios);
     snprintf(path, sizeof(path), "%s/%s.plist", dir, out->udid);
 

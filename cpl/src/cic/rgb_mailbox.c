@@ -28,13 +28,15 @@
 #define CARMINE_DEVICE 0x202bu
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
-static volatile uint32_t *g_mb;          /* never unmapped */
+static volatile uint32_t *volatile g_mb; /* never unmapped */
 static uint32_t g_phys;
 static struct cpr_bar g_bar;
 static struct cpr_bar g_bar3;            /* Carmine's registers (l1_layer.c sets L1M.L1C through them) */
 static int g_alloc_tried, g_bar_tried, g_stream_on;
+static volatile int g_tvofree;            /* cpr_set_tvofree */
 static uint32_t g_session, g_last_session;
 static unsigned g_session_gen;
+static int g_session_ahead;              /* g_session was made by cpr_session_ahead and no stream has taken it yet */
 /* Host block's sent word of g_session (cpr_frame_sent): counting once the session's first
  * SEI record is in the ring (g_sent_on); arrival time of record n at g_arrival[n % N]. */
 static uint32_t g_sent;                  /* records put; the host block's word is g_sent - g_drop */
@@ -290,6 +292,8 @@ void cpr_set_stream_on(int on)
     pthread_mutex_unlock(&g_lock);
 }
 
+void cpr_set_tvofree(int on) { g_tvofree = on; }
+
 int cpr_stream_on(void)
 {
     int r;
@@ -320,20 +324,38 @@ static void clock_control(uint32_t s)
     g_clock_on = 1;
 }
 
-uint32_t cpr_session_begin(void)
+static uint32_t session_begin(int ahead)
 {
     struct timespec t;
-    uint32_t s;
+    uint32_t s, flags;
     pthread_mutex_lock(&g_lock);
     if (!g_stream_on || !g_mb) {
-        if (g_mb && g_clock_on)
-            g_mb[CPC_H_ENABLE] = 0;
+        if (g_mb) {
+            g_mb[CPR_H_ENABLE] = 0;
+            if (g_clock_on)
+                g_mb[CPC_H_ENABLE] = 0;
+        }
         g_clock_on = 0;
         g_session = 0;
+        g_session_ahead = 0;
         g_sent = g_drop = g_drop_lo = 0;
         g_sent_on = 0;
         pthread_mutex_unlock(&g_lock);
         return 0;
+    }
+    if (ahead && (g_clock_on || g_session_ahead)) {   /* a stream is open, or the id is there already */
+        s = g_session;
+        pthread_mutex_unlock(&g_lock);
+        return s;
+    }
+    if (!ahead && g_session_ahead) {     /* the stream the id was made for: the host block has it already */
+        g_session_ahead = 0;
+        s = g_session;
+        clock_control(s);
+        pthread_mutex_unlock(&g_lock);
+        LOGI(TAG, "stream session 0x%08X taken by the stream, the route is configured for it already; DSP clock block "
+                  "control on, period %u ms", (unsigned)s, (unsigned)CPC_PERIOD_MS);
+        return s;
     }
     clock_gettime(CLOCK_MONOTONIC, &t);
     s = (uint32_t)t.tv_nsec ^ ((uint32_t)t.tv_sec << 20) ^ ((uint32_t)getpid() << 8);
@@ -341,6 +363,10 @@ uint32_t cpr_session_begin(void)
         s = s * 1664525u + 1013904223u;
     g_session = g_last_session = s;
     g_session_gen++;
+    /* Disable the host block BEFORE mutating CPR_H_SESSION or clearing CPR_D_* fields so a
+     * concurrently running DSP does not observe a half-reset session while enable is 1.
+     * rgb_route.c sees g_session_gen change and re-enables cleanly through P_RECONF. */
+    g_mb[CPR_H_ENABLE] = 0;
     /* The DSP starts a new session at done_seq 0. Its block still shows the last session's
      * done_seq until it writes a picture of this one, and a write it makes for a dropped
      * picture may carry the new session echo with that old done_seq; so the host clears the
@@ -362,14 +388,26 @@ uint32_t cpr_session_begin(void)
     g_sent = g_drop = g_drop_lo = 0;
     g_sent_on = 0;
     g_mb[CPR_H_SENT] = 0;
-    g_mb[CPR_H_FLAGS] = 0;
+    g_mb[CPR_H_FLAGS] = flags = g_tvofree ? CPR_HF_TVOFREE : 0;
     g_mb[CPR_H_SESSION] = s;
-    clock_control(s);
+    g_session_ahead = ahead;
+    if (!ahead)
+        clock_control(s);
     pthread_mutex_unlock(&g_lock);
-    LOGI(TAG, "stream session 0x%08X (mailbox bus 0x%08X); DSP clock block control on, period %u ms",
-         (unsigned)s, (unsigned)g_phys, (unsigned)CPC_PERIOD_MS);
+    if (ahead)
+        LOGI(TAG, "stream session 0x%08X (mailbox bus 0x%08X) made ahead of the stream", (unsigned)s, (unsigned)g_phys);
+    else
+        LOGI(TAG, "stream session 0x%08X (mailbox bus 0x%08X); DSP clock block control on, period %u ms",
+             (unsigned)s, (unsigned)g_phys, (unsigned)CPC_PERIOD_MS);
+    if (flags)
+        LOGI(TAG, "tvofree: host flags 0x%x: the DSP withholds pictures from tvo while it has enough (its avc: vw lines)",
+             (unsigned)flags);
     return s;
 }
+
+uint32_t cpr_session_begin(void) { return session_begin(0); }
+
+void cpr_session_ahead(void) { session_begin(1); }
 
 int cpr_clock_offer(uint32_t *phys, uint32_t *session)
 {
@@ -406,6 +444,16 @@ uint32_t cpr_session(unsigned *gen)
     return s;
 }
 
+int cpr_picture_done(void)
+{
+    int r;
+    pthread_mutex_lock(&g_lock);
+    r = g_mb && g_session && g_mb[CPR_D_MAGIC] == CPR_DSP_MAGIC && g_mb[CPR_D_SESSION] == g_session &&
+        g_mb[CPR_D_DONE_SEQ] != 0;
+    pthread_mutex_unlock(&g_lock);
+    return r;
+}
+
 size_t cpr_sei_record(uint8_t *out, size_t cap, uint32_t *session, uint32_t *bus)
 {
     uint32_t s, b;
@@ -428,21 +476,54 @@ size_t cpr_sei_record(uint8_t *out, size_t cap, uint32_t *session, uint32_t *bus
     return 4 + n;
 }
 
-void cpr_frame_sent(uint32_t sei_session, uint64_t arrival_us)
+struct cpr_sent_tok cpr_frame_reserve(uint32_t sei_session, uint64_t arrival_us, uint32_t *tag_out)
 {
+    struct cpr_sent_tok tok = {0, 0};
+    uint32_t tag = 0;
     pthread_mutex_lock(&g_lock);
     if (g_mb && g_stream_on && g_session) {
         if (!g_sent_on && sei_session == g_session) {
             g_sent_on = 1;               /* the session's first SEI record: the DSP resets here */
             g_sent = 0;
+            tok.state = 3;
+        } else if (g_sent_on) {
+            tok.state = 1;
         }
-        if (g_sent_on) {
+        if (tok.state) {
+            tok.session = g_session;
+            tag = g_session << 16 | 1u;
             g_sent++;
             g_arrival[g_sent % CPR_ARRIVALS] = arrival_us;
-            g_mb[CPR_H_SENT] = g_sent - g_drop;   /* one aligned word store */
+            g_mb[CPR_H_SENT] = g_sent > g_drop ? g_sent - g_drop : 1u;   /* one aligned word store */
         }
     }
     pthread_mutex_unlock(&g_lock);
+    if (tag_out)
+        *tag_out = tag;
+    return tok;
+}
+
+void cpr_frame_rollback(struct cpr_sent_tok tok)
+{
+    if (!tok.state)
+        return;
+    pthread_mutex_lock(&g_lock);
+    if (g_mb && tok.session == g_session && g_sent_on) {
+        if (tok.state & 2) {
+            g_sent_on = 0;
+            g_sent = 0;
+            g_mb[CPR_H_SENT] = 0;
+        } else if (g_sent > 0) {
+            g_sent--;
+            g_mb[CPR_H_SENT] = g_sent > g_drop ? g_sent - g_drop : 1u;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void cpr_frame_sent(uint32_t sei_session, uint64_t arrival_us)
+{
+    (void)cpr_frame_reserve(sei_session, arrival_us, NULL);
 }
 
 uint32_t cpr_frame_tag(uint32_t sei_session)
@@ -460,10 +541,17 @@ void cpr_reader_dropped(uint32_t word)
     uint32_t lo = word & 0xffffu, d;
     pthread_mutex_lock(&g_lock);
     if (g_mb && g_stream_on && g_session && g_sent_on && word >> 16 == (g_session & 0xffffu) && lo != g_drop_lo) {
+        uint32_t room = g_sent - 1 - g_drop;
         d = (lo - g_drop_lo) & 0xffffu;
         g_drop_lo = lo;
-        /* never to 0: the DSP takes sent 0 as a host without the counter */
-        g_drop = g_drop + d < g_sent ? g_drop + d : g_sent - 1;
+        /* never to 0: the DSP takes sent 0 as a host without the counter. What does not fit yet (every record so far
+         * dropped: cicaalive began a new DSP session) is taken at a later call, after the next record */
+        if (d > room) {
+            if (d < 0x8000u)
+                g_drop_lo = (lo - (d - room)) & 0xffffu;
+            d = room;
+        }
+        g_drop += d;
         g_mb[CPR_H_SENT] = g_sent - g_drop;
     }
     pthread_mutex_unlock(&g_lock);
@@ -473,7 +561,7 @@ uint32_t cpr_sent(uint32_t *session)
 {
     uint32_t n;
     pthread_mutex_lock(&g_lock);
-    n = g_sent - g_drop;
+    n = g_sent > g_drop ? g_sent - g_drop : 0u;
     if (session)
         *session = g_session;
     pthread_mutex_unlock(&g_lock);
@@ -484,11 +572,13 @@ int cpr_sent_arrival(uint32_t session, uint32_t n, uint64_t *arrival_us)
 {
     int rc = -1;
     pthread_mutex_lock(&g_lock);
-    if (n)
-        n += g_drop;                     /* n counts without the dropped ones */
-    if (session && session == g_session && g_sent_on && n && n <= g_sent && g_sent - n < CPR_ARRIVALS) {
-        *arrival_us = g_arrival[n % CPR_ARRIVALS];
-        rc = 0;
+    if (n) {
+        uint32_t idx = n + g_drop;       /* n counts without the dropped ones */
+        if (idx >= n && session && session == g_session && g_sent_on && idx <= g_sent &&
+            g_sent - idx < CPR_ARRIVALS) {
+            *arrival_us = g_arrival[idx % CPR_ARRIVALS];
+            rc = 0;
+        }
     }
     pthread_mutex_unlock(&g_lock);
     return rc;
@@ -525,6 +615,25 @@ void cpr_host_disable(void)
     if (g_mb)
         g_mb[CPR_H_ENABLE] = 0;
     pthread_mutex_unlock(&g_lock);
+}
+
+void cpr_clear_dsp_state(void)
+{
+    pthread_mutex_lock(&g_lock);
+    if (g_mb) {
+        g_mb[CPR_D_STATE] = 0;
+        g_mb[CPR_D_LAST_ERR] = 0;
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void cpr_emergency_disable(void)
+{
+    volatile uint32_t *mb = g_mb;
+    if (mb) {
+        mb[CPR_H_ENABLE] = 0;
+        mb[CPC_H_ENABLE] = 0;
+    }
 }
 
 void cpr_bar2(struct cpr_bar *b)

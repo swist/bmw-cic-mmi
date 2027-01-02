@@ -37,12 +37,13 @@
 #include "rgbout.h"
 #include "pcim.h"
 #include "avcd_c64avc.h"
+#include "c64avc.h"
 
 /* ------------------------------------------------------------------------------------------------ */
 /* Sizes                                                                                            */
 
 /* Decoder SDRAM arena (all dynamic allocations, through avc_pool), carved out of vdd's 12,800 KB vdecHeap.
- * A stream that requires more memory than the arena holds fails cleanly with AVC_ERR_MEM_ALLOC rather than
+ * A stream that requires more memory than the arena holds fails cleanly with AVCD_E_MEM rather than
  * overrunning. */
 #define SHIM_ARENA_PEAK_1280x480_REF4 10543488u
 #ifndef SHIM_ARENA_BYTES
@@ -147,10 +148,8 @@ static uint8_t host_c64hot_run[L2_BYTES];
 #define OA_FLAG_PICTURE 0x100u
 #define OA_FLAG_EOS     0x200u
 
-/* Decoder error numbers the shim acts on */
-#define AVC_ERR_RES_CHANGED     0x2au
-#define AVC_ERR_MEM_ALLOC       0x2bu
-#define AVC_ERRBIT_FATAL        (1u << 14)
+/* Decoder errors (avcd.h AVCD_ST_* / AVCD_E_*): the one the shim sets itself */
+#define AVC_ERRBIT_FATAL        AVCD_ST_FATAL
 
 #define SHIM_VERSION_STR "c64avc v0.1.0 High (bmw-cic dsp-h264 shim 2)"
 
@@ -406,8 +405,8 @@ static void slice_head(const uint8_t *nal, uint32_t len, uint32_t *first_mb, uin
 
 static uint32_t xdm_ext_error(uint32_t avc_err)
 {
-    /* Decoder status bits 8 (applied concealment) .. 14 (fatal) -> XDM bits 9 .. 15 (the names vdd prints).
-     * The low byte (Ittiam's error number in vdd's print) stays 0: codec-specific low bytes differ. */
+    /* Decoder status bits 8 (applied concealment) .. 14 (fatal), avcd.h AVCD_ST_* -> XDM bits 9 .. 15 (the names
+     * vdd prints). The low byte (Ittiam's error number in vdd's print) stays 0: c64avc's numbers are not Ittiam's. */
     return ((avc_err >> 8) & 0x7fu) << 9;
 }
 
@@ -430,7 +429,7 @@ static void log_error(shim_inst_t *s, uint32_t err, uint32_t where)
     shim_stats.last_error = err;
     if (s->n_err_logged < 16 || (shim_stats.n_decode_errors & 255u) == 0) {
         s->n_err_logged++;
-        LOG((L, "avc: err libavc=0x%x xdm=0x%x nal %d (errors %d)", err, xdm_ext_error(err), where,
+        LOG((L, "avc: err dec=0x%x xdm=0x%x nal %d (errors %d)", err, xdm_ext_error(err), where,
              shim_stats.n_decode_errors));
     }
 }
@@ -638,14 +637,18 @@ static int l2_ensure(shim_inst_t *s);
 
 #if SHIM_POOL_YIELD
 
-/* ensure L2 code is intact before returning to the decoder */
-static void row_ensure(shim_inst_t *s)
+/* ensure L2 code is intact before returning to the decoder: 0, or -1 when it could not be put back */
+static int row_ensure(shim_inst_t *s)
 {
-    l2_ensure(s);
+    if (l2_ensure(s) == 0)
+        return 0;
+    shim_stats.n_row_l2_fail++;
+    return -1;
 }
 
-/* decoder row hook (called once per MB row) */
-static void row_hook(void)
+/* decoder row hook (called once per MB row): 0, or nonzero when the decoder's L2 code is not usable (the decoder
+ * then leaves the picture without running any more of it: avcd.h ih264d_bmw_row_hook) */
+static int row_hook(void)
 {
     shim_inst_t *s = PY.s;
     uint32_t c0;
@@ -659,12 +662,13 @@ static void row_hook(void)
     PY.n_rows++;
     shim_stats.n_row_hook++;
     if (!s || PY.released || ht_since(PY.t_held) < th) {
-        return;
+        return 0;
     }
     c0 = shim_stats.n_l2_copy;
     shim_pool(0);
     shim_pool(1);
-    row_ensure(s);
+    if (row_ensure(s) != 0)
+        return -1;
     /* Re-initialize QDMA completion markers in L2SCR after audio may have overwritten 0x500 */
     avcd_c64avc_set_scratch(&s->dec, s->mem[MT_L2].base, L2_CODE_SPAN);
 #ifndef _TMS320C6X
@@ -675,6 +679,7 @@ static void row_hook(void)
         shim_stats.n_pool_copy++;
         PY.w_copy++;
     }
+    return 0;
 }
 #endif
 
@@ -783,6 +788,41 @@ static void dk_log(void)
 #endif
 }
 
+#ifdef _TMS320C6X
+/* Only while the host asks for it (RGBOUT_HF_TVOFREE), else nothing here runs or logs.
+ * The gap from a get-picture call with a picture to the next decode call, tvo's ready count at both
+ * ends, and the pictures withheld from vdd (vwait.h, h264_get_picture). The count is one aligned word that tvo's
+ * tasks and interrupt change: a read is never torn, at worst one frame old. */
+#include "vwait.h"
+#define TVO_READY() (*(volatile uint32_t *)IMG_TVO_READY_COUNT)
+#define DSP_MS()    (*(volatile uint32_t *)IMG_DSP_MS_TICK)
+static vwait_t VW;
+static uint32_t vw_t0, vw_ms0;
+/* a decode call starts (before anything of ours): the gap ends. The line has up to 79 characters. */
+static void vw_decode(void)
+{
+    uint32_t us, now;
+    if (!VW.open)
+        return;
+    us = ht_us(ht_since(vw_t0));
+    now = DSP_MS();
+    if (!vw_end(&VW, us, now - vw_ms0, TVO_READY(), now))
+        return;
+    LOG((L, "avc: vw n%d avg%d max%d rdy%d/%d held%d given%d q%d/%d e%d f%d", VW.n, VW.sum / VW.n, VW.max, VW.rmin,
+         VW.rmax, VW.held, VW.given, VW.qn, VW.qn ? VW.qsum / VW.qn : 0u, VW.empty,
+         VW.forced));
+    vw_next(&VW, now);
+}
+/* a get-picture call ends (after everything of ours) */
+static void vw_getpic(void)
+{
+    if (!VW.open)
+        return;
+    vw_t0 = HTIME();
+    vw_ms0 = DSP_MS();
+}
+#endif
+
 #if SHIM_RGBOUT
 /* c64avc's row callback: the macroblock row just deblocked, still in L2, to rgbout (converted there and then;
  * rgbout.h rgbout_rows). The strips use the decoder's own L2 that is dead at this point, nothing of the L2 code. */
@@ -823,6 +863,8 @@ static void src_cpu(void)
 }
 #endif
 
+static uint32_t qdma_seen;      /* c64avc_qdma_timeouts last logged */
+
 /* Every decoder call goes through here (ensuring L2 code is intact first) and notifies rgbout of each decoded
  * picture so backlog tracking stays in sync. */
 static void dec_call(shim_inst_t *s, const uint8_t *buf, uint32_t len, uint32_t ts, avcd_out_t *o)
@@ -850,6 +892,14 @@ static void dec_call(shim_inst_t *s, const uint8_t *buf, uint32_t len, uint32_t 
 #if SHIM_RGBOUT
         PY.yield_ticks += rgbout_row_ticks() - r0;      /* the decode times leave it out (it is in rgbout's conv) */
     }
+#endif
+    if (c64avc_qdma_timeouts != qdma_seen) {
+        /* a QDMA that never completed: given up by the decoder (the picture misses what it should have moved) */
+        qdma_seen = c64avc_qdma_timeouts;
+        if (qdma_seen <= 4u || (qdma_seen & 255u) == 0)
+            LOG((L, "avc: QDMA wait given up (%d so far): the picture is damaged", qdma_seen));
+    }
+#if SHIM_RGBOUT
     rgbout_row_end(o, avcd_c64avc_out_serial(&s->dec), o->frame_decoded && o->output_present && o->error_code == 0);
     /* a picture that waits for the bus: started here too if the transfer before has ended */
     rgbout_pump((uint8_t *)s->mem[MT_L2].base + L2_CODE_SPAN, RGBOUT_IO_BYTES);
@@ -902,14 +952,8 @@ static void decode_raw(shim_inst_t *s, const uint8_t *buf, uint32_t len, int is_
         tk += t1;
         shim_stats.n_decode_calls++;
         if (is_pic) { s->diag_len = len - done; s->diag_used = o.bytes_consumed; s->diag_err = o.error_code; }
-        if ((o.error_code & 0xffu) == AVC_ERR_RES_CHANGED && depth == 0) {
-            /* new SPS with another size / VUI: reset the decoder and replay the same data */
-            if (restart(s, s->dec.display_order, "stream changed") == 0) {
-                decode_raw(s, buf + done, len - done, is_pic, depth + 1);
-                return;
-            }
-        }
-        if ((o.error_code & 0xffu) == AVC_ERR_MEM_ALLOC && depth == 0 && s->dec.display_order) {
+        /* (an SPS with another picture size: c64avc drops its reference pictures itself, c64avc_parse_sps) */
+        if (o.error_code && AVCD_ERR_CODE(o.error_code) == AVCD_E_MEM && depth == 0 && s->dec.display_order) {
             /* display-order delay does not fit in the arena: fall back to decode order */
             s->no_display_mem = 1;
             if (restart(s, 0, "no memory for display order") == 0) {
@@ -1040,6 +1084,22 @@ static void shim_feed(shim_inst_t *s, const uint8_t *nal, uint32_t len)
             s->warned_b = 1;
             LOG((L, "avc: B slices but no reorder in the SPS: decode-order output"));
         }
+        if (first_mb == 0xffffffffu) {
+            /* first_mb_in_slice does not parse (a truncated slice): no sign of a picture in several slices. Given
+             * to the decoder as it comes (it reports the error), never a reason to start collecting. */
+            shim_stats.n_slice_bad++;
+            if (shim_stats.n_slice_bad <= 4u || (shim_stats.n_slice_bad & 255u) == 0)
+                LOG((L, "avc: slice NAL type %d len %d without a first_mb_in_slice (bad %d)", type, len,
+                     shim_stats.n_slice_bad));
+            if (!s->accumulate) {
+                s->in_len = 0;
+                buf_append(s->in_buf, &s->in_len, nal, len);
+                s->in_vcl = 1;
+                s->in_first_type = type;
+                decode_raw(s, s->in_buf, s->in_len, 1, 0);
+                return;
+            }
+        }
         if (!s->accumulate) {
             if (first_mb == 0) {
                 s->in_len = 0;
@@ -1057,10 +1117,18 @@ static void shim_feed(shim_inst_t *s, const uint8_t *nal, uint32_t len)
             shim_stats.accumulate = 1;
             LOG((L, "avc: slice at MB %d (type %d): several slices per picture, collecting pictures from now",
                  first_mb, type));
-            if (s->in_vcl && (s->in_first_type == 5 || SHIM_SWITCH_REDECODE_P)) {
+            if (s->in_vcl && (s->in_first_type == 5 || SHIM_SWITCH_REDECODE_P) &&
+                s->in_len + len + 4u <= SHIM_IN_BYTES) {
                 buf_append(s->in_buf, &s->in_len, nal, len);
                 s->in_vcl++;
             } else {
+                if (s->in_vcl && s->in_len + len + 4u > SHIM_IN_BYTES) {
+                    /* the first slice and this one do not fit in memTab 2: the picture is dropped like a P picture
+                     * without SHIM_SWITCH_REDECODE_P (from the next picture on, as below) */
+                    shim_stats.n_in_overflow++;
+                    LOG((L, "avc: slices of %d + %d B do not fit (%d B): picture dropped", s->in_len, len + 4u,
+                         SHIM_IN_BYTES));
+                }
                 /* Without SHIM_SWITCH_REDECODE_P: drop the remaining slices of a non-IDR picture and
                  * begin collecting with the next picture. */
                 s->drop_rest = 1;
@@ -1180,6 +1248,9 @@ static int32_t h264_get_picture(shim_inst_t *s, XDM_BufDesc *out, uint32_t *oa)
     int scale;
     uint8_t *y, *cb, *cr;
     avcd_out_t o;
+#ifdef _TMS320C6X
+    int l1 = 0;                     /* rgbout took the picture, vdd's frame was not written */
+#endif
 
     shim_stats.n_getpic++;
     apply_flush(s);
@@ -1196,6 +1267,9 @@ static int32_t h264_get_picture(shim_inst_t *s, XDM_BufDesc *out, uint32_t *oa)
     }
     if (!s->pend.valid) {
         shim_stats.n_getpic_empty++;
+#ifdef _TMS320C6X
+        VW.empty++;
+#endif
         return IALG_EOK;
     }
     t0 = HTIME();
@@ -1247,6 +1321,9 @@ static int32_t h264_get_picture(shim_inst_t *s, XDM_BufDesc *out, uint32_t *oa)
                        (uint8_t *)s->mem[MT_L2].base, L2_CODE_SPAN, s->rgb_m)) {
         /* written into the displayable (or dropped there): vdd's frame keeps its old content */
         rows = 0;
+#ifdef _TMS320C6X
+        l1 = 1;
+#endif
     } else
 #endif
     {
@@ -1287,6 +1364,34 @@ static int32_t h264_get_picture(shim_inst_t *s, XDM_BufDesc *out, uint32_t *oa)
         s->t_sum = s->t_n = s->t_max = s->c_sum = 0;
         s->t_idr_sum = s->t_idr_n = 0;
     }
+#ifdef _TMS320C6X
+    /* The host's flag RGBOUT_HF_TVOFREE (CarPlay above 25 pictures a second). On the L1 route vdd's frame holds nothing
+     * new, but with OA_FLAG_PICTURE vdd queues it to tvo all the same; tvo takes 25 a second, and with its queue full
+     * vdd waits ~30 ms for a free frame before every decode call. So while tvo has VW_READY_HOLD frames ready, the
+     * picture is not reported (but one after VW_HOLD_RUN withheld in a row is: vw_withhold).
+     * The outArgs are then, word for word, those of a get-picture call without a picture (the !pend.valid return
+     * above: what shim_process set at the start of the call, and IALG_EOK): error 0, consumed 0, frame type -1,
+     * outputID 0, flags 0. vdd must then keep the frame it offered, for the next picture. What differs from the calls
+     * that end so today (after an SPS, PPS, SEI): the decode call before has reported a frame type >= 0, and its
+     * inputID is never returned as an outputID. That is also what a decoder that reorders looks like, except that
+     * there the ID comes back later; what vdd does with the records of IDs that never do is not known; no harm was
+     * seen in the drives with it (DSP image 2363004).
+     * Never without rgbout (the picture is in vdd's frame then), and not while vdd drains the decoder: a call without
+     * a picture ends the drain. Nothing is kept from a withheld picture, so there is no state to undo at a stop,
+     * a new session or a fallback to vdd's frames. */
+    if (l1 && (rgbout_host_flags() & RGBOUT_HF_TVOFREE)) {
+        uint32_t ready = TVO_READY();
+        int held = vw_withhold(&VW, !s->flushing, ready);
+        if (held) {
+            if (vw_milestone(VW.total))
+                LOG((L, "avc: vh %d rdy%d id%x", VW.total, ready, oa[OA_OUTID]));
+            oa[OA_FTYPE] = (uint32_t)-1;
+            oa[OA_OUTID] = 0;
+            oa[OA_FLAGS] = 0;
+        }
+        vw_begin(&VW, ready, held, rgbout_behind());
+    }
+#endif
     return IALG_EOK;
 }
 
@@ -1477,6 +1582,9 @@ static int32_t shim_algInit(IALG_Handle h, const IALG_MemRec *memTab, IALG_Handl
         return IALG_EFAIL;
     }
     shim_stats.n_init_h264++;
+#ifdef _TMS320C6X
+    vw_reset(&VW);              /* no gap across two streams */
+#endif
 #if SHIM_RGBOUT
     rgbout_set_pool_fn(shim_pool);
 #endif
@@ -1503,6 +1611,8 @@ static int32_t shim_algFree(IALG_Handle h, IALG_MemRec *memTab)
          s->pool.peak));
 #if SHIM_RGBOUT
     rgbout_stop();              /* a transfer from the staging frame still running: stopped, state 0 */
+    if (src_s == s)
+        src_s = 0;              /* (its decoder is deleted below: rgbout's src_fn must not reach it) */
 #endif
     if (s->dec_created)
         avcd_delete(&s->dec);
@@ -1554,9 +1664,17 @@ static int32_t shim_process(IALG_Handle h, XDM_BufDesc *inBufs, XDM_BufDesc *out
     oa[OA_FLAGS] = 0;
     if (inBufs || outBufs) {
         int32_t r;
+#ifdef _TMS320C6X
+        if (inBufs)
+            vw_decode();
+#endif
         pool_enter(s);
         r = inBufs ? h264_decode_call(s, inBufs, (uint32_t *)inArgs, oa) : h264_get_picture(s, outBufs, oa);
         pool_leave();
+#ifdef _TMS320C6X
+        if (!inBufs)
+            vw_getpic();
+#endif
         return r;
     }
     shim_stats.n_bad_input++;

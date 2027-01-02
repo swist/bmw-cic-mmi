@@ -413,6 +413,28 @@ static void conn_close(struct cp_stream *s)
     pthread_mutex_unlock(&m->lock);
 }
 
+/* Takes c off the mux's list, after which the reader thread cannot reach it, and frees it. */
+static void conn_free(struct conn *c)
+{
+    struct usbmux *m = c->m;
+    pthread_mutex_lock(&m->lock);
+    for (struct conn **at = &m->conns; *at; at = &(*at)->next)
+        if (*at == c) {
+            *at = c->next;
+            break;
+        }
+    pthread_mutex_unlock(&m->lock);
+    pthread_mutex_destroy(&c->write_lock);
+    free(c->ib);
+    free(c);
+}
+
+void usbmux_free(struct cp_stream *s)
+{
+    if (s)
+        conn_free((struct conn *)s);
+}
+
 int usbmux_wait_readable(struct cp_stream *s, int timeout_ms)
 {
     struct conn *c = (struct conn *)s;
@@ -467,12 +489,17 @@ struct cp_stream *usbmux_connect(struct usbmux *m, uint16_t port, int timeout_ms
         if (!wait_changed(m, &until))
             break;
     enum conn_state st = c->state;
-    if (st == C_CONNECTING)
-        c->state = C_CLOSED;
+    if (st != C_CONNECTED) {   /* nobody has it yet, and the reader looks connections up under m->lock */
+        struct conn **pp = &m->conns;
+        while (*pp != c)
+            pp = &(*pp)->next;
+        *pp = c->next;
+    }
     pthread_mutex_unlock(&m->lock);
     if (st != C_CONNECTED) {
         LOGW(TAG, "port %u: %s", port, st == C_CONNECTING ? "no answer" : "refused");
-        return NULL;   /* stays on the list; freed by usbmux_stop */
+        conn_free(c);
+        return NULL;
     }
     LOGD(TAG, "connected to port %u (local %u)", port, c->sport);
     return &c->base;

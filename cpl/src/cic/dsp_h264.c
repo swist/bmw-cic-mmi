@@ -304,7 +304,7 @@ static void scaling_list(struct bits *r, int size)
     int last = 8, next = 8, j;
     for (j = 0; j < size && !r->err; j++) {
         if (next)
-            next = (last + se(r) + 256) % 256;
+            next = (int)(((unsigned)last + (unsigned)se(r) + 256u) & 255u);
         last = next ? next : last;
     }
 }

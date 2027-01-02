@@ -909,6 +909,24 @@ static void dec_bs_refill(dec_bs_stream_t *bs, c64avc_cabac_t *c, int track_base
     c->end = bs->buf + bs->len;
 }
 
+/* The way out of c64avc_dec_finish_mb_row when the yield hook reports the decoder's L2 code unusable: back into
+ * dec_slice_guarded's frame (SDRAM) without returning through the slice loop. No RTS in the DSP blob: a setjmp /
+ * longjmp of our own (c64x/c64avc_jmp_c64x.asm). One decoder call at a time (the decode task). */
+#ifdef _TMS320C6X
+typedef uint32_t dec_jmp_t[13];
+extern int c64avc_setjmp(uint32_t *env);
+extern void c64avc_longjmp(uint32_t *env, int val);
+#define DEC_SETJMP(e)  c64avc_setjmp(e)
+#define DEC_LONGJMP(e) c64avc_longjmp((e), 1)
+#else
+#include <setjmp.h>
+typedef jmp_buf dec_jmp_t;
+#define DEC_SETJMP(e)  setjmp(e)
+#define DEC_LONGJMP(e) longjmp((e), 1)
+#endif
+static dec_jmp_t dec_abort_jb;
+static volatile int dec_abort_armed;
+
 /* End-of-MB-row pipeline (30 calls/frame, cold in SDRAM): save intra_top, deblock, row_cb, QDMA flush + L2 pad, yield.
  * Returns 1 if yield_cb may have clobbered L2SCR (caller must reload bs_buf). */
 #ifdef _TMS320C6X
@@ -1065,7 +1083,11 @@ static int dec_finish_mb_row(c64avc_dec_t *dec, const c64avc_sps_t *sps, uint32_
             scr->qdma_marker_src[0] = 1u;
         }
         memcpy(scr->bs_buf[1] + DEC_BS_SENTINEL_OFF, &sent, 4u);
-        dec->yield_cb(dec->yield_cb_user, mb_y);
+        if (dec->yield_cb(dec->yield_cb_user, mb_y) != 0 && dec_abort_armed) {
+            /* the L2 code is gone (the caller could not put it back): never return into the slice loop, which runs
+             * in it (DSP), but back to dec_slice_guarded. Nothing is in flight: the QDMAs were waited for above. */
+            DEC_LONGJMP(dec_abort_jb);
+        }
         if (dec->scr != scr || dec->scr->qdma_marker_src[0] != marker) {
             return 1;
         }
@@ -1218,6 +1240,25 @@ static C64_HOT int dec_decode_slice_data(c64avc_dec_t *dec,
     return C64AVC_OK;
 }
 #endif /* !_TMS320C6X */
+
+/* The slice's MBs, with the way out armed: C64AVC_ERR_MEM when the yield hook reported the L2 code unusable
+ * (dec_finish_mb_row). Its own frame (never inlined), so that nothing of c64avc_decode_nal lives across the jump. */
+#ifdef _TMS320C6X
+#pragma FUNC_CANNOT_INLINE(dec_slice_guarded)
+#endif
+static int dec_slice_guarded(c64avc_dec_t *dec, const c64avc_sps_t *sps, const c64avc_pps_t *pps,
+                             dec_bs_stream_t *bs)
+{
+    int rc;
+    dec_abort_armed = 1;
+    if (DEC_SETJMP(dec_abort_jb) != 0) {
+        dec_abort_armed = 0;
+        return C64AVC_ERR_MEM;
+    }
+    rc = dec_decode_slice_data(dec, sps, pps, bs);
+    dec_abort_armed = 0;
+    return rc;
+}
 
 int c64avc_decode_nal(c64avc_dec_t *dec, const uint8_t *nal, uint32_t nal_len,
                       uint32_t ts, c64avc_frame_t *out)
@@ -1408,7 +1449,7 @@ int c64avc_decode_nal(c64avc_dec_t *dec, const uint8_t *nal, uint32_t nal_len,
                           (int)dec->sh.cabac_init_idc);
         c64avc_cabac_slice_start(dec, pps);
 
-        rc = dec_decode_slice_data(dec, sps, pps, &bs);
+        rc = dec_slice_guarded(dec, sps, pps, &bs);
         if (rc < 0) {
             dec->pic_active = 0u;
             dec->mbs_decoded = 0u;

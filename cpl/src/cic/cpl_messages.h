@@ -17,6 +17,7 @@
 #define CPL_MSG_BTN_CONNECT "Connect"
 #define CPL_MSG_BTN_DISCONNECT "Disconnect"
 #define CPL_MSG_BTN_SETTINGS "Settings"
+#define CPL_MSG_BTN_PHONES "Phones" /* also its page's title */
 
 /* ---- Connect ---- */
 #define CPL_MSG_UNSUPPORTED_VERSION "Unsupported Version" /* no profile */
@@ -40,6 +41,10 @@
 /* ---- Settings page (the Settings button): its rows and the note under them ---- */
 #define CPL_MSG_S_LOGS "Logging"
 #define CPL_MSG_S_AUTO "Auto-open"
+#define CPL_MSG_S_RADIO "Radio with CarPlay" /* keeppic.on */
+#define CPL_MSG_S_POPUPS "CIC messages" /* the CIC's popups over CarPlay (popups.on) */
+#define CPL_MSG_S_SPEECH "Speech volume" /* + ": +6 dB" (voicegain.txt) */
+#define CPL_MSG_S_VOLBAR "Volume bar" /* volbar.off */
 #define CPL_MSG_S_NOT_SAVED "Not saved"
 /* Why auto-open does not run, after its name: "Auto-open (crash)" */
 #define CPL_MSG_AUTO_CRASH "crash" /* crashed during an auto start */
@@ -47,7 +52,8 @@
 #define CPL_MSG_AUTO_NO_USB "noUSB" /* no USB watch */
 #define CPL_MSG_AUTO_PAUSE "pause" /* paused: starts failed */
 
-/* ---- "Phones" pages ---- */
+/* ---- "Phones" pages (the titles: the same English as text= in CPPlugin.xml) ---- */
+#define CPL_MSG_PHONES_ADD "Add a phone" /* the button and its page's title */
 #define CPL_MSG_PHONE_NONAME "iPhone " /* + the last four digits of its Bluetooth address */
 #define CPL_MSG_PHONE_HERE " (connected)"
 #define CPL_MSG_PHONE_IS_MAIN " (main)"
@@ -60,6 +66,7 @@
 #define CPL_MSG_PHONE_MAIN_NOT_SAVED "Main phone: could not be saved"
 #define CPL_MSG_PHONE_REMOVE "Remove"
 #define CPL_MSG_PHONE_REMOVE_BUSY "Remove: press Disconnect first"
+#define CPL_MSG_PHONE_REMOVE_TITLE "Remove phone"
 #define CPL_MSG_PHONE_REMOVE_ASK "Remove " /* + the phone's name + CPL_MSG_PHONE_REMOVE_END */
 #define CPL_MSG_PHONE_REMOVE_END "?"
 #define CPL_MSG_PHONE_KEEP "Cancel"
@@ -72,6 +79,7 @@
 #define CPL_MSG_ADD_WAITING "Waiting for the iPhone..."
 /* ---- Bluetooth pairing page: the code to compare with the one the iPhone shows. The text (an Info label) is
  * CPL_MSG_PAIR_WITH + name + ". " + CPL_MSG_PAIR_ASK; the code is a line of its own under it ---- */
+#define CPL_MSG_PAIR_TITLE "Bluetooth pairing"
 #define CPL_MSG_PAIR_WITH "Pairing with " /* + the phone's name, or CPL_MSG_PAIR_NONAME */
 #define CPL_MSG_PAIR_NONAME "an iPhone"
 #define CPL_MSG_PAIR_CODE "Code: " /* + the 6 digits, "123 456" */
@@ -80,6 +88,7 @@
 #define CPL_MSG_PAIR_NO "No"
 #define CPL_MSG_PAIR_ENDED "Not paired: try again from the iPhone" /* no answer in time, or the iPhone ended it */
 /* ---- "Dark mode": its row in Settings ("Dark mode: " and the choice), its page's radio buttons and the line under them ---- */
+#define CPL_MSG_DARK_TITLE "Dark mode"
 #define CPL_MSG_DARK_ROW "Dark mode: "
 #define CPL_MSG_DARK_NEVER "Never"
 #define CPL_MSG_DARK_LIGHTS "With lights on"
@@ -93,7 +102,6 @@
 #define CPL_MSG_DARK_IS_NIGHT "night"
 #define CPL_MSG_DARK_UNKNOWN "not known"
 #define CPL_MSG_DARK_NEXT "From the next Connect"
-
 /* ---- Talking to the CIC ---- */
 #define CPL_MSG_CIC_NOT_RESPONDING_RETRY "Not responding, try again"
 #define CPL_MSG_CIC_NOT_RESPONDING "Not responding"
