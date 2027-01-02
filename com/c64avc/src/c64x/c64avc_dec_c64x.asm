@@ -15,7 +15,7 @@
         .global _c64avc_chroma_qp
         .global _c64avc_parse_mb_cabac
         .global _c64avc_cabac_decode_terminate
-        .global _c64avc_mc_prefetch_mb
+        .global _c64avc_mc_prefetch
         .global _c64avc_reconstruct_mb_batch
         .global _c64avc_qdma_wait
         .global _c64avc_dec_bs_refill
@@ -1075,7 +1075,7 @@ _sl_batch_loop:
 ||        MV      .L1    A11, A0               ; t0: mb_x != 0?
           LDW     .D2T2  *+B15[23], B10        ; t1: B10 = &scr->mb[0] (lands t6)
 ||        ZERO    .L2    B12                   ; t1: n = 0
-||        CLR     .S1    A15, 0, 0, A15        ; t1: has_pref0 = 0
+||        CLR     .S1    A15, 0, 0, A15        ; t1: has_pref = 0
    [!A0]  LDW     .D2T1  *+B15[26], A5         ; t2: if mb_x==0: load chg_rows (lands t7)
 ||        MVK     .S1    14084, A3             ; t2: offsetof(dec, left_mb)
           CLR     .S1    A15, 2, 2, A15        ; t3: eos = 0
@@ -1090,7 +1090,7 @@ _sl_batch_loop:
 _sl_batch_mid:
           LDW     .D2T2  *+B15[23], B10        ; t0: B10 = &scr->mb[0] (lands t5)
 ||        ZERO    .L2    B12                   ; t0: n = 0
-||        CLR     .S1    A15, 0, 0, A15        ; t0: has_pref0 = 0
+||        CLR     .S1    A15, 0, 0, A15        ; t0: has_pref = 0
           CLR     .S1    A15, 2, 2, A15        ; t1: eos = 0
           NOP     3                            ; t2..t4 -> t5: B10 landed! (falls straight into _sl_mb_loop!)
 
@@ -1143,11 +1143,11 @@ _sl_term_ret:
 ||        ADD     .S1    A11, 1, A5            ; t0: cx + 1
 ||        LDBU    .D2T2  *+B10(6), B5          ; t0: mb->mb_type (lands t5)
    [ A0]  SET     .S1    A15, 2, 2, A15        ; t1: record eos in bit 2 of A15
-||        CMPEQ   .L2    B12, 1, B0            ; t1: n == 1?
+||        CMPLTU  .L2    B12, 4, B0            ; t1: n < 4?
 ||        CMPLTU  .L1    A5, A12, A1           ; t1: cx + 1 < mb_w?
    [ A0]  ZERO    .L1    A1                    ; t2: A1 = (!eos) && (cx+1 < mb_w)
 ||        CMPLTU  .L2    B12, 4, B1            ; t2: n < 4?
-          AND     .L2X   B0, A1, B0            ; t3: B0 = (n==1) && !eos && (cx+1 < mb_w)
+          AND     .L2X   B0, A1, B0            ; t3: B0 = (n<4) && !eos && (cx+1 < mb_w)
 ||        AND     .S2X   B1, A1, B1            ; t3: B1 = (n<4)  && !eos && (cx+1 < mb_w)
    [ B0]  B       .S2    _sl_maybe_pref        ; t4: 25% -> jumps at t10! (B5 landed t5!)
 || [!B0]  ADD     .L1    A11, 1, A11           ; t4: cx++ (when !B0)
@@ -1157,8 +1157,7 @@ _sl_term_ret:
 || [!B0]  ADDK    .S2    988, B10              ; t5: mb++ (when !B0)
    [!B2]  CALL    .S1    _c64avc_reconstruct_mb_batch ; t6: 25% (batch end) -> enters at t12!
 || [!B2]  SUB     .L2X   A11, B12, B4          ; t6: batch_x0 = cx - n
-|| [!B2]  AND     .L1    A15, 1, A8            ; t6: has_pref0
-|| [!B2]  ADD     .D2    B15, 8, B8            ; t6: &pref0_job
+|| [!B2]  AND     .L1    A15, 1, A8            ; t6: has_pref
           ADDKPC  .S2    _sl_recon_ret, B3, 2  ; t7..t9 (3 cyc -> t5..t9 = 5 slots for B at t4!)
 || [!B2]  MV      .L1    A10, A4               ; t7: dec
 || [!B2]  MV      .S1X   B11, A6               ; t7: mb_y
@@ -1218,25 +1217,18 @@ _sl_zero_left:
 || [ A0]  AND     .L1    A15, -3, A15          ; else: row_dirty = 0
           NOP     2                            ; slots 4..5 -> _sl_mb_loop!
 
-; ---- Cold helper: maybe prefetch n==1 MB (if inter) ----
+; ---- Another MB follows: start the reference fetches, then parse on ----
 _sl_maybe_pref:
-          SUB     .L2    B5, 4, B5
-          CMPLTU  .L2    B5, 6, B0
-   [!B0]  B       .S1    _sl_mb_loop           ; intra (0..3): advance & loop!
-   [!B0]  ADD     .L1    A11, 1, A11           ; slot 1
-|| [!B0]  ADDK    .S2    988, B10              ; slot 1
-   [ B0]  CALL    .S1    _c64avc_mc_prefetch_mb ; slot 2 (if B0: enters at slot 8!)
-|| [ B0]  ADD     .D2    B15, 8, B5            ; &pref0_job
-   [ B0]  ADDKPC  .S2    _sl_pref_ret, B3, 2   ; slots 3..5 (3 cyc -> total 5 slots for B!)
-|| [ B0]  MV      .L1    A10, A4               ; dec
-|| [ B0]  MV      .L2    B10, B4               ; mb
-|| [ B0]  MV      .S1    A11, A6               ; cx
-|| [ B0]  MV      .D1X   B5,  A8               ; &pref0_job
-          MV      .L2    B11, B6               ; slot 6 (only if B0! 4th slot of CALL)
-          NOP                                  ; slot 7 (only if B0! 5th slot of CALL)
+          CALL    .S1    _c64avc_mc_prefetch   ; (dec, cx, mb_y, n)
+||        MV      .L1    A10, A4               ; dec
+||        MV      .L2X   A11, B4               ; cx
+||        MV      .S2    B12, B6               ; n
+          MV      .L1X   B11, A6               ; mb_y
+||        ADDKPC  .S2    _sl_pref_ret, B3, 3
+          NOP
 _sl_pref_ret:
           B       .S1    _sl_mb_loop
-          SET     .S1    A15, 0, 0, A15        ; has_pref0 = 1
+          SET     .S1    A15, 0, 0, A15        ; has_pref = 1
 ||        ADD     .L1    A11, 1, A11           ; cx++
 ||        ADDK    .S2    988, B10              ; mb++
           NOP     4
@@ -1297,7 +1289,7 @@ _sl_end_row:
           ADD     .L1    A10, A6, A6
           LDW     .D1T1  *A6, A6               ; dec->chg_rows_cap
           SUB     .L1    A3, A5, A3            ; pre_off = cabac.ptr - bs->buf (A3, A5 landed!)
-          STW     .D2T1  A3, *+B15[19]         ; SP+76? Wait SP+8..79 is pref0_job (72B), dead now! Safe!
+          STW     .D2T1  A3, *+B15[19]         ; SP+76
           MV      .L2    B4, B0                ; chg_rows != NULL?
    [!A0]  ZERO    .L2    B0
    [!B0]  BNOP    .S1    _sl_call_finish, 5
@@ -1396,7 +1388,7 @@ _sl_err_bs:
           MVK     .S1    -3, A4                ; C64AVC_ERR_BITSTREAM
 _sl_err_rc:
           STW     .D2T1  A4, *+B15[19]         ; save rc
-||        AND     .L1    A15, 1, A0            ; has_pref0?
+||        AND     .L1    A15, 1, A0            ; has_pref?
    [!A0]  BNOP    .S1    _sl_ret, 5
           LDW     .D2T1  *+B15[24], A4         ; scr
           NOP     4

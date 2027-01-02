@@ -74,7 +74,7 @@ void c64avc_qdma_init(c64avc_l2scr_t *scr)
     *(volatile uint32_t *)&scr->qdma_marker_dst[0] = 0u;
 }
 
-C64_HOT void c64avc_qdma_copy_1d(void *dst, const void *src, uint32_t bytes)
+void c64avc_qdma_copy_1d(void *dst, const void *src, uint32_t bytes)
 {
     uint32_t s = (uint32_t)(uintptr_t)src;
     uint32_t d = (uint32_t)(uintptr_t)dst;
@@ -258,7 +258,7 @@ void c64avc_qdma_init(c64avc_l2scr_t *scr)
     scr->qdma_marker_dst[0] = 0u;
 }
 
-C64_HOT void c64avc_qdma_copy_1d(void *dst, const void *src, uint32_t bytes)
+void c64avc_qdma_copy_1d(void *dst, const void *src, uint32_t bytes)
 {
     if (bytes > 0u)
         memcpy(dst, src, bytes);

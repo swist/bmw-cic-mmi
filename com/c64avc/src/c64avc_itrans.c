@@ -53,7 +53,7 @@ C64_INLINE int clamp_qp(int qp)
 #ifdef _TMS320C6X
 #pragma FUNCTION_OPTIONS(c64avc_idct_dc_4x4, "-ms2")
 #endif
-C64_HOT void c64avc_idct_dc_4x4(int16_t dc[16], int qp, const uint8_t *scale_list)
+void c64avc_idct_dc_4x4(int16_t dc[16], int qp, const uint8_t *scale_list)
 {
     uint8_t qpr;
     int qp_c, qp_per, qp_rem;

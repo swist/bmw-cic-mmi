@@ -296,10 +296,30 @@ typedef struct c64avc_row_dbk_mb {
 
 /* ---------------- L2 Scratch Layout (0x00500..0x0fd00, <= 62,464 B) ---------------- */
 
-#define C64AVC_REF_SLOT_BYTES   2816u   /* max used: MC 1,536 B luma + 704 B chroma (at +1536) per slot;
+#define C64AVC_REF_SLOT_BYTES   2816u   /* max used: MC (64 + 8) * 33 + 63 B per slot;
                                            row padding 1,920 B (ref_buf[0]) / 2,752 B (ref_buf[1]) */
 #define C64AVC_BS_SLOT_BYTES    4096u
 #define C64AVC_MB_BATCH         4u
+
+typedef struct c64avc_mc_job {
+    uint8_t *dst_y;
+    uint8_t *dst_uv;
+    uint8_t *ref_y_buf;
+    uint8_t *ref_uv_buf;
+    uint32_t buf_stride;
+    uint32_t cbuf_stride;
+    int pw, ph, cpw, cph;
+    int dx, dy, cdx, cdy;
+    /* In-place realign for mc_job_run (0: rows aligned; 0x10: invalid): a_y [1:0] | a_uv [3:2] |
+     * (fetch_h - 1) [15:8] | (cfetch_h - 1) [23:16], set by every mc_job_submit */
+    uint32_t ra;
+    volatile uint32_t *end;     /* just behind the fetch's last word, which holds C64AVC_MC_NOT_LANDED until then */
+    int ref_idx;
+    int valid;
+} c64avc_mc_job_t;
+/* Written by the CPU over the last word of a fetch before it starts (the QDMA options word, at hand there). If the
+ * pixels happen to be just that, the wait falls back to a marker transfer. */
+#define C64AVC_MC_NOT_LANDED    0x65200001u
 
 typedef struct c64avc_l2scr {
     /* Entire reconstructed 1280x16 MB row in L2 SRAM (30,720 B, 128-byte aligned) */
@@ -319,7 +339,15 @@ typedef struct c64avc_l2scr {
     uint32_t qdma_marker_dst[8];                     /*     32 B */
     /* Staging buffer for current MB row's bottom-edge neighbor metadata (3,840 B in L2SCR) */
     c64avc_mb_nb_t next_top[C64AVC_MAX_MB_W];        /*  3,840 B */
-} c64avc_l2scr_t;                                    /* Total 60,208 B <= 62,464 B */
+    /* The reference fetches of the MB batch: each goes into ref_buf where the one before ended (c64avc_mc.c) */
+    c64avc_mc_job_t fq_job[C64AVC_MB_BATCH];         /*    288 B: by the first MB it is for */
+    uint32_t fq_at[C64AVC_MB_BATCH];                 /*     16 B: its place in ref_buf */
+    uint32_t fq_next;                                /* first MB of the batch without a fetch */
+    uint32_t fq_off;                                 /* free from here on */
+    uint32_t fq_stop;                                /* an MB that needs all of ref_buf comes first */
+    uint32_t fq_rsvd;
+    uint8_t  box_tmp[576];                           /*    576 B: aligned rows of one full-pel partition */
+} c64avc_l2scr_t;                                    /* Total 61,104 B <= 62,464 B */
 
 /* ---------------- L2 State Layout (0x0fe00..0x13bff, <= 15,872 B) ---------------- */
 
@@ -470,35 +498,18 @@ C64_HOT void c64avc_mc_luma(const uint8_t *src, uint32_t src_stride,
 C64_HOT void c64avc_mc_chroma_nv12(const uint8_t *src, uint32_t src_stride,
                                    uint8_t *dst, uint32_t dst_stride,
                                    int w, int h, int dx, int dy);
-typedef struct c64avc_mc_job {
-    uint8_t *dst_y;
-    uint8_t *dst_uv;
-    uint8_t *ref_y_buf;
-    uint8_t *ref_uv_buf;
-    uint32_t buf_stride;
-    uint32_t cbuf_stride;
-    int pw, ph, cpw, cph;
-    int dx, dy, cdx, cdy;
-    /* In-place realign for mc_job_run (0: rows aligned; 0x10: invalid): a_y [1:0] | a_uv [3:2] |
-     * (fetch_h - 1) [15:8] | (cfetch_h - 1) [23:16], set by every mc_job_submit */
-    uint32_t ra;
-    uint32_t ra_rsvd;
-    int ref_idx;
-    int valid;
-} c64avc_mc_job_t;
 
 void c64avc_reconstruct_inter_mb(c64avc_dec_t *dec, c64avc_mb_t *mb, uint32_t mb_x, uint32_t mb_y);
-C64_HOT void c64avc_mc_prefetch_mb(c64avc_dec_t *dec, const c64avc_mb_t *mb, uint32_t mb_x, uint32_t mb_y,
-                                   c64avc_mc_job_t *job_out);
+C64_HOT void c64avc_mc_prefetch(c64avc_dec_t *dec, uint32_t mb_x, uint32_t mb_y, uint32_t n);
 #ifndef C64AVC_PROF       /* timed: a wrapper in .text (c64avc_mc.c) */
 C64_HOT
 #endif
 void c64avc_reconstruct_mb_batch(c64avc_dec_t *dec, uint32_t mb_x0, uint32_t mb_y, uint32_t n,
-                                         int has_pref0, const c64avc_mc_job_t *job0);
+                                         int has_pref);
 
 /* ---------------- Inverse Quant & Transforms (c64avc_itrans.c / .sa) ---------------- */
 
-C64_HOT void c64avc_idct_dc_4x4(int16_t dc[16], int qp, const uint8_t *scale_list);
+void c64avc_idct_dc_4x4(int16_t dc[16], int qp, const uint8_t *scale_list);
 C64_HOT void c64avc_idct_dc_2x2(int16_t dc[4], int qp, const uint8_t *scale_list);
 C64_HOT void c64avc_iq_idct_4x4_add(uint8_t *dst, uint32_t stride,
                                     const int16_t coeff[16], int qp,
@@ -521,7 +532,7 @@ void c64avc_qdma_init(c64avc_l2scr_t *scr);
 C64_HOT void c64avc_qdma_copy_2d(void *dst, uint32_t dst_stride,
                                  const void *src, uint32_t src_stride,
                                  uint32_t row_bytes, uint32_t n_rows);
-C64_HOT void c64avc_qdma_copy_1d(void *dst, const void *src, uint32_t bytes);
+void c64avc_qdma_copy_1d(void *dst, const void *src, uint32_t bytes);
 /* Replicate one contiguous L2 row (row_bytes == dst_stride, 4-byte aligned) n_rows times into SDRAM. */
 void         c64avc_qdma_rep_row(void *dst, uint32_t dst_stride,
                                  const void *src_row, uint32_t row_bytes, uint32_t n_rows);

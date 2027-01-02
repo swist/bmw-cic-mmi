@@ -690,34 +690,36 @@ _jr_wide_next:
 ; ---- job->ra != 0: invalid job (bit 4), or the QDMA fetched the luma and/or chroma rows from src & ~3 ----
 ; ra = a_y [1:0] | a_uv [3:2] | (fetch_h - 1) [15:8] | (cfetch_h - 1) [23:16] (_c64avc_mc_job_submit_c64x).
 ; The rows were fetched (ES32) starting a bytes early, buf_stride / cbuf_stride wide: shift the whole block
-; down by a bytes in place (rows * stride bytes, rounded up to 64: luma <= 1536 B at slot + 0, chroma <= 704 B
-; at slot + 1536, both inside the 2816 B slot), so the kernels see the same aligned rows as an aligned fetch.
+; down by a bytes in place (rows * stride bytes, rounded up to 64: luma at slot + 0, chroma at
+; slot + (pw + 8) * 24, (pw + 8) * 33 + 63 bytes in all), so the kernels see the same aligned rows as an aligned fetch.
 ; Entered at cyc 11 with the frame pushed; keeps A4 A6 A8 A10-A13 B4 B6-B8 B10 B11 B13; back at _jr_c8.
 _jr_slow:
         ; s0: invalid flag, ref_uv_buf, cbuf_stride, a_y
         EXTU    .S2     B0, 27, 31, B2          ; B2 = ra bit 4 (job invalid)
-||      LDW     .D1T1   *+A11(12), A26          ; A26 = ref_uv_buf = slot + 1536 (-> s5)
+||      LDW     .D1T1   *+A11(12), A26          ; A26 = ref_uv_buf = slot + (pw + 8) * 24 (-> s5)
 ||      LDW     .D2T2   *+B11(20), B9           ; B9 = cbuf_stride (-> s5)
 ||      AND     .L2     3, B0, B26              ; B26 = a_y
+||      MVK     .S1     24, A3
 
         ; s1: invalid -> cold gray (then a_y = a_uv = 0: no branch below is taken)
    [ B2] B      .S1     _jr_cold_gray           ; lands s7
 ||      EXTU    .S2     B0, 16, 24, B16         ; B16 = fetch_h - 1
 ||      MV      .L2     B26, B2                 ; B2 = a_y (luma copy predicate)
+||      MPY     .M1X    A3, B13, A3             ; pw * 24 (-> s3)
 
         ; s2: buf_stride * (fetch_h - 1), buf_stride + 60, cfetch_h - 1
         MPY     .M2     B4, B16, B28            ; B28 = buf_stride * (fetch_h - 1) (-> s4)
 ||      ADDAW   .D2     B4, 15, B29             ; B29 = buf_stride + 60
 ||      EXTU    .S2     B0, 8, 24, B12          ; B12 = cfetch_h - 1
-||      MVK     .S1     -1536, A3
 
         EXTU    .S2     B0, 28, 30, B31         ; s3: B31 = a_uv
+||      ADDK    .S1     192, A3                 ; (pw + 8) * 24
 
         ADD     .L2     B28, B29, B28           ; s4: rows * buf_stride + 60 (rows * buf_stride is a multiple of 4)
 
         ; s5: A26 & B9 land; luma 64 B blocks, luma dst = slot
         SHRU    .S2     B28, 6, B1              ; B1 = ceil(rows * buf_stride / 64)
-||      ADD     .L1     A26, A3, A25            ; A25 = dst = slot (ref_y rows)
+||      SUB     .L1     A26, A3, A25            ; A25 = dst = slot (ref_y rows)
 
         ; s6: luma src, loop count, chroma rows * cbuf_stride, return address
         SUB     .L2     B1, 2, B1               ; BDEC count = blocks - 2
@@ -865,13 +867,13 @@ _c64avc_mc_job_submit_c64x:
         ADD     .D1     A4, A3, A3              ; &dec->cur_mb_w
 ||      STW     .D2T2   B19, *+B16(24)          ; job->pw
 ||      EXTU    .S1     A8, 24, 24, A18         ; A18 = px
-||      SHRU    .S2     B8, 16, B0              ; B0 = buf_idx
+||      SHRU    .S2     B8, 16, B0              ; B0 = offset in ref_buf
 
         ; cyc 6: load cur_mb_w, store job->ph, load constants 1280 & 2816
         LDHU    .D1T1   *A3, A22                ; A22 = cur_mb_w (-> cyc 11)
 ||      STW     .D2T2   B18, *+B16(28)          ; job->ph
 ||      MVK     .S1     1280, A20               ; C64AVC_MAX_WIDTH
-||      MVK     .S2     2816, B24               ; C64AVC_REF_SLOT_BYTES
+||      MVK     .S2     24, B31
 
         ; cyc 7: scr & l0_len land; load cur_mb_h, store cpw, py*1280, shifts
         LDHU    .D1T1   *+A3(2), A24            ; A24 = cur_mb_h (-> cyc 12)
@@ -879,7 +881,8 @@ _c64avc_mc_job_submit_c64x:
 ||      SHL     .S1     A6, 4, A6               ; mb_x << 4
 ||      SHL     .S2     B6, 4, B23              ; mb_y << 4
 ||      MPY     .M1     A16, A20, A21           ; A21 = py * 1280 (-> cyc 9)
-|| [!B0] ZERO   .L2     B24                     ; buf_idx ? 2816 : 0
+||      MV      .L2     B0, B24                 ; where in ref_buf
+||      MPY     .M2     B19, B31, B31           ; pw * 24 (-> cyc 9)
 
         ; cyc 8: store cph, x_off, B1=l0_len, py>>1, mb_y<<3
         STW     .D2T2   B22, *+B16(36)          ; job->cph
@@ -895,12 +898,12 @@ _c64avc_mc_job_submit_c64x:
 ||      MVK     .S1     20480, A26              ; offsetof(l2scr, row_uv)
 ||      EXT     .S2     B17, 16, 18, B26        ; B26 = mvx >> 2
 
-        ; cyc 10: clamp ref_idx, dst_y, scr+20480, scr+(buf_idx?2816:0)
+        ; cyc 10: clamp ref_idx, dst_y, scr+20480, scr+offset
    [!B2] ZERO   .L1     A19                     ; if (ref_idx<0 || ref_idx>=l0_len) ref_idx = 0
 ||      ADD     .D1     A17, A21, A21           ; A21 = dst_y
 ||      MVK     .S2     30720, B5               ; offsetof(l2scr, ref_buf)
 ||      ADD     .S1     A17, A26, A26           ; scr + 20480
-||      ADD     .L2X    B24, A17, B24           ; scr + (buf_idx ? 2816 : 0)
+||      ADD     .L2X    B24, A17, B24           ; scr + offset
 
         ; cyc 11: cur_mb_w & (py>>1)*1280 land; store dst_y, addr ref_list_l0[ref_idx], ref_y_buf
         STW     .D1T1   A21, *A10               ; job->dst_y
@@ -965,7 +968,7 @@ _c64avc_mc_job_submit_c64x:
         ; cyc 19: clamp ref_x lo, ref_y<-20, prep 1536, 5, B2=(dx!=0)
    [ B0] MV     .L2     B5, B26                 ; if (ref_x < -20) ref_x = -20
 ||      CMPLT   .L1     A16, A5, A0             ; ref_y < -20
-||      MVK     .S1     1536, A26               ; ref_uv_buf - ref_y_buf
+||      MVK     .S1     192, A26
 ||      MVK     .D2     5, B7                   ; 5 for fetch_w
 ||      MV      .S2     B20, B2                 ; B2 = (dx != 0)
 
@@ -973,6 +976,7 @@ _c64avc_mc_job_submit_c64x:
    [ A0] MV     .L1     A5, A16                 ; if (ref_y < -20) ref_y = -20
 ||      CMPGT   .L2X    B26, A27, B0            ; ref_x > pic_w + 1
 ||      ADD     .S1X    A7, B28, A7             ; A7 = &dec->dpb.pics[slot]
+||      ADD     .S2     B24, B31, B31           ; ref_y_buf + pw * 24
 ||      MVK     .D2     2, B5                   ; pad_l = 2
 
         ; cyc 21: LDDW pic->uv:pic->y (guarded by [!B1]), clamp ref_x hi, ref_y>pic_h+1, A1=(dy!=0)
@@ -985,7 +989,7 @@ _c64avc_mc_job_submit_c64x:
 
         ; cyc 22: clamp ref_y hi, ref_uv_buf, cref_x<-10, ref_x-pad_l, fetch_w
    [ A0] MV     .L1     A28, A16                ; if (ref_y > pic_h+1) ref_y = pic_h+1
-||      ADD     .S1X    A26, B24, A26           ; A26 = ref_uv_buf = ref_y_buf + 1536
+||      ADD     .S1X    A26, B31, A26           ; A26 = ref_uv_buf = ref_y_buf + (pw + 8) * 24
 ||      CMPLT   .L2     B27, -10, B0            ; cref_x < -10
 ||      MVK     .D1     2, A5                   ; pad_t = 2
 ||      SUB     .D2     B26, B5, B26            ; ref_x - pad_l
@@ -1037,6 +1041,7 @@ _c64avc_mc_job_submit_c64x:
 || [ A0] MV     .L1     A24, A23                ; if (cref_y > pic_ch) cref_y = pic_ch
 ||      ADD     .S1     A16, A7, A16            ; A16 = sy & ~3 = pic->y + ... + ((ref_x-pad_l) & ~3)
 ||      SUB     .L2     B22, 1, B22             ; cfetch_h - 1
+||      MV      .D1X    B22, A20                ; cfetch_h
 ||      ADD     .D2     B21, B31, B21           ; cfetch_w + cm + a_uv
 
         ; cyc 29: cref_y*1344, cbuf_stride, (cfetch_h-1)<<16, dx|dy, (fetch_h-1)<<8
@@ -1051,6 +1056,7 @@ _c64avc_mc_job_submit_c64x:
 ||      SHRU    .S2     B21, 2, B28             ; u_el = cbuf_stride >> 2 (ES32)
 ||      ADDAW   .D2     B8, B31, B1             ; B1 = a_y + (a_uv << 2) (0 = both aligned)
 ||      MVKL    .S1     0x02000004, A3          ; QDMA_QSRC lo
+||      MPY     .M1X    A20, B21, A20           ; cfetch_h * cbuf_stride (-> cyc 32)
 
         ; cyc 31: cref_y*1344 lands; pic->uv+cref_y*1344, fetch_w+a_y+m_y, ra row counts, QDMA base hi
         ADD     .L1     A9, A23, A9             ; pic->uv + cref_y * 1344
@@ -1065,6 +1071,7 @@ _c64avc_mc_job_submit_c64x:
 ||      MVKH    .S2     0x02000004, B18         ; B18 = 0x02000004
 ||      SUB     .L1X    A29, B21, A21           ; A21 = 1344 - cbuf_stride (B21 written cyc 29 -> 0 XP)
 ||      MVKL    .S1     0x65200001, A22         ; qopt lo
+||      ADD     .D1     A20, A26, A20           ; end of the chroma rows
 
         ; cyc 33 (last delay slot of cyc 28 [B1] B _js_invalid): y_el, buf_stride<<1, store buf_stride
         SHRU    .S2     B19, 2, B17             ; y_el = buf_stride >> 2 (ES32)
@@ -1078,12 +1085,14 @@ _c64avc_mc_job_submit_c64x:
 ||      OR      .D2X    A28, B17, B17           ; B17 = y_cnt = (fetch_h-1) << 16 | y_el
 ||      SUB     .L1X    A29, B19, A19           ; A19 = 1344 - buf_stride (B19 written cyc 32 -> 0 XP)
 ||      SHL     .S1     A21, 16, A21            ; A21 = u_qidx = (1344 - cbuf_stride) << 16
+||      STW     .D1T1   A22, *-A20[1]           ; their last word = C64AVC_MC_NOT_LANDED (before either QDMA)
 
         ; cyc 35: CSR & ~1, y_qidx (SPRU234C 1.4.2.2 FS=1), y_src mid, valid=1
         AND     .L2     -2, B20, B23            ; CSR & ~1
 ||      MVK     .S2     1, B25                  ; valid = 1
 ||      ADD     .D2     B24, B26, B26           ; ref_y_buf + (pad_t ? buf_stride<<1 : 0)
 ||      SHL     .S1     A19, 16, A19            ; A19 = y_qidx = (1344 - buf_stride) << 16
+||      STW     .D1T1   A20, *+A10(60)          ; job->end
 
         ; cyc 36: disable GIE, saved GIE bit, y_src final
         MVC     .S2     B23, CSR                ; disable GIE

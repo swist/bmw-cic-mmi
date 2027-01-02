@@ -929,7 +929,7 @@ static volatile int dec_abort_armed;
 
 /* Second half of an MB row's flush, left open by the row pipeline so that the next row's first CABAC batch runs
  * beside the QDMAs of the 1280x16 rows: wait for them (row_y / row_uv are free then) and store the side pads, built
- * in ref_buf[1]. Called before anything writes row_y / row_uv or ref_buf[1]: the first batch of a row
+ * in ref_buf[1]. Called before anything writes row_y / row_uv or ref_buf: the first batch of a row
  * (c64avc_mc.c), the end of the slice, and the yield hook before it hands L2SCR on. */
 #ifdef _TMS320C6X
 #pragma FUNC_CANNOT_INLINE(c64avc_row_flush_finish)
@@ -991,8 +991,8 @@ static int dec_finish_mb_row(c64avc_dec_t *dec, const c64avc_sps_t *sps, uint32_
     uint32_t n_cur = (mb_y + 1u == mb_h) ? 16u : 12u;
     uint32_t n_tot = n_top + n_cur;       /* up to 20 Y rows on last MB row (4 + 16) */
     uint32_t n_tot_uv = n_tot >> 1;       /* up to 10 UV rows on last MB row (2 + 8) */
-    /* an inner row's flush ends in c64avc_row_flush_finish(): its pads stay in ref_buf[1], since the first MB's
-     * prefetch goes to ref_buf[0]. The first and the last row need ref_buf[1] for the rows above / below. */
+    /* an inner row's flush ends in c64avc_row_flush_finish(): its pads stay in ref_buf[1], and no fetch
+     * starts before it has ended. The first and the last row need ref_buf[1] for the rows above / below. */
     int inner = mb_y > 0u && mb_y + 1u < mb_h;
     uint8_t *left_y   = scr->ref_buf[inner ? 1 : 0];   /* 20 * 32 = 640 B (0..639)     */
     uint8_t *right_y  = left_y + 640u;             /* 20 * 32 = 640 B (640..1279)  */
@@ -1181,8 +1181,7 @@ static C64_HOT int dec_decode_slice_data(c64avc_dec_t *dec,
     while (mb_idx < total_mbs) {
         uint32_t batch_x0 = mb_x;
         uint32_t n = 0u;
-        int has_pref0 = 0;
-        c64avc_mc_job_t pref0_job;
+        int has_pref = 0;
         int eos = 0;
 
         if (mb_x == 0u) {
@@ -1212,13 +1211,13 @@ static C64_HOT int dec_decode_slice_data(c64avc_dec_t *dec,
 
             rc = c64avc_parse_mb_cabac(dec, mb, cx, mb_y);
             if (rc < 0) {
-                if (has_pref0) {
+                if (has_pref) {
                     c64avc_qdma_wait(dec->scr);
                 }
                 return rc;
             }
             if (dec->cabac.overflow) {
-                if (has_pref0) {
+                if (has_pref) {
                     c64avc_qdma_wait(dec->scr);
                 }
                 return C64AVC_ERR_BITSTREAM;
@@ -1241,11 +1240,10 @@ static C64_HOT int dec_decode_slice_data(c64avc_dec_t *dec,
 
             eos = c64avc_cabac_decode_terminate(&dec->cabac);
 
-            /* Pre-submit MB 0's QDMA right away so it overlaps MBs 1..3 CABAC parsing! */
-            if (n == 1u && eos == 0 && cx + 1u < mb_w &&
-                mb->mb_type >= MB_P_SKIP) {
-                c64avc_mc_prefetch_mb(dec, mb, cx, mb_y, &pref0_job);
-                has_pref0 = 1;
+            /* Fetch the reference pixels right away, beside the parsing of the MBs after it */
+            if (n < C64AVC_MB_BATCH && eos == 0 && cx + 1u < mb_w) {
+                c64avc_mc_prefetch(dec, cx, mb_y, n);
+                has_pref = 1;
             }
 
             if (eos != 0 || cx + 1u == mb_w) {
@@ -1254,7 +1252,7 @@ static C64_HOT int dec_decode_slice_data(c64avc_dec_t *dec,
         }
 
         /* Phase 2: Reconstruct all n MBs consecutively (L1P hot + inter-MB QDMA ping-pong + coalescing) */
-        c64avc_reconstruct_mb_batch(dec, batch_x0, mb_y, n, has_pref0, &pref0_job);
+        c64avc_reconstruct_mb_batch(dec, batch_x0, mb_y, n, has_pref);
 
         if (batch_x0 + n == mb_w) {
             int yielded;

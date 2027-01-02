@@ -383,6 +383,7 @@ typedef char mc_chk_job_offsets[(offsetof(c64avc_mc_job_t, dst_y) == 0u &&
                                  offsetof(c64avc_mc_job_t, cdx) == 48u &&
                                  offsetof(c64avc_mc_job_t, cdy) == 52u &&
                                  offsetof(c64avc_mc_job_t, ra) == 56u &&
+                                 offsetof(c64avc_mc_job_t, end) == 60u &&
                                  offsetof(c64avc_mc_job_t, ref_idx) == 64u &&
                                  offsetof(c64avc_mc_job_t, valid) == 68u) ? 1 : -1];
 
@@ -419,7 +420,9 @@ C64_NOINLINE void c64avc_mc_job_cold_wp(c64avc_dec_t *dec, const c64avc_mc_job_t
 #endif
 
 #define MC_POS(blk4, px, py)    (((uint32_t)(blk4) << 16) | ((uint32_t)(py) << 8) | (uint32_t)(px))
-#define MC_DIM(buf, pw, ph)     (((uint32_t)(buf) << 16) | ((uint32_t)(ph) << 8) | (uint32_t)(pw))
+/* at: multiple of 8; the fetch takes up to MC_NEED(pw) bytes from there */
+#define MC_NEED(pw)             ((((pw) + 8u) * 33u + 63u + 7u) & ~7u)
+#define MC_DIM(at, pw, ph)      (((uint32_t)(at) << 16) | ((uint32_t)(ph) << 8) | (uint32_t)(pw))
 
 C64_INLINE void mc_qdma_wait(c64avc_l2scr_t *scr)
 {
@@ -450,9 +453,27 @@ C64_INLINE void mc_qdma_wait(c64avc_l2scr_t *scr)
 #endif
 }
 
+/* Wait until the pixels of a valid job are there: its last word is the last the EDMA writes */
+C64_INLINE void mc_job_wait(c64avc_l2scr_t *scr, const mc_job_t *job)
+{
+#if defined(_TMS320C6X) && !defined(C64AVC_QDMA_CPU)
+    volatile uint32_t *last = job->end - 1;
+    uint32_t n = 1000u;
+    while (*last == C64AVC_MC_NOT_LANDED) {
+        if (--n == 0u) {
+            c64avc_qdma_wait(scr);
+            break;
+        }
+    }
+#else
+    (void)scr;
+    (void)job;
+#endif
+}
+
 /*
- * Stage 1 of inter MC partition: clamp coordinates, submit luma + chroma 2D QDMA into ref_buf[buf_idx].
- * Packs (blk4, px, py) and (buf_idx, pw, ph) into 2 args so all 7 args pass in registers (zero FP/stack args),
+ * Stage 1 of inter MC partition: clamp coordinates, submit luma + chroma 2D QDMA into ref_buf from byte `at` on.
+ * Packs (blk4, px, py) and (at, pw, ph) into 2 args so all 7 args pass in registers (zero FP/stack args),
  * and uses hand-scheduled C64x asm on DM642 hardware QDMA builds.
  */
 #if defined(_TMS320C6X) && !defined(C64AVC_QDMA_CPU)
@@ -468,7 +489,7 @@ C64_HOT static C64_NOINLINE void mc_job_submit(c64avc_dec_t *dec, const c64avc_m
     uint32_t blk4    = pos >> 16;
     uint32_t pw      = dim & 0xffu;
     uint32_t ph      = (dim >> 8) & 0xffu;
-    uint32_t buf_idx = dim >> 16;
+    uint32_t at      = dim >> 16;
     uint32_t x_off   = mb_x * 16u + px;
     uint8_t *dst_y   = &scr->row_y[0][0]  + py * C64AVC_MAX_WIDTH + x_off;
     uint8_t *dst_uv  = &scr->row_uv[0][0] + (py >> 1) * C64AVC_MAX_WIDTH + x_off;
@@ -487,8 +508,8 @@ C64_HOT static C64_NOINLINE void mc_job_submit(c64avc_dec_t *dec, const c64avc_m
     int pad_l, pad_t;
     uint32_t fetch_w, fetch_h, cfetch_w, cfetch_h;
     uint32_t buf_stride, cbuf_stride;
-    uint8_t *ref_y_buf  = scr->ref_buf[0] + (buf_idx ? C64AVC_REF_SLOT_BYTES : 0u);
-    uint8_t *ref_uv_buf = ref_y_buf + 1536u;
+    uint8_t *ref_y_buf  = scr->ref_buf[0] + at;
+    uint8_t *ref_uv_buf = ref_y_buf + (pw + 8u) * 24u;
     const uint8_t *src_y;
     const uint8_t *src_uv;
 
@@ -661,7 +682,7 @@ C64_HOT static C64_NOINLINE void mc_job_run(c64avc_dec_t *dec, const mc_job_t *j
 static void mc_job_run_host(c64avc_dec_t *dec, const mc_job_t *job) { mc_job_run(dec, job); }
 #define PROF_JOB_RUN mc_job_run_host
 #endif
-void c64avc_prof_wait(c64avc_l2scr_t *scr);
+void c64avc_prof_wait(c64avc_l2scr_t *scr, const mc_job_t *job);
 void c64avc_prof_mc(c64avc_dec_t *dec, const mc_job_t *job);
 void c64avc_prof_idct(c64avc_dec_t *dec, c64avc_mb_t *mb, uint32_t mb_x);
 void c64avc_prof_intra(c64avc_dec_t *dec, c64avc_mb_t *mb, uint32_t mb_x, uint32_t mb_y);
@@ -671,10 +692,10 @@ void c64avc_prof_intra(c64avc_dec_t *dec, c64avc_mb_t *mb, uint32_t mb_x, uint32
 #pragma FUNC_CANNOT_INLINE(c64avc_prof_idct)
 #pragma FUNC_CANNOT_INLINE(c64avc_prof_intra)
 #endif
-void c64avc_prof_wait(c64avc_l2scr_t *scr)
+void c64avc_prof_wait(c64avc_l2scr_t *scr, const mc_job_t *job)
 {
     uint32_t t0 = PROF_NOW(), t1;
-    mc_qdma_wait(scr);
+    mc_job_wait(scr, job);
     t1 = PROF_NOW();
     PROF_ADD(C64AVC_PROF_WAIT, t0, t1);
 }
@@ -702,7 +723,7 @@ void c64avc_prof_intra(c64avc_dec_t *dec, c64avc_mb_t *mb, uint32_t mb_x, uint32
 /* from here on the callers below go through them */
 #undef mc_job_run
 #define mc_job_run c64avc_prof_mc
-#define mc_qdma_wait c64avc_prof_wait
+#define mc_job_wait c64avc_prof_wait
 #define c64avc_itrans_add_inter_mb c64avc_prof_idct
 #define c64avc_reconstruct_intra_mb c64avc_prof_intra
 #endif
@@ -716,9 +737,10 @@ void c64avc_prof_intra(c64avc_dec_t *dec, c64avc_mb_t *mb, uint32_t mb_x, uint32
  * apart, a clamped vector at the picture edge, weighted prediction) */
 #define MC_JOB_BOX          2
 #define MC_JOB_PARTS        3
-#define MC_BOX_BYTES        2240u   /* of the slot: luma box, then the chroma box */
-#define MC_BOX_TMP          2240u   /* the other 576 B: the current partition's rows, aligned for the kernels */
-typedef char mc_chk_box[(C64AVC_REF_SLOT_BYTES >= MC_BOX_TMP + 24u * 21u) ? 1 : -1];
+#define MC_JOB_NOROOM       4       /* does not fit in the free part of ref_buf: try again later */
+#define MC_BOX_BYTES        2240u   /* at most: luma box, then the chroma box */
+typedef char mc_chk_box[(sizeof(((c64avc_l2scr_t *)0)->box_tmp) >= 24u * 21u &&
+                         (offsetof(c64avc_l2scr_t, box_tmp) & 7u) == 0u) ? 1 : -1];
 
 #ifdef _TMS320C6X
 #define MC_LD4(p)           _amem4_const(p)
@@ -745,14 +767,15 @@ C64_INLINE int32_t MC_MAX2(int32_t a, int32_t b)
 }
 #endif
 
-/* Fetch the box that holds every partition of a split MB (two QDMAs) into ref_buf[buf_idx] */
-C64_HOT static C64_NOINLINE void mc_split_submit(c64avc_dec_t *dec, const c64avc_mb_t *mb, uint32_t mb_x, uint32_t mb_y,
-                                                 uint32_t buf_idx, mc_job_t *job)
+/* Fetch the box that holds every partition of a split MB (two QDMAs) into ref_buf + at, where room bytes are free.
+ * Returns the bytes taken. */
+C64_HOT static C64_NOINLINE uint32_t mc_split_submit(c64avc_dec_t *dec, const c64avc_mb_t *mb, uint32_t mb_x, uint32_t mb_y,
+                                                     uint32_t at, uint32_t room, mc_job_t *job)
 {
     const int16_t (*mv)[2] = mb->mv_l0;
     int32_t lo = 0x7fff7fff, hi = (int32_t)0x80008000u, off = 0;
     int32_t x0, y0, x1, y1, xa, cxa, cy0, bx = (int32_t)(mb_x << 4), by = (int32_t)(mb_y << 4);
-    uint32_t w, h, cw, ch, lb, i;
+    uint32_t w, h, cw, ch, lb, cb, i;
     int ref = mb->ref_l0[0], slot;
     const c64avc_dpb_pic_t *pic;
     uint8_t *buf;
@@ -760,13 +783,13 @@ C64_HOT static C64_NOINLINE void mc_split_submit(c64avc_dec_t *dec, const c64avc
     job->valid = MC_JOB_PARTS;
     if (mb->ref_l0[2] != ref || mb->ref_l0[8] != ref || mb->ref_l0[10] != ref ||
         ref < 0 || ref >= (int)dec->dpb.ref_list_l0_len || dec->sh.wp_active)
-        return;
+        return 0u;
     slot = (int)dec->dpb.ref_list_l0[ref];
     if (slot >= (int)C64AVC_MAX_DPB)
-        return;
+        return 0u;
     pic = &dec->dpb.pics[slot];
     if (!pic->y || !pic->uv)
-        return;
+        return 0u;
 
     /* Quarter-pel positions of the sixteen 4x4 blocks in the reference, relative to the MB. A sum that wraps
      * 16 bits ends up far outside the picture, so the edge test below sends it to the partition path. */
@@ -788,7 +811,7 @@ C64_HOT static C64_NOINLINE void mc_split_submit(c64avc_dec_t *dec, const c64avc
     y0 = by + (lo >> 18);
     y1 = by + (hi >> 18);
     if (x0 < -20 || y0 < -20 || x1 > ((int32_t)dec->cur_mb_w << 4) + 1 || y1 > ((int32_t)dec->cur_mb_h << 4) + 1)
-        return;
+        return 0u;
 
     /* Chroma: full samples x0 >> 1 .. (x1 >> 1) + 2; then luma: x0 - 2 .. x1 + 6. Word-aligned row starts. */
     cxa = (x0 >> 1) * 2 & ~3;
@@ -799,21 +822,28 @@ C64_HOT static C64_NOINLINE void mc_split_submit(c64avc_dec_t *dec, const c64avc
     w = (uint32_t)(x1 + 7 - xa + 3) & ~3u;
     h = (uint32_t)(y1 + 7 - (y0 - 2));
     if ((w | h) > 255u)
-        return;
+        return 0u;
     lb = w * h;
-    if (lb + cw * ch > MC_BOX_BYTES)
-        return;
+    cb = cw * ch;
+    if (lb + cb > MC_BOX_BYTES)
+        return 0u;
+    if (lb + cb > room) {
+        job->valid = MC_JOB_NOROOM;
+        return 0u;
+    }
 
-    buf = dec->scr->ref_buf[0] + (buf_idx ? C64AVC_REF_SLOT_BYTES : 0u);
+    buf = dec->scr->ref_buf[0] + at;
     job->valid = MC_JOB_BOX;
     job->buf_stride = w;
     job->cbuf_stride = cw;
     /* pointers to the MB's own position in the two boxes (can lie outside them) */
     job->ref_y_buf = buf + (by - (y0 - 2)) * (int32_t)w + (bx - xa);
     job->ref_uv_buf = buf + lb + ((by >> 1) - cy0) * (int32_t)cw + (bx - cxa);
-    job->dst_y = buf + MC_BOX_TMP;
+    job->end = (volatile uint32_t *)(buf + lb + cb);
+    job->end[-1] = C64AVC_MC_NOT_LANDED;
     c64avc_qdma_copy_2d(buf, w, pic->y + (y0 - 2) * (ptrdiff_t)C64AVC_DPB_STRIDE_Y + xa, C64AVC_DPB_STRIDE_Y, w, h);
     c64avc_qdma_copy_2d(buf + lb, cw, pic->uv + cy0 * (ptrdiff_t)C64AVC_DPB_STRIDE_UV + cxa, C64AVC_DPB_STRIDE_UV, cw, ch);
+    return (lb + cb + 7u) & ~7u;
 }
 
 /* Partition rows from the box, 16 or 24 bytes each, to an 8-byte aligned buffer */
@@ -903,7 +933,7 @@ C64_HOT static C64_NOINLINE void mc_box_part(c64avc_l2scr_t *scr, const mc_job_t
     int32_t mvx = (int32_t)((uint32_t)mv << 16) >> 16, mvy = mv >> 16;
     int dx = mvx & 3, dy = mvy & 3, cdx = mvx & 7, cdy = mvy & 7;
     int32_t st = (int32_t)job->buf_stride, cst = (int32_t)job->cbuf_stride;
-    uint8_t *tmp = job->dst_y;
+    uint8_t *tmp = scr->box_tmp;
     uint32_t wide = pw >> 4, ts = wide ? 24u : 16u;
     uint32_t at = mb_x * 16u + px;
     const uint8_t *ys = job->ref_y_buf + ((int32_t)py + (mvy >> 2)) * st + (int32_t)px + (mvx >> 2);
@@ -949,7 +979,7 @@ C64_HOT static C64_NOINLINE void mc_split_run(c64avc_dec_t *dec, const c64avc_mb
 
 /*
  * Reconstruct a split MB (P_16x8, P_8x16, P_8x8, P_8x8ref0) partition by partition, each with its own fetch, then
- * add decoded residuals. Uses both ref_buf slots. Only for MBs mc_split_submit turned down, so it stays in .text.
+ * add decoded residuals. Uses all of ref_buf. Only for MBs mc_split_submit turned down, so it stays in .text.
  */
 C64_NOINLINE void c64avc_reconstruct_inter_mb(c64avc_dec_t *dec, c64avc_mb_t *mb, uint32_t mb_x, uint32_t mb_y)
 {
@@ -965,13 +995,13 @@ C64_NOINLINE void c64avc_reconstruct_inter_mb(c64avc_dec_t *dec, c64avc_mb_t *mb
             if (j0.valid) {
                 mc_qdma_wait(scr);
             }
-            mc_job_submit(dec, mb, mb_x, mb_y, MC_POS(8, 0, 8), MC_DIM(1, 16, 8), &j1);
+            mc_job_submit(dec, mb, mb_x, mb_y, MC_POS(8, 0, 8), MC_DIM(C64AVC_REF_SLOT_BYTES, 16, 8), &j1);
         } else {
             mc_job_submit(dec, mb, mb_x, mb_y, MC_POS(0, 0, 0), MC_DIM(0, 8, 16), &j0);
             if (j0.valid) {
                 mc_qdma_wait(scr);
             }
-            mc_job_submit(dec, mb, mb_x, mb_y, MC_POS(2, 8, 0), MC_DIM(1, 8, 16), &j1);
+            mc_job_submit(dec, mb, mb_x, mb_y, MC_POS(2, 8, 0), MC_DIM(C64AVC_REF_SLOT_BYTES, 8, 16), &j1);
         }
         mc_job_run(dec, &j0);
         if (j1.valid) {
@@ -999,7 +1029,7 @@ C64_NOINLINE void c64avc_reconstruct_inter_mb(c64avc_dec_t *dec, c64avc_mb_t *mb
                     uint32_t next_slot = cur_slot;
                     mc_job_submit(dec, mb, mb_x, mb_y,
                                   MC_POS(b0 + dy8 + (dx8 >> 2), sx + dx8, sy + dy8),
-                                  MC_DIM(next_slot, pw, ph), &jobs[next_slot]);
+                                  MC_DIM(next_slot ? C64AVC_REF_SLOT_BYTES : 0u, pw, ph), &jobs[next_slot]);
                     if (has_prev) {
                         /* Overlap next_slot QDMA with prev_slot MC compute! */
                         mc_job_run(dec, &jobs[next_slot ^ 1u]);
@@ -1023,16 +1053,6 @@ C64_NOINLINE void c64avc_reconstruct_inter_mb(c64avc_dec_t *dec, c64avc_mb_t *mb
     }
 
     c64avc_itrans_add_inter_mb(dec, mb, mb_x);
-}
-
-/* Pre-submit an inter MB's QDMA into ref_buf[0] (overlaps CABAC of MBs 1..3 in batch) */
-C64_HOT void c64avc_mc_prefetch_mb(c64avc_dec_t *dec, const c64avc_mb_t *mb, uint32_t mb_x, uint32_t mb_y,
-                                   c64avc_mc_job_t *job_out)
-{
-    if (((uint32_t)mb->mb_type & ~1u) == (uint32_t)MB_P_SKIP)
-        mc_job_submit(dec, mb, mb_x, mb_y, MC_POS(0, 0, 0), MC_DIM(0, 16, 16), job_out);
-    else
-        mc_split_submit(dec, mb, mb_x, mb_y, 0u, job_out);
 }
 
 /* Count consecutive P_Skip/P_16x16 MBs starting at mb0 (up to max_run) sharing identical ref_idx and unclamped MV */
@@ -1080,25 +1100,87 @@ C64_HOT static C64_NOINLINE uint32_t mc_count_run(const c64avc_dec_t *dec, const
 }
 #endif
 
-/* Start the fetch for the inter MB at mb; returns how many MBs it covers */
-C64_INLINE uint32_t mc_submit(c64avc_dec_t *dec, const c64avc_mb_t *mb, uint32_t cx, uint32_t mb_y, uint32_t slot,
-                              uint32_t rem, mc_job_t *job)
+/*
+ * Start the next reference fetch of the batch's parsed MBs scr->mb[0..n-1], for the first that has none, if it fits.
+ * One a call: the two transfers of the one before have mostly landed by the next. The fetches go into ref_buf one
+ * behind the other; [tail, fq_off) is still in use, or, once it has started over from 0, all but [fq_off, tail).
+ * hold: more MBs are to come, so leave a run of skipped MBs at the end for later; MBs with the same motion share one
+ * wide fetch.
+ */
+C64_HOT static C64_NOINLINE void mc_feed(c64avc_dec_t *dec, uint32_t mb_x0, uint32_t mb_y, uint32_t n,
+                                         uint32_t tail, int hold)
 {
-    uint32_t run = 1u;
-    if (((uint32_t)mb->mb_type & ~1u) == (uint32_t)MB_P_SKIP) {
-        run = mc_count_run(dec, mb, rem, cx, mb_y);
-        mc_job_submit(dec, mb, cx, mb_y, MC_POS(0, 0, 0), MC_DIM(slot, run << 4, 16u), job);
-    } else {
-        mc_split_submit(dec, mb, cx, mb_y, slot, job);
+    c64avc_l2scr_t *scr = dec->scr;
+    uint32_t i = scr->fq_next, off = scr->fq_off;
+
+    while (i < n) {
+        const c64avc_mb_t *mb = &scr->mb[i];
+        mc_job_t *job = &scr->fq_job[i];
+        uint32_t run = 1u, need;
+        uint32_t lim = off < tail ? tail - 1u : 2u * C64AVC_REF_SLOT_BYTES;
+
+        if (mb->mb_type <= MB_I_PCM) {
+            i++;
+            continue;
+        }
+        if (((uint32_t)mb->mb_type & ~1u) == (uint32_t)MB_P_SKIP) {
+            run = mc_count_run(dec, mb, n - i, mb_x0 + i, mb_y);
+            if (hold && i + run == n && mb[run - 1u].mb_type == MB_P_SKIP)
+                break;
+            need = MC_NEED(run << 4);
+            if (off + need > lim) {
+                if (off < tail || need >= tail)
+                    break;
+                off = 0u;
+            }
+            mc_job_submit(dec, mb, mb_x0 + i, mb_y, MC_POS(0, 0, 0), MC_DIM(off, run << 4, 16u), job);
+        } else {
+            need = mc_split_submit(dec, mb, mb_x0 + i, mb_y, off, lim - off, job);
+            if (job->valid == MC_JOB_NOROOM) {
+                if (off < tail || tail == 0u)
+                    break;
+                off = 0u;
+                need = mc_split_submit(dec, mb, mb_x0 + i, mb_y, 0u, tail - 1u, job);
+                if (job->valid == MC_JOB_NOROOM) {
+                    off = scr->fq_off;
+                    break;
+                }
+            }
+            job->pw = 16;
+            if (job->valid == MC_JOB_PARTS) {
+                scr->fq_stop = 1u;
+                i++;
+                break;
+            }
+        }
+        scr->fq_at[i] = off;
+        off += need;
+        scr->fq_off = off;
+        i += run;
+        break;
     }
-    return run;
+    scr->fq_next = i;
+}
+
+/* MB n - 1 of the batch, at mb_x, has been parsed and another follows: start what can be fetched */
+C64_HOT void c64avc_mc_prefetch(c64avc_dec_t *dec, uint32_t mb_x, uint32_t mb_y, uint32_t n)
+{
+    c64avc_l2scr_t *scr = dec->scr;
+    if (n == 1u) {
+        scr->fq_next = 0u;
+        scr->fq_off = 0u;
+        scr->fq_stop = 0u;
+    }
+    /* not behind the row flush that is still under way (c64avc_row_flush_finish): at most two transfers can be queued,
+     * starting a third stops the CPU */
+    if (!scr->fq_stop && dec->flush_row == 0u)
+        mc_feed(dec, mb_x + 1u - n, mb_y, n, 0u, 1);
 }
 
 /*
  * Reconstruct a batch of n (1..C64AVC_MB_BATCH) parsed MBs at (mb_x0..mb_x0+n-1, mb_y) with:
- *   - inter-MB ping-pong QDMA prefetch overlapping previous MB's MC+IDCT / Intra recon,
- *   - wide 2D QDMA coalescing across consecutive identical-MV P_Skip/P_16x16 MBs,
- *   - zero struct copy of job0 (pointer-based ping-pong), pointer-walked MB loop.
+ *   - the fetches c64avc_mc_prefetch() started while they were parsed, the rest started as early as possible,
+ *   - one wide fetch and prediction for consecutive P_Skip/P_16x16 MBs with the same motion.
  */
 #ifdef C64AVC_PROF
 /* The wrapper that times it is in .text: the L2 section has no room for more code. */
@@ -1106,9 +1188,9 @@ C64_INLINE uint32_t mc_submit(c64avc_dec_t *dec, const c64avc_mb_t *mb, uint32_t
 #pragma FUNC_CANNOT_INLINE(recon_mb_batch)
 #endif
 C64_HOT static void recon_mb_batch(c64avc_dec_t *dec, uint32_t mb_x0, uint32_t mb_y, uint32_t n,
-                                   int has_pref0, const c64avc_mc_job_t *job0);
+                                   int has_pref);
 void c64avc_reconstruct_mb_batch(c64avc_dec_t *dec, uint32_t mb_x0, uint32_t mb_y, uint32_t n,
-                                 int has_pref0, const c64avc_mc_job_t *job0)
+                                 int has_pref)
 {
     uint32_t t0, t1;
 #if C64AVC_PROF >= 2
@@ -1125,78 +1207,71 @@ void c64avc_reconstruct_mb_batch(c64avc_dec_t *dec, uint32_t mb_x0, uint32_t mb_
         c64avc_mbc[C64AVC_MBC_WP] += n;
 #endif
     t0 = PROF_NOW();
-    recon_mb_batch(dec, mb_x0, mb_y, n, has_pref0, job0);
+    recon_mb_batch(dec, mb_x0, mb_y, n, has_pref);
     t1 = PROF_NOW();
     PROF_ADD(C64AVC_PROF_RECON, t0, t1);
 }
 C64_HOT static void recon_mb_batch(c64avc_dec_t *dec, uint32_t mb_x0, uint32_t mb_y, uint32_t n,
-                                   int has_pref0, const c64avc_mc_job_t *job0)
+                                   int has_pref)
 #else
 C64_HOT void c64avc_reconstruct_mb_batch(c64avc_dec_t *dec, uint32_t mb_x0, uint32_t mb_y, uint32_t n,
-                                         int has_pref0, const c64avc_mc_job_t *job0)
+                                         int has_pref)
 #endif
 {
     c64avc_l2scr_t *scr = dec->scr;
     c64avc_mb_t *mb = scr->mb;
-    mc_job_t jobs[2];
-    const mc_job_t *job = has_pref0 ? job0 : NULL;   /* the fetch of the MB at mb, once submitted */
-    uint32_t cur_slot = 0u;                          /* its slot */
-    uint32_t run = 1u;                               /* and how many MBs it is for */
-    uint32_t cx = mb_x0;
-    uint32_t rem = n;
+    uint32_t i = 0u, tail = 0u;
 
+    if (!has_pref) {
+        scr->fq_next = 0u;
+        scr->fq_stop = 0u;
+    }
     if (dec->flush_row != 0u)
         c64avc_row_flush_finish(dec);       /* the row before is still on its way out of row_y / row_uv */
 
-    while (rem > 0u) {
-        uint32_t mbt = (uint32_t)mb->mb_type;
-        uint32_t cur_run = 1u, next_slot = cur_slot;
-        const mc_job_t *cur_job = NULL;
+    while (i < n) {
+        const mc_job_t *job = NULL;
+        uint32_t run;
 
-        if (mbt > (uint32_t)MB_I_PCM) {
-            if (!job) {
-                run = mc_submit(dec, mb, cx, mb_y, cur_slot, rem, &jobs[cur_slot]);
-                job = &jobs[cur_slot];
-            }
-            cur_job = job;
-            cur_run = run;
-            if (cur_job->valid == MC_JOB_PARTS) {
-                c64avc_reconstruct_inter_mb(dec, mb, cx, mb_y);   /* uses both slots: fetch nothing ahead */
-                job = NULL;
+        if (scr->fq_next <= i) {            /* nothing under way: all of ref_buf is free */
+            scr->fq_next = i;
+            scr->fq_off = 0u;
+            tail = 0u;
+        }
+        if (mb->mb_type > MB_I_PCM) {
+            if (scr->fq_next == i)
+                mc_feed(dec, mb_x0, mb_y, n, 0u, 0);
+            job = &scr->fq_job[i];
+            if (job->valid == MC_JOB_PARTS) {
+                c64avc_reconstruct_inter_mb(dec, mb, mb_x0 + i, mb_y);
+                scr->fq_stop = 0u;
                 mb++;
-                cx++;
-                rem--;
+                i++;
                 continue;
             }
-            if (cur_job->valid)
-                mc_qdma_wait(scr);
-            next_slot = cur_slot ^ 1u;
+            tail = scr->fq_at[i];
+            if (job->valid)
+                mc_job_wait(scr, job);
         }
+        if (scr->fq_next < n && !scr->fq_stop)
+            mc_feed(dec, mb_x0, mb_y, n, tail, 0);
 
-        /* Fetch for the next MB (or run) while this one is predicted */
-        job = NULL;
-        rem -= cur_run;
-        if (rem > 0u && mb[cur_run].mb_type > MB_I_PCM) {
-            run = mc_submit(dec, mb + cur_run, cx + cur_run, mb_y, next_slot, rem, &jobs[next_slot]);
-            job = &jobs[next_slot];
-        }
-        cur_slot = next_slot;
-
-        if (!cur_job) {
-            c64avc_reconstruct_intra_mb(dec, mb, cx, mb_y);
+        if (!job) {
+            c64avc_reconstruct_intra_mb(dec, mb, mb_x0 + i, mb_y);
             mb++;
-            cx++;
+            i++;
             continue;
         }
-        if (cur_job->valid == MC_JOB_BOX)
-            mc_split_run(dec, mb, cx, cur_job);
+        run = (uint32_t)job->pw >> 4;
+        if (job->valid == MC_JOB_BOX)
+            mc_split_run(dec, mb, mb_x0 + i, job);
         else
-            mc_job_run(dec, cur_job);
+            mc_job_run(dec, job);
         do {
             if (mb->mb_type != MB_P_SKIP && (mb->cbp_luma | mb->cbp_chroma) != 0u)
-                c64avc_itrans_add_inter_mb(dec, mb, cx);
+                c64avc_itrans_add_inter_mb(dec, mb, mb_x0 + i);
             mb++;
-            cx++;
-        } while (--cur_run);
+            i++;
+        } while (--run);
     }
 }
